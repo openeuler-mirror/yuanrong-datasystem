@@ -79,8 +79,8 @@ Status SendBufferViaSingleUbWrite(const std::shared_ptr<ObjectBufferInfo> &buffe
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
         UrmaWritePayload(*(bufferInfo->ubUrmaDataInfo), bufHandle->GetSegmentAddress(), bufHandle->GetSegmentSize(),
                          reinterpret_cast<uint64_t>(poolBuf), 0, bufferInfo->dataSize, bufferInfo->metadataSize,
-                         srcChipId, dstChipId, true, eventKeys, nullptr, &failure,
-                         bufferInfo->ubLateCompletionContext),
+                         srcChipId, dstChipId, true, eventKeys, nullptr, &failure, bufferInfo->ubLateCompletionContext,
+                         bufHandle),
         FormatString("Failed to submit UrmaWritePayload, totalSize=%llu", totalSize));
     bufferInfo->ubDataSentByMemoryCopy = true;
     METRIC_ADD(metrics::KvMetricId::CLIENT_PUT_URMA_WRITE_TOTAL_BYTES, bufferInfo->dataSize);
@@ -245,6 +245,33 @@ Status ClientWorkerBaseApi::PipelineDataTransferHelper(const std::shared_ptr<Obj
     std::unordered_map<uint64_t, uint32_t> eventToChunkMap;
     std::shared_ptr<EventWaiter> waiter = std::make_shared<EventWaiter>();
 
+    // A retry of the whole object replays bufferInfo->ubUrmaDataInfo from its initial offset, so each
+    // chunk derives its remote address from the locally tracked progress and never mutates the shared
+    // descriptor.
+    const uint64_t baseRemoteOffset = bufferInfo->ubUrmaDataInfo->seg_data_offset();
+    auto drainInflightEvents = [&](Status firstError) {
+        Status rc = std::move(firstError);
+        while (!eventToChunkMap.empty()) {
+            std::shared_ptr<Event> event = nullptr;
+            auto waitRc = waiter->WaitAny(
+                std::chrono::milliseconds(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime()), event);
+            if (waitRc.IsError()) {
+                // Drop local bookkeeping so CQE completion cannot keep waiter/event references alive.
+                eventToChunkMap.clear();
+                break;
+            }
+            UrmaWriteFailure failure;
+            auto finishRc = UrmaManager::Instance().WaitToFinish(event->GetRequestId(), RPC_POLL_TIME, &failure);
+            RecordUbWriteFailure(bufferInfo, finishRc, failure);
+            if (finishRc.IsError() && rc.IsOk()) {
+                rc = std::move(finishRc);
+            }
+            eventToChunkMap.erase(event->GetRequestId());
+        }
+        waiter.reset();
+        return rc;
+    };
+
     uint64_t processedSize = 0;
     while (processedSize < totalSize || freeChunks.size() < pipelineDepth) {
         // Submit writes while there are free chunks
@@ -261,22 +288,26 @@ Status ClientWorkerBaseApi::PipelineDataTransferHelper(const std::shared_ptr<Obj
                                           ? static_cast<uint8_t>(bufferInfo->ubUrmaDataInfo->chip_id())
                                           : INVALID_CHIP_ID;
             UrmaWriteFailure failure;
-            Status writeStatus = UrmaWritePayload(
-                *(bufferInfo->ubUrmaDataInfo), bufHandle->GetSegmentAddress(), bufHandle->GetSegmentSize(),
-                reinterpret_cast<uint64_t>(chunkPtr), 0, writeSize, 0, srcChipId, dstChipId, false, eventKeys, waiter,
-                &failure, bufferInfo->ubLateCompletionContext);
+            UrmaRemoteAddrPb chunkRemote = *bufferInfo->ubUrmaDataInfo;
+            chunkRemote.set_seg_data_offset(baseRemoteOffset + processedSize);
+            Status writeStatus = UrmaWritePayload(chunkRemote, bufHandle->GetSegmentAddress(),
+                                                  bufHandle->GetSegmentSize(), reinterpret_cast<uint64_t>(chunkPtr), 0,
+                                                  writeSize, 0, srcChipId, dstChipId, false, eventKeys, waiter,
+                                                  &failure, bufferInfo->ubLateCompletionContext, bufHandle);
             RecordUbWriteFailure(bufferInfo, writeStatus, failure);
-            RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-                writeStatus, FormatString("Failed to submit UrmaWritePayload, chunkIndex=%u, writeSize=%llu, "
-                                          "processedSize=%llu, totalSize=%llu",
-                                          chunkIndex, writeSize, processedSize, totalSize));
+            if (writeStatus.IsError()) {
+                LOG(ERROR) << FormatString("Failed to submit UrmaWritePayload, chunkIndex=%u, writeSize=%llu, "
+                                           "processedSize=%llu, totalSize=%llu",
+                                           chunkIndex, writeSize, processedSize, totalSize)
+                                  .append(writeStatus.ToString());
+                return drainInflightEvents(std::move(writeStatus));
+            }
 
             uint64_t eventKey = eventKeys[0];
             eventToChunkMap[eventKey] = chunkIndex;
             VLOG(DEBUG_LOG_LEVEL) << FormatString("[UB Put] Submitted chunk %u, event_key=%llu, size=%llu", chunkIndex,
                                                   eventKey, writeSize);
             processedSize += writeSize;
-            bufferInfo->ubUrmaDataInfo->set_seg_data_offset(bufferInfo->ubUrmaDataInfo->seg_data_offset() + writeSize);
         }
 
         // Wait for any event if inflight exists
@@ -285,13 +316,17 @@ Status ClientWorkerBaseApi::PipelineDataTransferHelper(const std::shared_ptr<Obj
             auto &reqTimeoutDuration = GetRequestContext()->reqTimeoutDuration;
             Status rc = waiter->WaitAny(
                 std::chrono::milliseconds(reqTimeoutDuration.CalcRealRemainingTime()), event);
-            CHECK_FAIL_RETURN_STATUS(rc.IsOk(), K_RUNTIME_ERROR, rc.ToString());
+            if (rc.IsError()) {
+                return drainInflightEvents(std::move(rc));
+            }
             uint64_t eventId = event->GetRequestId();
             // Event should be ready
             UrmaWriteFailure failure;
             Status waitRc = UrmaManager::Instance().WaitToFinish(eventId, RPC_POLL_TIME, &failure);
             RecordUbWriteFailure(bufferInfo, waitRc, failure);
-            RETURN_IF_NOT_OK(waitRc);
+            if (waitRc.IsError()) {
+                return drainInflightEvents(std::move(waitRc));
+            }
 
             auto it = eventToChunkMap.find(eventId);
             CHECK_FAIL_RETURN_STATUS(it != eventToChunkMap.end(), K_RUNTIME_ERROR,
@@ -379,7 +414,7 @@ Status ClientWorkerBaseApi::SendBufferViaUbFromPool(const std::shared_ptr<Object
     Status rc = UrmaWritePayload(*(bufferInfo->ubUrmaDataInfo), segAddr, segSize,
                                  reinterpret_cast<uint64_t>(bufferInfo->pointer), 0, bufferInfo->dataSize,
                                  bufferInfo->metadataSize, srcChipId, dstChipId, true, eventKeys, nullptr, &failure,
-                                 bufferInfo->ubLateCompletionContext);
+                                 bufferInfo->ubLateCompletionContext, ubHandle);
     RecordUbWriteFailure(bufferInfo, rc, failure);
     if (traceEnabled) {
         Trace::Instance().AddLatencyTick(LatencyTickKey::CLIENT_UB_TRANSFER_END);

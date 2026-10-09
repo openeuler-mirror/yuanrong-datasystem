@@ -67,6 +67,7 @@ set(DS_UT_STREAM_SRCS)
 if (BUILD_STREAM_CACHE)
     file(GLOB_RECURSE DS_UT_STREAM_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/**/stream_cache/*.cpp")
 endif()
+list(FILTER DS_TEST_UT_SRCS EXCLUDE REGEX ".*/common/rdma/urma_wr_token_test\\.cpp$")
 file(GLOB_RECURSE DS_UT_OBJECT_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/**/object_cache/*.cpp")
 list(FILTER DS_UT_OBJECT_SRCS EXCLUDE REGEX .*/master/object_cache/oc_migrate_metadata_manager_test\.cpp$)
 
@@ -242,10 +243,14 @@ if (BUILD_WITH_URMA_MOCK)
                 target_link_libraries(${_urma_ut_target} PRIVATE common_urma_mock_obj)
         endforeach()
 endif()
-if (BUILD_WITH_URMA)
+if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
     add_ds_ut_executable(ds_ut_urma_jetty_gate
             client/urma_jetty_gate_test.cpp
             $<TARGET_OBJECTS:_ds_ut_main_obj>)
+    if (BUILD_WITH_URMA_MOCK)
+        target_compile_definitions(ds_ut_urma_jetty_gate PRIVATE USE_URMA USE_URMA_MOCK)
+        target_link_libraries(ds_ut_urma_jetty_gate PRIVATE common_urma_mock_obj)
+    endif()
 endif()
 # Per-peer in-flight jetty cap UT. Touches only the in-flight counter/condvar (no URMA hardware),
 # so it builds under both BUILD_WITH_URMA and BUILD_WITH_URMA_MOCK for dev/CI verification.
@@ -253,6 +258,12 @@ if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
     add_ds_ut_executable(ds_ut_urma_connection_inflight
             client/urma_connection_inflight_test.cpp
             $<TARGET_OBJECTS:_ds_ut_main_obj>)
+endif()
+# WR token bucket/ledger UT. Pure in-process unit test: no URMA hardware and no mock ABI.
+if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
+    add_ds_ut_executable(ds_ut_urma_wr_token
+            common/rdma/urma_wr_token_test.cpp)
+    target_link_libraries(ds_ut_urma_wr_token PRIVATE GTest::gtest GTest::gtest_main common_rdma_util common_util)
 endif()
 if (BUILD_WITH_URMA_MOCK)
     # Under the mock backend urma_resource.h must take the mock ABI include path, so the test
@@ -387,7 +398,7 @@ if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
             ${DS_UT_HEAVY_LINK_END}
             -Wl,--reduce-memory-overheads)
 endif()
-if (BUILD_WITH_URMA)
+if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
     target_link_libraries(ds_ut_urma_jetty_gate PRIVATE
             ${DS_UT_HEAVY_LINK_START}
             ${DS_UT_DEPEND_LIBS}
@@ -490,8 +501,10 @@ if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
     add_datasystem_test(ds_ut_urma_port_status_provider
             TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 endif()
-if (BUILD_WITH_URMA)
+if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
     add_datasystem_test(ds_ut_urma_jetty_gate
+            TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
+    add_datasystem_test(ds_ut_urma_wr_token
             TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 endif()
 

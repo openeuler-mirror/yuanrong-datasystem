@@ -108,6 +108,24 @@ bool ValidatePercent(const char *flagName, uint32_t value)
     return true;
 }
 
+bool ValidateUrmaWrTokenCapacity(const char *, uint32_t value)
+{
+    constexpr uint32_t maxCapacity = 65536;
+    return value <= maxCapacity;
+}
+
+bool ValidateUrmaWrTokenWait(const char *, uint32_t value)
+{
+    constexpr uint32_t maxWaitUs = 60000;
+    return value <= maxWaitUs;
+}
+
+bool ValidateUrmaWrTokenRecovery(const char *, uint32_t value)
+{
+    constexpr uint32_t maxRecoveryMs = 60000;
+    return value > 0 && value <= maxRecoveryMs;
+}
+
 bool ValidateLogMonitorExporter(const char *flagName, const std::string &value)
 {
     if (value == "harddisk") {
@@ -140,6 +158,9 @@ DS_DEFINE_validator(spill_low_watermark_ratio, &Validator::ValidateWatermarkLowR
 DS_DEFINE_validator(enable_urma, &ValidateEnableUrma);
 DS_DEFINE_validator(ub_numa_rr_type, &ValidateUbNumaRrType);
 DS_DEFINE_validator(ub_numa_src_chip_policy, &ValidateUbNumaSrcChipPolicy);
+DS_DEFINE_validator(urma_wr_token_capacity, &ValidateUrmaWrTokenCapacity);
+DS_DEFINE_validator(urma_wr_token_wait_us, &ValidateUrmaWrTokenWait);
+DS_DEFINE_validator(urma_wr_token_recovery_timeout_ms, &ValidateUrmaWrTokenRecovery);
 DS_DEFINE_validator(urma_send_jetty_lane_pool_size, &Validator::ValidateUint32);
 DS_DEFINE_validator(urma_send_lane_count_per_peer, &Validator::ValidateUint32);
 DS_DEFINE_validator(shared_memory_distribution_policy, &ValidateSharedMemoryDistributionPolicy);

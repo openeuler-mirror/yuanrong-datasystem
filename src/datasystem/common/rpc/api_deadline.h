@@ -59,6 +59,19 @@ public:
      */
     void InitUs(int64_t requestTimeoutUs);
 
+    // Preserve the original deadline across dispatch; computing a new relative budget can extend it after a stall.
+    void InitAt(std::chrono::steady_clock::time_point deadline)
+    {
+        deadline_ = deadline;
+        initialized_ = true;
+    }
+
+    /** @brief Capture the absolute deadline, using the default budget when uninitialized. */
+    std::chrono::steady_clock::time_point GetDeadline() const
+    {
+        return initialized_ ? deadline_ : std::chrono::steady_clock::now() + std::chrono::milliseconds(RPC_TIMEOUT);
+    }
+
     /**
      * @brief Get the remaining deadline budget.
      * @return Remaining duration in microseconds; RPC_TIMEOUT*1000 when uninitialized.

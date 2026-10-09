@@ -117,6 +117,19 @@ public:
         return SettleAction::NONE;
     }
 
+    // Local admission rejected the transfer before any provider post was attempted. Settling such a
+    // lane must not report a failed transfer to the peer: the peer never saw traffic, so its health
+    // state (e.g. a HALF_OPEN probe window) must stay untouched.
+    void MarkLocalRejection()
+    {
+        localRejected_.store(true, std::memory_order_release);
+    }
+
+    bool IsLocalRejected() const
+    {
+        return localRejected_.load(std::memory_order_acquire);
+    }
+
     // A fatal CQE or Jetty async error retires the whole lane immediately. Its outstanding
     // WRs are subsequently owned by the provider Jetty flush lifecycle, never by Event.
     SettleAction Retire()
@@ -273,6 +286,7 @@ private:
     std::atomic<bool> retireRequested_{ false };
     std::atomic<bool> laneSettled_{ false };
     std::atomic<bool> forceReleased_{ false };
+    std::atomic<bool> localRejected_{ false };
     mutable std::mutex timeoutMutex_;
     std::atomic<bool> timedOut_{ false };
     TimeoutInfo timeoutInfo_;

@@ -242,6 +242,7 @@ Status ApplyKvClientProcessConfig(const KVClientConfig &clientConfig)
     }
 
     auto gflagArgs = GetGflagArgs(clientConfig);
+    RETURN_IF_NOT_OK(ApplyUrmaWrTokenEnvFallback(gflagArgs));
     if (!gflagArgs.empty()) {
         std::string errMsg;
         CHECK_FAIL_RETURN_STATUS(ParseCommandLineFlags(gflagArgs, errMsg), K_INVALID, errMsg);
@@ -950,6 +951,17 @@ Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, con
     RETURN_IF_NOT_OK(ConfigureClientTransportProtocols(transportProtocols_));
     if (clientConfig != nullptr) {
         RETURN_IF_NOT_OK(ApplyKvClientProcessConfig(*clientConfig));
+    } else {
+        // Legacy ObjectClient/HeteroClient Init carries no KVClientConfig. The read-check-apply must
+        // share g_kvClientConfigMutex with ApplyKvClientProcessConfig: otherwise a concurrent
+        // KVClient::Init can freeze the Builder config between the flag check and the env write and
+        // end up overridden by environment values.
+        std::lock_guard<std::mutex> lock(g_kvClientConfigMutex);
+        if (!g_hasKvClientProcessConfig) {
+            // DATASYSTEM_URMA_WR_TOKEN_* keeps working for legacy entry points without overriding a
+            // frozen Builder-provided process config.
+            RETURN_IF_NOT_OK(ApplyUrmaWrTokenEnvToFlags());
+        }
     }
     // The switch is process wide and resolves exactly once, so every client kind funnels through here: an Init that
     // arrives later with a different value must not flip a client that is already serving.

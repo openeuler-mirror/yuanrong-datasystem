@@ -290,6 +290,45 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
                 }
                 cfg.urmaSendLaneCountPerPeer = static_cast<uint32_t>(value);
             }
+            if (clientConfig.contains("urma_wr_token_capacity")) {
+                const auto &capacity = clientConfig["urma_wr_token_capacity"];
+                if (!capacity.is_number_unsigned()) {
+                    SLOG_ERROR("client_config.urma_wr_token_capacity must be a non-negative integer");
+                    return false;
+                }
+                const auto value = capacity.get<uint64_t>();
+                if (value > 65536) {
+                    SLOG_ERROR("client_config.urma_wr_token_capacity is outside the range [0, 65536]");
+                    return false;
+                }
+                cfg.urmaWrTokenCapacity = static_cast<uint32_t>(value);
+            }
+            if (clientConfig.contains("urma_wr_token_wait_us")) {
+                const auto &waitUs = clientConfig["urma_wr_token_wait_us"];
+                if (!waitUs.is_number_unsigned()) {
+                    SLOG_ERROR("client_config.urma_wr_token_wait_us must be a non-negative integer");
+                    return false;
+                }
+                const auto value = waitUs.get<uint64_t>();
+                if (value > 60000) {
+                    SLOG_ERROR("client_config.urma_wr_token_wait_us is outside the range [0, 60000]");
+                    return false;
+                }
+                cfg.urmaWrTokenWaitUs = static_cast<uint32_t>(value);
+            }
+            if (clientConfig.contains("urma_wr_token_recovery_timeout_ms")) {
+                const auto &recoveryMs = clientConfig["urma_wr_token_recovery_timeout_ms"];
+                if (!recoveryMs.is_number_unsigned()) {
+                    SLOG_ERROR("client_config.urma_wr_token_recovery_timeout_ms must be a positive integer");
+                    return false;
+                }
+                const auto value = recoveryMs.get<uint64_t>();
+                if (value == 0 || value > 60000) {
+                    SLOG_ERROR("client_config.urma_wr_token_recovery_timeout_ms is outside the range [1, 60000]");
+                    return false;
+                }
+                cfg.urmaWrTokenRecoveryTimeoutMs = static_cast<uint32_t>(value);
+            }
         }
 
         if (j.contains("data_sizes")) {
@@ -1076,6 +1115,15 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
     }
     if (cfg.urmaSendLaneCountPerPeer.has_value()) {
         log << ", client_urma_send_lane_count_per_peer=" << cfg.urmaSendLaneCountPerPeer.value();
+    }
+    if (cfg.urmaWrTokenCapacity.has_value()) {
+        log << ", client_urma_wr_token_capacity=" << cfg.urmaWrTokenCapacity.value();
+    }
+    if (cfg.urmaWrTokenWaitUs.has_value()) {
+        log << ", client_urma_wr_token_wait_us=" << cfg.urmaWrTokenWaitUs.value();
+    }
+    if (cfg.urmaWrTokenRecoveryTimeoutMs.has_value()) {
+        log << ", client_urma_wr_token_recovery_timeout_ms=" << cfg.urmaWrTokenRecoveryTimeoutMs.value();
     }
     log << ", data_sizes_count=" << cfg.dataSizes.size() << ", output_dir=" << cfg.outputDir;
     log << ", verify=" << cfg.verifyLevel << (cfg.verifyFailOp ? "+fail" : "")

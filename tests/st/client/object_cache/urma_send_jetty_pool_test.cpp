@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <future>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -33,6 +34,10 @@
 #include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/common/string_intern/string_pool.h"
 #include "datasystem/common/util/thread_pool.h"
+#include "datasystem/common/log/log_manager.h"
+#include "datasystem/common/log/logging.h"
+#include "datasystem/common/flags/common_flags.h"
+#include "datasystem/common/util/raii.h"
 #include "datasystem/kv_client.h"
 #include "datasystem/worker/object_cache/worker_oc_constants.h"
 #include "oc_client_common.h"
@@ -112,9 +117,17 @@ public:
         ImmutableStringPool::Instance().Init();
         intern::StringPool::InitAll();
         ExternalClusterTest::SetUp();
+        (void)ClientAccessLogPath();
     }
 
 protected:
+    static const std::string &ClientAccessLogPath()
+    {
+        // The SDK logger persists across fixtures and retains its first initialized directory.
+        static const auto path = FLAGS_log_dir + "/" + Logging::GetClientLogName("ds_client_access", getpid()) + ".log";
+        return path;
+    }
+
     virtual uint32_t SendLanePoolSize() const
     {
         return 1;
@@ -640,6 +653,167 @@ TEST_F(UrmaSendJettyPoolStTest, SmallPoolReusesLaneForSequentialSetAndRemoteGet)
         ASSERT_EQ(got, values[i]);
     }
     WaitForWorkerInjectExecuteCount(kSourceWorker, kSendLaneReleaseInject, kRequestCount);
+}
+
+class UrmaWrTokenStTest : public UrmaSendJettyPoolStTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        UrmaSendJettyPoolStTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams +=
+            " -urma_wr_token_capacity=16 -urma_wr_token_wait_us=2000 -enable_transport_fallback=false"
+            " -slow_log_process_slower_than=1 -slow_log_rpc_slower_than=1 -log_monitor=true"
+            " -log_monitor_interval_ms=1000";
+        opts.skipWorkerPreShutdown = false;
+    }
+};
+
+TEST_F(UrmaWrTokenStTest, MultiChunkRemoteGetUsesWrAdmission)
+{
+    std::shared_ptr<KVClient> writer;
+    std::shared_ptr<KVClient> reader;
+    InitTestKVClient(kSourceWorker, writer);
+    InitTestKVClient(kDestinationWorker, reader);
+    const std::string key = "wr-token-multi-chunk";
+    // Above URMA_WRITE_BALANCE_THRESHOLD_BYTES the write splits into two WRs, so admission and the
+    // wait summary actually cover a multi-WR logical transfer.
+    const std::string value(URMA_WRITE_BALANCE_THRESHOLD_BYTES + 64, 'w');
+    DS_ASSERT_OK(writer->Set(key, value));
+    constexpr char admission[] = "UrmaResource.WrTokenAcquired";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, kSourceWorker, admission, "call()"));
+    std::string received;
+    DS_ASSERT_OK(reader->Get(key, received));
+    EXPECT_EQ(received, value);
+    uint64_t acquired = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, kSourceWorker, admission, acquired));
+    EXPECT_GE(acquired, 2u);
+}
+
+TEST_F(UrmaWrTokenStTest, TwoWrWaitAppearsInClientAndWorkerSummary)
+{
+    const auto oldProcess = FLAGS_client_slow_log_process_slower_than;
+    const auto oldRpc = FLAGS_client_slow_log_rpc_slower_than;
+    Raii restore([&] {
+        FLAGS_client_slow_log_process_slower_than = oldProcess;
+        FLAGS_client_slow_log_rpc_slower_than = oldRpc;
+    });
+    FLAGS_client_slow_log_process_slower_than = 1;
+    FLAGS_client_slow_log_rpc_slower_than = 1;
+    std::shared_ptr<KVClient> writer;
+    std::shared_ptr<KVClient> reader;
+    InitTestKVClient(kSourceWorker, writer);
+    InitTestKVClient(kDestinationWorker, reader);
+    const auto &clientLog = ClientAccessLogPath();
+    const std::string key = "wr-token-summary-two-wr";
+    // Above URMA_WRITE_BALANCE_THRESHOLD_BYTES the write splits into two WRs so the wait summary
+    // carries a two-WR aggregation rather than a single-WR transfer.
+    const std::string value(URMA_WRITE_BALANCE_THRESHOLD_BYTES + 64, 's');
+    DS_ASSERT_OK(writer->Set(key, value));
+    std::string received;
+    DS_ASSERT_OK(reader->Get(key, received));
+    EXPECT_EQ(received, value);
+    DS_ASSERT_OK(LogManager::DoLogMonitorWrite());
+    writer.reset();
+    reader.reset();
+    DS_ASSERT_OK(cluster_->ShutdownNode(WORKER, kSourceWorker));
+    DS_ASSERT_OK(cluster_->ShutdownNode(WORKER, kDestinationWorker));
+    const auto findWaitSummary = [&key](const std::string &path, const std::string &operation) {
+        std::ifstream stream(path);
+        std::string line;
+        while (std::getline(stream, line)) {
+            if (line.find(key) != std::string::npos && line.find(operation) != std::string::npos
+                && line.find("latencySummary:{") != std::string::npos
+                && line.find("urma.wr_token_wait:") != std::string::npos) {
+                return line;
+            }
+        }
+        return std::string();
+    };
+    const auto clientSummary = findWaitSummary(clientLog, "DS_KV_CLIENT_GET");
+    ASSERT_FALSE(clientSummary.empty()) << clientLog;
+    const auto workerLog = cluster_->GetRootDir() + "/worker1/log/access.log";
+    EXPECT_FALSE(findWaitSummary(workerLog, "DS_POSIX_GET").empty()) << workerLog;
+    // Select this request's trace (the sixth access-log field), excluding concurrent one-byte recovery probes.
+    size_t traceStart = 0;
+    constexpr size_t fieldsBeforeTrace = 5;
+    for (size_t i = 0; i < fieldsBeforeTrace; ++i) {
+        const auto delimiter = clientSummary.find(" | ", traceStart);
+        ASSERT_NE(delimiter, std::string::npos);
+        traceStart = delimiter + 3;
+    }
+    const auto traceEnd = clientSummary.find(" | ", traceStart);
+    ASSERT_NE(traceEnd, std::string::npos);
+    const auto trace = " | " + clientSummary.substr(traceStart, traceEnd - traceStart) + " | ";
+    std::ifstream sourceLog(cluster_->GetRootDir() + "/worker0/log/datasystem_worker.INFO.log");
+    std::string line;
+    size_t submitted = 0;
+    while (std::getline(sourceLog, line)) {
+        if (line.find(trace) != std::string::npos && line.find("[UrmaWrite]") != std::string::npos) {
+            ++submitted;
+        }
+    }
+    EXPECT_EQ(submitted, 2u);
+}
+
+TEST_F(UrmaWrTokenStTest, RemoteGetRetriesAdmissionWithoutTcpFallback)
+{
+    std::shared_ptr<KVClient> writer;
+    std::shared_ptr<KVClient> reader;
+    InitTestKVClient(kSourceWorker, writer);
+    InitTestKVClient(kDestinationWorker, reader);
+    const std::string key = "wr-token-retry-no-fallback";
+    const std::string value(12 * 1024 * 1024, 'r');
+    DS_ASSERT_OK(writer->Set(key, value));
+    DS_ASSERT_OK(
+        cluster_->SetInjectAction(WORKER, kSourceWorker, "WrTokenBucket.Acquire", "1*return(K_URMA_TRY_AGAIN)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, kSourceWorker, "UrmaResource.BeforeAdmissionRetry", "call()"));
+    std::string received;
+    DS_ASSERT_OK(reader->Get(key, received));
+    EXPECT_EQ(received, value);
+    uint64_t retried = 0;
+    DS_ASSERT_OK(
+        cluster_->GetInjectActionExecuteCount(WORKER, kSourceWorker, "UrmaResource.BeforeAdmissionRetry", retried));
+    EXPECT_EQ(retried, 1u);
+}
+
+class UrmaWrTokenGatherStTest : public UrmaWrTokenStTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        UrmaWrTokenStTest::SetClusterSetupOptions(opts);
+        // The whole gather chain (128 WRs) exceeds this capacity, so admission rejects before any
+        // provider submission.
+        opts.workerGflagParams += " -urma_wr_token_capacity=2";
+    }
+};
+
+TEST_F(UrmaWrTokenGatherStTest, GatherLargerThanCapacityRejectsBeforeSubmission)
+{
+    std::shared_ptr<KVClient> writer;
+    std::shared_ptr<KVClient> reader;
+    InitTestKVClient(kSourceWorker, writer);
+    InitTestKVClient(kDestinationWorker, reader);
+    // 128 objects exceed the strict parallel threshold (>100); 8 KiB objects from one source worker
+    // land in the same aggregate group so the request actually reaches the gather-write path.
+    std::vector<std::string> keys;
+    std::vector<std::string> values;
+    for (size_t i = 0; i < 128; ++i) {
+        keys.emplace_back("wr-token-gather-" + std::to_string(i));
+        values.emplace_back(8 * 1024, static_cast<char>('a' + i % 26));
+        DS_ASSERT_OK(writer->Set(keys.back(), values.back()));
+    }
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, kSourceWorker, kGatherWriteInject, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, kSourceWorker, "UrmaResource.WrTokenAcquired", "call()"));
+    std::vector<std::string> received;
+    const auto status = reader->Get(keys, received);
+    EXPECT_TRUE(status.IsError());
+    uint64_t gatherCalls = 0;
+    uint64_t acquired = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, kSourceWorker, kGatherWriteInject, gatherCalls));
+    DS_ASSERT_OK(
+        cluster_->GetInjectActionExecuteCount(WORKER, kSourceWorker, "UrmaResource.WrTokenAcquired", acquired));
+    EXPECT_GT(gatherCalls, 0u);
+    EXPECT_EQ(acquired, 0u);
 }
 
 TEST_F(UrmaSendJettyPoolStTest, BatchGetSharesOneLaneAcrossOverlappingObjects)

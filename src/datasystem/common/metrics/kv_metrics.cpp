@@ -187,6 +187,8 @@ constexpr MetricDesc KV_METRIC_DESCS[] = {
     { 155, "hixl_rh2d_read_error_total", MetricType::COUNTER, "count" },
     { 156, "hixl_rh2d_read_success_bytes", MetricType::COUNTER, "bytes" },
     { 157, "hixl_rh2d_read_latency", MetricType::HISTOGRAM, "us" },
+    { 158, "wr_token_wait_us", MetricType::HISTOGRAM, "us" },
+    { 159, "wr_token_wait_failed_total", MetricType::COUNTER, "count" },
 };
 static_assert(sizeof(KV_METRIC_DESCS) / sizeof(KV_METRIC_DESCS[0]) <= static_cast<size_t>(KvMetricId::KV_METRIC_END));
 

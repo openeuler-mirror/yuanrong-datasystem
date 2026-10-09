@@ -26,7 +26,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -46,6 +48,7 @@
 #include "datasystem/common/rdma/rdma_util.h"
 #include "datasystem/common/rdma/urma_info.h"
 #include "datasystem/common/rdma/urma_send_lane.h"
+#include "datasystem/common/rdma/urma_wr_token.h"
 #include "datasystem/common/util/thread_pool.h"
 #include "datasystem/common/util/timer.h"
 #include "datasystem/protos/meta_transport.pb.h"
@@ -64,6 +67,14 @@ namespace datasystem {
 class UrmaConnection;
 class UrmaJetty;
 class UrmaResource;
+
+struct UrmaPostResult {
+    Status status;
+    size_t submittedCount = 0;
+    urma_status_t providerStatus = URMA_SUCCESS;
+    // True only when token admission rejected this window before any provider post.
+    bool admissionRejected = false;
+};
 enum class JettyType : uint8_t {
     SEND = 0,
     RECV = 1,
@@ -765,6 +776,9 @@ public:
     // Close admission. The caller must detach from a pool and install its retire record before
     // ArmRetireFinalizer; a last permit release cannot schedule control-plane work before then.
     bool BeginRetire();
+    // Undo a BeginRetire that has not yet reached any destructive step (finalizer arming, pool
+    // detach, retire record). Only valid while the gate is closing with no retire-armed flag.
+    bool AbortRetire();
     bool ArmRetireFinalizer();
     bool BeginModify();
     bool CompleteModify();
@@ -772,6 +786,9 @@ public:
     bool BeginDelete();
     Status DeleteAfterFlush();
     void Quarantine();
+    // Re-arm only a deletion that failed after confirmed flush; the post gate remains closed.
+    bool RetryDeleteAfterFlush();
+    bool RetryModifyAfterFailure();
     LifecycleState GetLifecycleState() const { return lifecycle_.load(std::memory_order_acquire); }
     JettyType GetType() const { return type_; }
     uint32_t ActivePostCalls() const
@@ -805,6 +822,35 @@ public:
         return orphanWrs_.load(std::memory_order_acquire);
     }
 
+    Status TrackWr(uint64_t requestId, WrToken token, std::chrono::steady_clock::time_point now,
+                   std::shared_ptr<void> localBufferOwner = {})
+    {
+        return wrTokens_.Track(requestId, std::move(token), now, std::move(localBufferOwner));
+    }
+
+    bool CompleteWr(uint64_t requestId)
+    {
+        return wrTokens_.Complete(requestId);
+    }
+
+    bool HasExpiredWr(std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout) const
+    {
+        return wrTokens_.HasExpired(now, timeout);
+    }
+
+    // Expiry decision plus the ledger removal epoch observed with it, taken atomically under the
+    // ledger lock. Acting callers re-check wrTokens_.RemovalEpoch() before destructive retirement.
+    bool HasExpiredWrSnapshot(std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout,
+                              uint64_t &observedEpoch) const
+    {
+        return wrTokens_.HasExpiredSnapshot(now, timeout, observedEpoch);
+    }
+
+    uint64_t WrRemovalEpoch() const
+    {
+        return wrTokens_.RemovalEpoch();
+    }
+
     Status ModifyToError();
 
     uint32_t GetJettyId() const
@@ -834,7 +880,10 @@ private:
     std::atomic<uint64_t> postGate_{ 0 };
     std::atomic<LifecycleState> lifecycle_{ LifecycleState::ACTIVE };
     std::atomic<bool> flushSeen_{ false };
+    std::atomic<bool> deleteFailedAfterFlush_{ false };
+    std::atomic<bool> modifyFailed_{ false };
     std::atomic<uint32_t> orphanWrs_{ 0 };
+    WrTokenLedger wrTokens_;
     bool counted_ = true;
 };
 
@@ -1237,6 +1286,11 @@ public:
      */
     Status RetireJetty(const std::shared_ptr<UrmaJetty> &jetty);
 
+    // Retire from the stalled-WR scan. decisionEpoch comes from UrmaJetty::HasExpiredWrSnapshot; a
+    // completion that removed the stalled entries after the decision aborts the retirement instead
+    // of destroying a Jetty the pool may have reused for a new request.
+    Status RetireStalledJetty(const std::shared_ptr<UrmaJetty> &jetty, uint64_t decisionEpoch);
+
     // ---- Async cleanup helpers ----
 
     /**
@@ -1254,6 +1308,7 @@ public:
     // flush cannot be observed; this is deliberate until the provider shutdown contract is known.
     void BeginShutdown();
     void WaitForPostPermitsDrained();
+    Status WaitForRetiredJetties();
     void NotifyPostPermitReleased();
 
     /**
@@ -1305,6 +1360,16 @@ public:
     Status GetJettyById(uint32_t jettyId, std::shared_ptr<UrmaJetty> &jetty);
 
     SendJettyPool::Stats GetSendJettyPoolStats();
+    void RecoverStalledWr(std::chrono::steady_clock::time_point now);
+    Status ReserveWrTokens(uint64_t requestId, uint64_t count, WrToken &reservation);
+    UrmaPostResult PostReservedWr(const std::shared_ptr<UrmaJetty> &jetty, urma_jfs_wr_t *first, uint32_t count,
+                                  WrToken reservation, std::shared_ptr<void> localBufferOwner = nullptr);
+    UrmaPostResult PostSendWrWithAdmissionRetry(const std::shared_ptr<UrmaJetty> &jetty, urma_jfs_wr_t *first,
+                                                uint32_t count, const std::shared_ptr<void> &localBufferOwner);
+    uint32_t WrTokenCapacity() const
+    {
+        return wrTokenBucket_->Capacity();
+    }
 
     size_t GetActiveSendJettyCount() const
     {
@@ -1312,6 +1377,11 @@ public:
     }
 
     size_t GetRetiringOrPendingJettyCount();
+
+    WrTokenBucket::Snapshot GetWrTokenSnapshot() const
+    {
+        return wrTokenBucket_->GetSnapshot();
+    }
 
     /**
      * @brief Get or lazily create the context-level shared JFR for send-only Jetty.
@@ -1326,13 +1396,21 @@ private:
         std::string traceId;
     };
 
+    std::unique_ptr<WrTokenBucket> wrTokenBucket_ = std::make_unique<WrTokenBucket>(100);
+    uint32_t wrTokenWaitUs_ = 5000;
+    uint32_t wrTokenRecoveryTimeoutMs_ = 5000;
+    std::chrono::steady_clock::time_point nextRecoveryRetry_{};
+    Status InitWrTokens();
+    void RetryQuarantinedJetties(std::chrono::steady_clock::time_point now);
+
     /**
      * @brief Retire a Jetty to error state and store it for later deletion.
      * @param[in] jetty Failed Jetty instance.
      * @return Status of the call.
      */
     Status RetireJettyToError(const std::shared_ptr<UrmaJetty> &jetty);
-    Status RetireJettyInternal(const std::shared_ptr<UrmaJetty> &jetty);
+    Status RetireJettyInternal(const std::shared_ptr<UrmaJetty> &jetty,
+                               const std::optional<uint64_t> &decisionEpoch = std::nullopt);
     void ScheduleDeleteJetty(const std::shared_ptr<UrmaJetty> &jetty);
     void QuarantineJetty(const std::shared_ptr<UrmaJetty> &jetty);
     Status ApplyActiveSendLaneAction(const std::shared_ptr<UrmaSendLaneLease> &laneLease,

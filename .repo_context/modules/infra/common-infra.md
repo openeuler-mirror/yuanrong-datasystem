@@ -221,7 +221,55 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     force release synchronously, so an already-sealed lane does not wait for a timer and a still-producing lane cannot
     be reused early. Normal completion still releases the lane immediately. Force release is rejected for an unsealed
     lane or a lane that already requested retirement.
-    Every provider post first acquires a shared `UrmaJetty::PostPermit`. The Jetty uses one atomic gate word for
+    Ordinary READ/WRITE reserves all chunks through `UrmaResource::ReserveWrTokens` before the first post; gather
+    reserves its entire chain. `PostReservedWr` transfers those credits to the per-WR ledger before provider submission.
+    A transfer larger than capacity is rejected without submitting a prefix. This is one logical URMA transfer,
+    not atomic admission across all objects or nodes in a distributed API call. The per-Jetty `WrTokenLedger` owns accepted credits and local
+    buffer owners independently of business Events. Known post-rejected suffixes are rolled back; unknown acceptance
+    preserves all possibly accepted WRs. A stack-only registration guard rolls back the unsubmitted prefix on
+    allocation failure and returns an error for Event/lane cleanup. Two WRs keep separate credits even when they share
+    one request buffer; out-of-order/duplicate completions cannot release the other WR or its owner.
+    Matching ordinary CQEs or successful provider deletion after flush release
+    credits before destroying buffer owners, outside the ledger lock. Event deletion and lane force release do not authorize this release.
+    FIFO admission uses bthread synchronization and the earlier of the configured wait budget and API deadline.
+    `urma_wr_token_capacity=0` bypasses token admission, metrics, ledger completion lookups, and recovery scans.
+    `ReserveWrTokens` shares one configured wait budget across at most three admission attempts and 100/200us
+    bthread backoff; zero budget makes one immediate attempt. Provider errors never trigger these retries.
+    `PostReservedWr` rechecks the API deadline before provider submission and rolls back an expired unsubmitted chain.
+    Parallel BatchGet enqueues TBB work onto TBB pthreads and joins via a bthread countdown event; yielding token
+    waits must not migrate an active TBB scheduler across pthreads. Task exceptions propagate after the join.
+    TBB ranges use independent request contexts with a fixed API deadline and copied request timeout.
+    Child downstream phases are merged only after join; their sum is cumulative work, not request critical-path time.
+    Defaults are capacity 100, per-transfer admission budget 5000us (range 0..60000us), and recovery age 5000ms. All three WR flags are startup
+    configuration. Pipeline H2D is rejected while admission is enabled because its internal provider submissions
+    cannot be accounted per WR. Buffer ownership prevents local allocation reuse, not concurrent caller writes or
+    remote-side buffer reuse. Client-side WR token config priority is explicit `KVClientConfig` Builder field >
+    `DATASYSTEM_URMA_WR_TOKEN_CAPACITY`, `DATASYSTEM_URMA_WR_TOKEN_WAIT_US`, or
+    `DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS` environment variable > flag default, resolved once by the first
+    `KVClient::Init` via `ApplyUrmaWrTokenEnvFallback` (same range checks as the flag validators; explicit Builder
+    values win with one INFO log).
+    The refill control thread checks stalled WR age every 50ms and retires the captured Jetty object, avoiding ID-reuse
+    races. No ordinary CQE or new request is needed to initiate retirement, but missing flush or failed provider deletion
+    keeps credits reserved. After confirmed flush, failed deletion is retried at the recovery interval through the existing
+    deletion executor; successful deletion removes quarantine and releases credits. A failed modify is separately retried
+    through the same executor with post admission still closed. Flush observed while quarantined is latched across retry;
+    successful modify and provider deletion remain required. Shutdown keeps poll and background recovery alive for a
+    bounded `urma_wr_token_recovery_timeout_ms` lifecycle drain after post permits exit; it checks live registry identities
+    as well as all pending/quarantined SEND and RECV resources. Timeout retains owners/credits and provider dependencies.
+    Clear detaches the deletion executor under its scheduling mutex, then joins outside that mutex so a finishing modify
+    cannot deadlock while scheduling delete. This is not a hard bound on provider calls or the entire shutdown.
+    No-flush state does not authorize deletion or token release. `wr_token_wait_us` measures each admission attempt,
+    including immediate zero-wait attempts.
+    `wr_token_wait_failed_total` counts failed admission attempts, with time-limited status diagnostics. READ/WRITE return
+    pre-provider errors after normal cleanup without incorrectly reporting a provider failure. Active latency traces
+    aggregate `urma.wr_token_wait` (phase ID 31, us) in one downstream slot across WRs/retries and carry it through the
+    existing phase protocol into worker/client summaries. It overlaps transport totals and is not subtracted again from
+    derived phases; tracing-disabled requests and capacity-zero submissions skip this collection.
+    QueryAndGet starts the same sampled Trace collection after AccessRecorder selects the request. It adds downstream
+    wait phases to the existing sampled access record on success and failure, without expanding the response protocol.
+    Its existing slow/VLOG completion record shows `wrTokenWaitUs` (or `NA` when absent), trace state, and phase drops;
+    no additional INFO is emitted for fast sampled requests. Wait is nested inside local read/URMA/total time, not additive.
+    The Jetty uses one atomic gate word for
     `closing`, retire-finalizer arming/scheduling, and the active provider-call count: concurrent posts remain allowed,
     while retire closes admission and waits for already-admitted provider calls before `modify(ERROR)`.
     Pool detach and the pending-retire record are established before the finalizer is armed. The record preserves an

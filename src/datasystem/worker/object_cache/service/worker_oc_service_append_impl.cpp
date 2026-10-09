@@ -774,17 +774,17 @@ namespace {
 Status WriteUbRange(const UrmaRemoteAddrPb &remote, const LocalSgeInfo &source,
                     const std::optional<UrmaLateCompletionContext> &lateCompletionContext,
                     std::vector<uint64_t> &eventKeys, UrmaWriteFailure *failure,
-                    const std::shared_ptr<UrmaSendLaneLease> &lane)
+                    const std::shared_ptr<UrmaSendLaneLease> &lane, const std::shared_ptr<void> &localBufferOwner)
 {
     const uint8_t dstChipId = remote.has_chip_id() ? static_cast<uint8_t>(remote.chip_id()) : INVALID_CHIP_ID;
     if (lane != nullptr) {
         return UrmaWritePayloadWithLane(remote, source.segAddr, source.segSize, source.sgeAddr, source.readOffset,
                                         source.writeSize, source.metaDataSize, source.srcChipId, dstChipId, true,
-                                        eventKeys, lane, nullptr, failure, lateCompletionContext);
+                                        eventKeys, lane, nullptr, failure, lateCompletionContext, localBufferOwner);
     }
     return UrmaWritePayload(remote, source.segAddr, source.segSize, source.sgeAddr, source.readOffset,
                             source.writeSize, source.metaDataSize, source.srcChipId, dstChipId, true, eventKeys,
-                            nullptr, failure, lateCompletionContext);
+                            nullptr, failure, lateCompletionContext, localBufferOwner);
 }
 
 void RecordGatherPostFailure(Status &status, UrmaWriteFailure *failure)
@@ -827,8 +827,10 @@ std::optional<Status> TryWriteAppendUbGather(
     }
     std::vector<uint64_t> eventKeys;
     auto rc = lane != nullptr
-                  ? UrmaGatherWriteWithLane(target, sources, false, eventKeys, lane, lateCompletionContext)
-                  : UrmaGatherWrite(target, sources, false, eventKeys, lateCompletionContext, &remote);
+                  ? UrmaGatherWriteWithLane(target, sources, false, eventKeys, lane, lateCompletionContext,
+                                            params.shmUnit)
+                  : UrmaGatherWrite(target, sources, false, eventKeys, lateCompletionContext, &remote,
+                                    params.shmUnit);
     if (rc.IsError()) {
         RecordGatherPostFailure(rc, failure);
         return rc.GetCode() == K_OUT_OF_RANGE ? std::nullopt : std::optional<Status>(std::move(rc));
@@ -1199,7 +1201,7 @@ Status WorkerOcServiceAppendImpl::WriteToUb(const GetObjEntryParams &params, con
         source.sgeAddr = base + params.metaSize + record.offset();
         source.writeSize = writeSize;
         std::vector<uint64_t> eventKeys;
-        auto rc = WriteUbRange(destination, source, lateCompletionContext, eventKeys, failure, lane);
+        auto rc = WriteUbRange(destination, source, lateCompletionContext, eventKeys, failure, lane, params.shmUnit);
         if (rc.IsError()) {
             if (NeedDelayReleaseShmUnit(rc) || !eventKeys.empty()) {
                 // The transport may still read the block. Keep it until it has stopped.

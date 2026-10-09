@@ -157,6 +157,8 @@ private:
         std::shared_ptr<ShmUnit> batchShmUnit = nullptr;
         uint64_t batchCursor = 0;
         std::vector<LocalSgeInfo> localSgeInfos;
+        std::shared_ptr<std::vector<std::shared_ptr<ShmUnit>>> sourceOwners =
+            std::make_shared<std::vector<std::shared_ptr<ShmUnit>>>();
         std::vector<RpcMessage> fallbackPayloads;  // store the rpc message for fallback in batch handler
     };
 

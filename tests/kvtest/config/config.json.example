@@ -13,7 +13,10 @@
     "fast_transport_mem_size": "512MB"
   },
   "client_config": {
-    "urma_send_lane_count_per_peer": 8
+    "urma_send_lane_count_per_peer": 8,
+    "urma_wr_token_capacity": 100,
+    "urma_wr_token_wait_us": 5000,
+    "urma_wr_token_recovery_timeout_ms": 5000
   },
 
   "data_sizes": ["1MB"],

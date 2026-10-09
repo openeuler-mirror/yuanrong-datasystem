@@ -463,6 +463,18 @@
         "value": "500",
         "description": "URMA polling INFO threshold (us). Range [1, UINT32_MAX]; restart needed."
     },
+    "urma_wr_token_capacity": {
+        "value": "100",
+        "description": "Process-wide outstanding URMA WR limit. Startup only; 0 disables admission. Range [0, 65536]."
+    },
+    "urma_wr_token_wait_us": {
+        "value": "5000",
+        "description": "Maximum WR admission wait in microseconds, bounded by the API deadline. Range [0, 60000]."
+    },
+    "urma_wr_token_recovery_timeout_ms": {
+        "value": "5000",
+        "description": "Retire a Jetty with an unsettled WR older than this many milliseconds. Range [1, 60000]."
+    },
     "urma_register_whole_arena": {
         "value": "true",
         "description": "Register the whole arena as segment during init, otherwise, register each object as a segment."

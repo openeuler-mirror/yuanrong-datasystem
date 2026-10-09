@@ -82,7 +82,7 @@ TEST(UrmaSendJettyLifecycleTest, PreFillsAcquiresReusesAndRefillsAfterFailure)
 
     // Capacity is one, so a second acquire must report backpressure rather than create a Jetty on the hot path.
     std::shared_ptr<UrmaJetty> exhaustedJetty;
-    EXPECT_EQ(resource.AcquireJetty(exhaustedJetty).GetCode(), K_TRY_AGAIN);
+    EXPECT_EQ(resource.AcquireJetty(exhaustedJetty).GetCode(), K_URMA_TRY_AGAIN);
 
     resource.ReleaseJetty(firstJetty);
     std::shared_ptr<UrmaJetty> reusedJetty;

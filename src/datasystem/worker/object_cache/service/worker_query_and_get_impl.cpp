@@ -93,6 +93,7 @@ Status WorkerQueryAndGetImpl::QueryAndGet(
     state.lastCheckpointUs = state.startUs;
     auto access = AccessRecorder::Object(AccessRecorderKey::DS_POSIX_QUERY_AND_GET);
     INJECT_POINT("worker.QueryAndGet.Begin");
+    AddLatencyTickIfEnabled(ShouldCollectLatencyTrace(GetServerLatencyTraceConfig()), LatencyTickKey::WORKER_GET_START);
     Status rc = ReadAndAuthenticate(serverApi, state.request);
     state.stats.preprocessUs = RecordPhase(state);
     if (rc.IsOk()) {
@@ -100,6 +101,13 @@ Status WorkerQueryAndGetImpl::QueryAndGet(
         rc = ProcessAndDeliver(serverApi, state);
     }
     const uint64_t totalUs = state.lastCheckpointUs - state.startUs;
+    if (Trace::Instance().GetLatencyTickCount() > 0) {
+        PhaseDurationResult phases;
+        MergeDownstreamPhases(phases);
+        if (phases.count > 0 || phases.droppedCount() > 0) {
+            access.LatencySummary(FormatLatencySummary(phases));
+        }
+    }
     access.DataSize(state.stats.dataSize).Result(rc).Record();
     LogCompletion(state, rc, totalUs);
     return rc;
@@ -229,18 +237,28 @@ void WorkerQueryAndGetImpl::LogCompletion(const RequestState &state, const Statu
 {
     const auto &stats = state.stats;
     const auto config = GetServerLatencyTraceConfig();
+    const bool traceEnabled = Trace::Instance().GetLatencyTickCount() > 0;
+    const auto &phases = Trace::Instance().GetDownstreamPhases();
+    auto tokenWait = [&]() -> std::string {
+        for (uint16_t i = 0; traceEnabled && i < phases.count; ++i) {
+            if (phases.entries[i].phase == LatencySummaryPhase::URMA_WR_TOKEN_WAIT) {
+                return std::to_string(phases.entries[i].durationUs);
+            }
+        }
+        return "NA";
+    };
     SLOW_LOG_IF_OR_VLOG(
         INFO, config.processSlowerThanUs > 0 && totalUs >= config.processSlowerThanUs, 1,
         FormatString("QueryAndGet done, keyCnt: %d, inlineHit: %zu, miss: %zu, transport: %s, "
                      "preproc: %.3fms, localRead: %.3fms, metadata: %.3fms, delivery: %.3fms, "
-                     "total: %.3fms, status: %s",
-                     state.request.object_keys_size(), stats.inlineHits, stats.misses,
-                     GetTransportName(state.request),
+                     "total: %.3fms, wrTokenWaitUs: %s, latencyTraceEnabled: %d, phaseDroppedCount: %u, status: %s",
+                     state.request.object_keys_size(), stats.inlineHits, stats.misses, GetTransportName(state.request),
                      static_cast<double>(stats.preprocessUs) / MICROSECONDS_PER_MILLISECOND,
                      static_cast<double>(stats.localReadUs) / MICROSECONDS_PER_MILLISECOND,
                      static_cast<double>(stats.metadataUs) / MICROSECONDS_PER_MILLISECOND,
                      static_cast<double>(stats.deliveryUs) / MICROSECONDS_PER_MILLISECOND,
-                     static_cast<double>(totalUs) / MICROSECONDS_PER_MILLISECOND, rc.ToString()));
+                     static_cast<double>(totalUs) / MICROSECONDS_PER_MILLISECOND, tokenWait(), traceEnabled,
+                     phases.phaseDroppedCount, rc.ToString()));
 }
 
 const char *WorkerQueryAndGetImpl::GetTransportName(const QueryAndGetReqPb &request) const
@@ -455,7 +473,8 @@ Status WriteInlineUb(const GetObjEntryParams &params, const UrmaRemoteAddrPb &re
     const uint8_t dstChipId = remote.has_chip_id() ? static_cast<uint8_t>(remote.chip_id()) : INVALID_CHIP_ID;
     std::vector<uint64_t> eventKeys;
     return UrmaWritePayload(remote, segmentAddress, segmentSize, base, 0, params.dataSize, params.metaSize,
-                            srcChipId, dstChipId, true, eventKeys, nullptr, &failure, lateCompletionContext);
+                            srcChipId, dstChipId, true, eventKeys, nullptr, &failure, lateCompletionContext,
+                            params.shmUnit);
 }
 }  // namespace
 

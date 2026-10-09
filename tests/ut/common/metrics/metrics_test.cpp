@@ -1149,6 +1149,8 @@ TEST_F(MetricsTest, kv_metric_urma_id_layout_test)
         { metrics::KvMetricId::CLIENT_UB_RELEASING_COUNT, "client_ub_releasing_count" },
         { metrics::KvMetricId::HIXL_D2RH_WRITE_REQUEST_TOTAL, "hixl_d2rh_write_request_total" },
         { metrics::KvMetricId::HIXL_RH2D_READ_LATENCY, "hixl_rh2d_read_latency" },
+        { metrics::KvMetricId::WR_TOKEN_WAIT_US, "wr_token_wait_us" },
+        { metrics::KvMetricId::WR_TOKEN_WAIT_FAILED_TOTAL, "wr_token_wait_failed_total" },
     };
     EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::CLIENT_DIRECT_BATCH_GET_RPC_TOTAL), 95u);
     EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::CLIENT_DIRECT_BATCH_GET_OBJECT_TOTAL), 96u);
@@ -1164,7 +1166,9 @@ TEST_F(MetricsTest, kv_metric_urma_id_layout_test)
     EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::WORKER_EVICT_PRETRIGGER_TOTAL), 145u);
     EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::HIXL_D2RH_WRITE_REQUEST_TOTAL), 150u);
     EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::HIXL_RH2D_READ_LATENCY), 157u);
-    EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::KV_METRIC_END), 158u);
+    EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::WR_TOKEN_WAIT_US), 158u);
+    EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::WR_TOKEN_WAIT_FAILED_TOTAL), 159u);
+    EXPECT_EQ(static_cast<uint16_t>(metrics::KvMetricId::KV_METRIC_END), 160u);
     for (size_t k = 0; k < sizeof(kTailMetrics) / sizeof(kTailMetrics[0]); ++k) {
         const auto wantId = static_cast<uint16_t>(kTailMetrics[k].id);
         const auto *desc = std::find_if(descs, descs + count,

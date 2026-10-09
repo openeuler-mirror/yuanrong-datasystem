@@ -15,10 +15,12 @@
  */
 #include "datasystem/utils/kv_client_config.h"
 
+#include <cstdlib>
 #include <limits>
 #include <sstream>
 #include <vector>
 
+#include "datasystem/common/flags/flags.h"
 #include "datasystem/common/util/validator.h"
 
 namespace datasystem {
@@ -32,6 +34,10 @@ constexpr int MAX_MAX_LOG_SIZE_MB = 4095;
 constexpr uint32_t MAX_LOG_FILE_NUM = 200000;
 constexpr uint32_t MIN_LOG_ASYNC_QUEUE_SIZE = 256;
 constexpr uint32_t MAX_LOG_ASYNC_QUEUE_SIZE = 1048576;
+constexpr uint32_t MAX_URMA_WR_TOKEN_CAPACITY = 65536;
+constexpr uint32_t MAX_URMA_WR_TOKEN_WAIT_US = 60000;
+constexpr uint32_t MIN_URMA_WR_TOKEN_RECOVERY_MS = 1;
+constexpr uint32_t MAX_URMA_WR_TOKEN_RECOVERY_MS = 60000;
 
 std::string ConfigBoolToString(bool enable)
 {
@@ -162,6 +168,16 @@ void ValidateKvClientNumericFields(const std::unordered_map<std::string, std::st
                                        std::numeric_limits<uint32_t>::max(), reason)) {
         AddError(errors, "UrmaLogThresholdUs", reason);
     }
+    if (!ValidateOptionalUint32InRange(args, "urma_wr_token_capacity", 0, MAX_URMA_WR_TOKEN_CAPACITY, reason)) {
+        AddError(errors, "UrmaWrTokenCapacity", reason);
+    }
+    if (!ValidateOptionalUint32InRange(args, "urma_wr_token_wait_us", 0, MAX_URMA_WR_TOKEN_WAIT_US, reason)) {
+        AddError(errors, "UrmaWrTokenWaitUs", reason);
+    }
+    if (!ValidateOptionalUint32InRange(args, "urma_wr_token_recovery_timeout_ms", MIN_URMA_WR_TOKEN_RECOVERY_MS,
+                                        MAX_URMA_WR_TOKEN_RECOVERY_MS, reason)) {
+        AddError(errors, "UrmaWrTokenRecoveryTimeoutMs", reason);
+    }
 }
 
 void CollectKvClientBuildErrors(const std::unordered_map<std::string, std::string> &args,
@@ -171,6 +187,53 @@ void CollectKvClientBuildErrors(const std::unordered_map<std::string, std::strin
     ValidateKvClientNumericFields(args, errors);
 }
 }  // namespace
+
+Status ApplyUrmaWrTokenEnvFallback(std::unordered_map<std::string, std::string> &gflagArgs)
+{
+    const struct Entry {
+        const char *envName;
+        const char *flagName;
+        uint32_t minValue;
+        uint32_t maxValue;
+    } entries[] = {
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "urma_wr_token_capacity", 0, MAX_URMA_WR_TOKEN_CAPACITY },
+        { "DATASYSTEM_URMA_WR_TOKEN_WAIT_US", "urma_wr_token_wait_us", 0, MAX_URMA_WR_TOKEN_WAIT_US },
+        { "DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS", "urma_wr_token_recovery_timeout_ms",
+          MIN_URMA_WR_TOKEN_RECOVERY_MS, MAX_URMA_WR_TOKEN_RECOVERY_MS },
+    };
+    for (const auto &entry : entries) {
+        const char *value = std::getenv(entry.envName);
+        if (value == nullptr) {
+            continue;
+        }
+        if (gflagArgs.find(entry.flagName) != gflagArgs.end()) {
+            LOG(INFO) << FormatString("KVClient config [%s] is set explicitly; environment %s is ignored.",
+                                      entry.flagName, entry.envName);
+            continue;
+        }
+        CHECK_FAIL_RETURN_STATUS(value[0] != '\0', K_INVALID,
+                                 FormatString("Invalid %s: value must not be empty", entry.envName));
+        uint32_t parsed = 0;
+        std::string reason;
+        CHECK_FAIL_RETURN_STATUS(
+            Validator::ParseUint32InRange(value, entry.minValue, entry.maxValue, parsed, reason), K_INVALID,
+            FormatString("Invalid %s: %s", entry.envName, reason));
+        gflagArgs[entry.flagName] = value;
+    }
+    return Status::OK();
+}
+
+Status ApplyUrmaWrTokenEnvToFlags()
+{
+    std::unordered_map<std::string, std::string> envArgs;
+    RETURN_IF_NOT_OK(ApplyUrmaWrTokenEnvFallback(envArgs));
+    if (envArgs.empty()) {
+        return Status::OK();
+    }
+    std::string errMsg;
+    CHECK_FAIL_RETURN_STATUS(ParseCommandLineFlags(envArgs, errMsg), K_INVALID, errMsg);
+    return Status::OK();
+}
 
 KVClientConfig::Builder &KVClientConfig::Builder::LogDir(const std::string &path)
 {
@@ -271,6 +334,24 @@ KVClientConfig::Builder &KVClientConfig::Builder::UrmaLogThresholdUs(uint32_t th
 KVClientConfig::Builder &KVClientConfig::Builder::UbFaultIsolationEnable(bool enable)
 {
     args_["enable_ub_fault_isolation"] = ConfigBoolToString(enable);
+    return *this;
+}
+
+KVClientConfig::Builder &KVClientConfig::Builder::UrmaWrTokenCapacity(uint32_t capacity)
+{
+    args_["urma_wr_token_capacity"] = std::to_string(capacity);
+    return *this;
+}
+
+KVClientConfig::Builder &KVClientConfig::Builder::UrmaWrTokenWaitUs(uint32_t waitUs)
+{
+    args_["urma_wr_token_wait_us"] = std::to_string(waitUs);
+    return *this;
+}
+
+KVClientConfig::Builder &KVClientConfig::Builder::UrmaWrTokenRecoveryTimeoutMs(uint32_t timeoutMs)
+{
+    args_["urma_wr_token_recovery_timeout_ms"] = std::to_string(timeoutMs);
     return *this;
 }
 
