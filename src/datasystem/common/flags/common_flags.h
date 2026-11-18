@@ -25,6 +25,7 @@ DS_DECLARE_uint32(node_dead_timeout_s);
 DS_DECLARE_bool(log_monitor);
 DS_DECLARE_int32(log_monitor_interval_ms);
 DS_DECLARE_bool(enable_urma);
+DS_DECLARE_bool(urma_event_mode);
 DS_DECLARE_bool(enable_ub_fault_isolation);
 DS_DECLARE_uint32(ub_numa_rr_type);
 DS_DECLARE_uint32(ub_numa_src_chip_policy);

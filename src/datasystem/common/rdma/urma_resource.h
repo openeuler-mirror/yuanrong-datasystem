@@ -596,10 +596,11 @@ public:
      * @param[in] context Local Urma context.
      * @param[in] deviceAttr Attributes of the selected Urma device.
      * @param[out] jfc Created JFC wrapper.
+     * @param[in] jfce Notification channel; null for polling mode.
      * @return Status of the call.
      */
     static Status Create(urma_context_t *context, const urma_device_attr_t &deviceAttr,
-                         std::unique_ptr<UrmaJfc> &jfc);
+                         std::unique_ptr<UrmaJfc> &jfc, urma_jfce_t *jfce = nullptr);
 
     /**
      * @brief Rearm the JFC when event mode is enabled.
@@ -1122,6 +1123,11 @@ public:
      */
     urma_jfce_t *GetJfce() const;
 
+    bool IsEventModeEnabled() const
+    {
+        return eventModeEnabled_;
+    }
+
     /**
      * @brief Get the shared JFC handle.
      * @return Raw JFC handle.
@@ -1366,6 +1372,7 @@ private:
     urma_device_attr_t urmaDeviceAttribute_ = {};
     std::unique_ptr<UrmaContext> context_;
     std::unique_ptr<UrmaJfce> jfce_;
+    bool eventModeEnabled_ = false;
     std::unique_ptr<UrmaJfc> jfc_;
     std::unique_ptr<ThreadPool> deleteJettyThread_;
     std::mutex pendingDeleteMutex_;

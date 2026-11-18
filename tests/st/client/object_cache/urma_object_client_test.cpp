@@ -1138,9 +1138,16 @@ TEST_F(UrmaObjectClientTest, UrmaRemoteGetSizeChangedInvalid)
     LOG(INFO) << "Test case UrmaRemoteGetSizeChangedInvalid success";
 }
 
-class UrmaObjectClientPollingModeTest : public UrmaObjectClientTest {};
+class UrmaObjectClientTestEventMode : public UrmaObjectClientTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        UrmaObjectClientTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -urma_event_mode=true";
+    }
+};
 
-TEST_F(UrmaObjectClientPollingModeTest, DISABLED_UrmaRemoteGetSmallWithError)
+TEST_F(UrmaObjectClientTestEventMode, DISABLED_UrmaRemoteGetSmallWithError)
 {
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "UrmaManager.CheckCompletionRecordStatus", "1*call(0, 9)"));
 
@@ -1159,7 +1166,7 @@ TEST_F(UrmaObjectClientPollingModeTest, DISABLED_UrmaRemoteGetSmallWithError)
     ASSERT_EQ(memcmp(data.data(), buffers[0]->MutableData(), SHM_SIZE), 0);
 }
 
-TEST_F(UrmaObjectClientPollingModeTest, DISABLED_UrmaRemoteGetSmall)
+TEST_F(UrmaObjectClientTestEventMode, DISABLED_UrmaRemoteGetSmall)
 {
     std::shared_ptr<ObjectClient> client1;
     std::shared_ptr<ObjectClient> client2;
@@ -1186,7 +1193,7 @@ TEST_F(UrmaObjectClientPollingModeTest, DISABLED_UrmaRemoteGetSmall)
     LOG(INFO) << "Test case UrmaRemoteGetSmall success";
 }
 
-TEST_F(UrmaObjectClientPollingModeTest, DISABLED_UrmaRemoteGetBig)
+TEST_F(UrmaObjectClientTestEventMode, DISABLED_UrmaRemoteGetBig)
 {
         GTEST_SKIP() << "brpc migration gap; real failure under brpc. Tracked separately.";
     std::shared_ptr<ObjectClient> client1;
