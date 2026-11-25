@@ -33,7 +33,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &options) override
     {
         options.numWorkers = 2;
-        options.numEtcd = 1;
+        options.numCoordinators = 1;
         options.systemAccessKey = TEST_ACCESS_KEY;
         options.systemSecretKey = TEST_SECRET_KEY;
         options.workerGflagParams = " -shared_memory_size_mb=64";
@@ -73,7 +73,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &options) override
     {
         options.numWorkers = 1;
-        options.numEtcd = 1;
+        options.numCoordinators = 1;
         options.systemAccessKey.clear();
         options.systemSecretKey.clear();
         options.workerGflagParams = " -shared_memory_size_mb=64";

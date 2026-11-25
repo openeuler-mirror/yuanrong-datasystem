@@ -33,7 +33,7 @@ class PubSubTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
     void SetUp() override

@@ -49,7 +49,7 @@ public:
     {
         auto workerNum = 2;
         opts.numWorkers = workerNum;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.systemAccessKey.clear();
         opts.systemSecretKey.clear();
         opts.tenantAccessKey.clear();

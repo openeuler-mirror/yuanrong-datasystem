@@ -39,7 +39,7 @@ IP_A=$(run_on A "ip -4 addr show | grep -oP '(?<=inet )\\S+' | grep -v 127.0.0.1
 IP_B=$IP_A
 echo "  Machine A IP: $IP_A (single-machine mode: both instances on Machine A)"
 
-# 2. Fill config placeholders (comm_host in deploy, etcd_address in config)
+# 2. Fill config placeholders (comm_host in deploy, coordinator_address in config)
 cd "$SCRIPT_DIR"
 cp "$DEPLOY_CFG" "${DEPLOY_CFG}.bak"
 cp "$KVCLIENT_CFG" "${KVCLIENT_CFG}.bak"
@@ -54,20 +54,10 @@ restore_configs() {
 }
 trap restore_configs EXIT
 
-# 3. Install and start etcd on Machine A
-echo "Checking etcd on Machine A..."
-if ! run_on A "pgrep -x etcd" >/dev/null 2>&1; then
-    run_on A "apt-get update -qq && apt-get install -y -qq etcd-server etcd-client 2>/dev/null || true"
-    run_on A "nohup etcd --listen-client-urls http://0.0.0.0:2379 \
-        --advertise-client-urls http://${IP_A}:2379 \
-        > /tmp/etcd.log 2>&1 &"
-    sleep 3
-fi
-if run_on A "ETCDCTL_API=3 etcdctl --endpoints=http://localhost:2379 endpoint health" >/dev/null 2>&1; then
-    echo "  etcd: OK"
-else
-    log_fail "etcd not running on Machine A"
-    exit 1
+# Start a Coordinator when the test environment has none.
+if ! run_on A "bash -c 'true >/dev/tcp/${IP_A}/31511'" >/dev/null 2>&1; then
+    run_on A "dscli start -c --coordinator_address ${IP_A}:31511"
+    trap 'run_on A "dscli stop -c ${IP_A}:31511"; restore_configs' EXIT
 fi
 
 # 4. Verify datasystem workers

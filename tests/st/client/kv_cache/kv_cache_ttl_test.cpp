@@ -37,7 +37,7 @@ public:
         FLAGS_v = 1;
         opts.numOBS = 1;
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams =
             "-node_timeout_s=5 -shared_memory_size_mb=2048 -v=2 -enable_reconciliation=true";
     }
@@ -312,7 +312,7 @@ public:
         FLAGS_v = 1;
         opts.numOBS = 1;
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams =
             "-node_timeout_s=5 -node_dead_timeout_s=6 -shared_memory_size_mb=2048 -v=2";
     }
@@ -328,7 +328,6 @@ TEST_F(KVCacheTtlWorkerFailureTest, WorkerDead)
     EXPECT_EQ(client1->Get(key, outValue), Status::OK());
     EXPECT_EQ(value, outValue);
  
-    auto topologyDb = InitTestEtcdInstance();
     HostPort failedWorkerAddress;
     DS_ASSERT_OK(cluster_->GetWorkerAddr(1, failedWorkerAddress));
 
@@ -338,12 +337,9 @@ TEST_F(KVCacheTtlWorkerFailureTest, WorkerDead)
     // Reserve the bounded direct-liveness confirmation window before the Failure batch finalizes.
     constexpr int failureFinalizationWaitSec = 20;
     DS_ASSERT_OK(cluster_->WaitForExpectedResult(
-        [&topologyDb, &failedWorkerAddress]() {
-            std::string topologyBytes;
-            RETURN_IF_NOT_OK(topologyDb->Get(GetTopologyTableName(), "", topologyBytes));
+        [this, &failedWorkerAddress]() {
             ::datasystem::ClusterTopologyPb topology;
-            CHECK_FAIL_RETURN_STATUS(topology.ParseFromString(topologyBytes), K_RUNTIME_ERROR,
-                                     "Failed to parse cluster topology");
+            RETURN_IF_NOT_OK(cluster_->ReadClusterTopology(topology));
             const bool finalized = topology.members().count(failedWorkerAddress.ToString()) == 0
                                    && !topology.has_active_batch();
             CHECK_FAIL_RETURN_STATUS(finalized, K_NOT_READY, "Failure topology batch has not finalized");
@@ -366,7 +362,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const uint32_t numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.numOBS = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=100 ";

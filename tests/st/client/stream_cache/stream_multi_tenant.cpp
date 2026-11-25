@@ -182,7 +182,7 @@ class StreamMultiTenantTokenAuth : public StreamMultiTenant {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = WORKER_NUM;
         opts.workerGflagParams = " -authorization_enable=true -v=2 "
             "-page_size=4096 -shared_memory_size_mb=10240 ";
@@ -238,7 +238,7 @@ class StreamMultiTenantAkSkAuth : public StreamMultiTenant {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = WORKER_NUM;
         opts.workerGflagParams =  "-page_size=4096 -shared_memory_size_mb=10240 -v=2";
         opts.systemAccessKey = accessKey_;

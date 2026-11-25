@@ -78,8 +78,7 @@ struct Config {
     RunMode runMode = RunMode::PIPELINE;
     int instanceId = 0;
     int listenPort = 9000;
-    std::string etcdAddress;
-    std::string coordinatorAddress;                 // when set, use CoordinatorServiceDiscovery instead of etcd
+    std::string coordinatorAddress;
     std::string jfAddress;                          // JF mock address, when set use JF discovery
     std::string jfService = "kvcache_coordinator";  // JF service name
     std::string clusterName = "";

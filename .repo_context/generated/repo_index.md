@@ -700,8 +700,6 @@ tests/
   - bthread_test_helper.h
   - common.cpp
   - common.h
-  - gen_cert.sh
-  - gen_cert_with_passphrase.sh
   - test_main.cpp
 - BUILD.bazel
 - CMakeLists.txt
@@ -792,7 +790,6 @@ docs/source_zh_cn/
   - shm_get_fd_passing.md
 - images/
   - apple-touch-icon.png
-  - cluster-management-etcd.png
   - deployment.png
   - deployment_en.png
   - favicon.png

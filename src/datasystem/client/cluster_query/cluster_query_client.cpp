@@ -30,7 +30,6 @@
 #include "datasystem/common/coordinator/static_coordinator_discovery.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/validator.h"
 
@@ -39,16 +38,6 @@ namespace {
 
 constexpr size_t MAX_RAW_SNAPSHOT_BYTES = 16 * 1'024 * 1'024;
 constexpr size_t MAX_RAW_MEMBERSHIPS = 10'000;
-using QueryDeadline = std::chrono::time_point<std::chrono::steady_clock>;
-
-Status RemainingTimeoutMs(const QueryDeadline &deadline, int32_t &timeoutMs)
-{
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline
-                                                                                - std::chrono::steady_clock::now());
-    CHECK_FAIL_RETURN_STATUS(remaining.count() > 0, K_RPC_DEADLINE_EXCEEDED, "cluster query deadline exceeded");
-    timeoutMs = static_cast<int32_t>(remaining.count());
-    return Status::OK();
-}
 
 Status BuildTopology(const std::string &value, int64_t revision,
                      std::shared_ptr<const cluster::TopologySnapshot> &snapshot)
@@ -74,52 +63,6 @@ Status AppendMembership(const std::string &address, const std::string &value,
                                        MembershipObservation{ canonicalAddress, decoded.lifecycleState })
                               .second;
     CHECK_FAIL_RETURN_STATUS(inserted, K_INVALID, "duplicate cluster membership address");
-    return Status::OK();
-}
-
-Status AppendPayloadSize(size_t keyBytes, size_t valueBytes, size_t &totalBytes)
-{
-    CHECK_FAIL_RETURN_STATUS(keyBytes <= MAX_RAW_SNAPSHOT_BYTES
-                                 && valueBytes <= MAX_RAW_SNAPSHOT_BYTES - keyBytes,
-                             K_OUT_OF_RANGE, "raw cluster entry exceeds response limit");
-    const size_t entryBytes = keyBytes + valueBytes;
-    CHECK_FAIL_RETURN_STATUS(totalBytes <= MAX_RAW_SNAPSHOT_BYTES - entryBytes, K_OUT_OF_RANGE,
-                             "raw cluster snapshot exceeds response limit");
-    totalBytes += entryBytes;
-    return Status::OK();
-}
-
-Status ValidateEtcdPayload(const std::vector<std::pair<std::string, std::string>> &memberships,
-                           const std::vector<std::pair<std::string, std::string>> &topology)
-{
-    CHECK_FAIL_RETURN_STATUS(memberships.size() <= MAX_RAW_MEMBERSHIPS && topology.size() <= 1, K_INVALID,
-                             "invalid ETCD cluster snapshot cardinality");
-    size_t totalBytes = 0;
-    for (const auto &[key, value] : memberships) {
-        RETURN_IF_NOT_OK(AppendPayloadSize(key.size(), value.size(), totalBytes));
-    }
-    for (const auto &[key, value] : topology) {
-        RETURN_IF_NOT_OK(AppendPayloadSize(key.size(), value.size(), totalBytes));
-    }
-    return Status::OK();
-}
-
-Status DecodeEtcdSnapshot(const std::vector<std::pair<std::string, std::string>> &rawMemberships,
-                          const std::vector<std::pair<std::string, std::string>> &rawTopology,
-                          int64_t revision, ClusterSourceSnapshot &snapshot)
-{
-    CHECK_FAIL_RETURN_STATUS(!rawTopology.empty() && rawTopology.front().first.empty(), K_NOT_READY,
-                             "cluster topology is unavailable");
-    ClusterSourceSnapshot built;
-    RETURN_IF_NOT_OK(BuildTopology(rawTopology.front().second, revision, built.topology));
-    std::map<std::string, MembershipObservation> memberships;
-    for (const auto &[address, value] : rawMemberships) {
-        RETURN_IF_NOT_OK(AppendMembership(address, value, memberships));
-    }
-    for (auto &entry : memberships) {
-        built.memberships.emplace_back(std::move(entry.second));
-    }
-    snapshot = std::move(built);
     return Status::OK();
 }
 
@@ -165,10 +108,7 @@ Status DecodeCoordinatorSnapshot(const coordinator::GetClusterRawSnapshotRspPb &
 
 Status ValidateOptions(const ClusterQueryOptions &options)
 {
-    const bool hasEtcd = !options.etcdAddress.empty();
-    const bool hasCoordinator = !options.coordinatorAddress.empty();
-    CHECK_FAIL_RETURN_STATUS(hasEtcd != hasCoordinator, K_INVALID,
-                             "exactly one coordination backend address is required");
+    CHECK_FAIL_RETURN_STATUS(!options.coordinatorAddress.empty(), K_INVALID, "coordinator_address is required");
     std::unique_ptr<cluster::TopologyKeyHelper> keys;
     return cluster::TopologyKeyHelper::Create(options.clusterName, keys);
 }
@@ -186,30 +126,15 @@ public:
     Status QueryRoutes(const std::vector<std::string> &keys, RouteQueryResult &result);
 
 private:
-    Status InitEtcd();
     Status InitCoordinator();
     Status ReadSnapshot(ClusterSourceSnapshot &snapshot);
-    Status ReadEtcd(ClusterSourceSnapshot &snapshot);
-    Status ReadCoordinator(ClusterSourceSnapshot &snapshot);
 
     ClusterQueryOptions options_;
     std::unique_ptr<cluster::TopologyKeyHelper> keys_;
-    std::unique_ptr<EtcdStore> etcdStore_;
     std::unique_ptr<ICoordinatorServiceProxy> coordinatorProxy_;
     ClusterQueryProjector projector_;
     bool initialized_{ false };
 };
-
-Status ClusterQueryClient::Impl::InitEtcd()
-{
-    CHECK_FAIL_RETURN_STATUS(Validator::ValidateEtcdAddresses("etcd_address", options_.etcdAddress), K_INVALID,
-                             "invalid etcd address");
-    etcdStore_ = std::make_unique<EtcdStore>(options_.etcdAddress);
-    RETURN_IF_NOT_OK(etcdStore_->Init());
-    RETURN_IF_NOT_OK(etcdStore_->CreateTableWithExactPrefix(keys_->MembershipTable(),
-                                                            keys_->EtcdMembershipTablePrefix()));
-    return etcdStore_->CreateTableWithExactPrefix(keys_->TopologyTable(), keys_->TopologyTable());
-}
 
 Status ClusterQueryClient::Impl::InitCoordinator()
 {
@@ -231,30 +156,12 @@ Status ClusterQueryClient::Impl::Init()
     }
     RETURN_IF_NOT_OK(ValidateOptions(options_));
     RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create(options_.clusterName, keys_));
-    const Status rc = options_.etcdAddress.empty() ? InitCoordinator() : InitEtcd();
+    const Status rc = InitCoordinator();
     initialized_ = rc.IsOk();
     return rc;
 }
 
-Status ClusterQueryClient::Impl::ReadEtcd(ClusterSourceSnapshot &snapshot)
-{
-    const QueryDeadline deadline = std::chrono::steady_clock::now()
-                                   + std::chrono::milliseconds(CLUSTER_QUERY_TIMEOUT_MS);
-    std::vector<std::pair<std::string, std::string>> rawMemberships;
-    int64_t revision = 0;
-    int32_t timeoutMs = 0;
-    RETURN_IF_NOT_OK(RemainingTimeoutMs(deadline, timeoutMs));
-    RETURN_IF_NOT_OK(etcdStore_->GetAll(keys_->MembershipTable(), 0, rawMemberships, revision, timeoutMs));
-    std::vector<std::pair<std::string, std::string>> rawTopology;
-    int64_t topologyRevision = 0;
-    RETURN_IF_NOT_OK(RemainingTimeoutMs(deadline, timeoutMs));
-    RETURN_IF_NOT_OK(
-        etcdStore_->GetAll(keys_->TopologyTable(), revision, rawTopology, topologyRevision, timeoutMs));
-    RETURN_IF_NOT_OK(ValidateEtcdPayload(rawMemberships, rawTopology));
-    return DecodeEtcdSnapshot(rawMemberships, rawTopology, revision, snapshot);
-}
-
-Status ClusterQueryClient::Impl::ReadCoordinator(ClusterSourceSnapshot &snapshot)
+Status ClusterQueryClient::Impl::ReadSnapshot(ClusterSourceSnapshot &snapshot)
 {
     coordinator::GetClusterRawSnapshotReqPb req;
     req.set_cluster_name(options_.clusterName);
@@ -262,11 +169,6 @@ Status ClusterQueryClient::Impl::ReadCoordinator(ClusterSourceSnapshot &snapshot
     RETURN_IF_NOT_OK(coordinatorProxy_->GetClusterRawSnapshot(req, rsp, CLUSTER_QUERY_TIMEOUT_MS));
     RETURN_IF_NOT_OK(ValidateCoordinatorRaw(rsp, *keys_));
     return DecodeCoordinatorSnapshot(rsp, *keys_, snapshot);
-}
-
-Status ClusterQueryClient::Impl::ReadSnapshot(ClusterSourceSnapshot &snapshot)
-{
-    return options_.etcdAddress.empty() ? ReadCoordinator(snapshot) : ReadEtcd(snapshot);
 }
 
 Status ClusterQueryClient::Impl::QueryCluster(ClusterQueryResult &result)

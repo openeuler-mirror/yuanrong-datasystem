@@ -40,7 +40,7 @@ public:
   void SetClusterSetupOptions(ExternalClusterOptions &opts) override {
     opts.enableSpill = false;
     opts.workerGflagParams = "-shared_memory_size_mb=12 -log_monitor=true -v=1";
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = 1;
     opts.numOBS = 1;
   }

@@ -111,18 +111,11 @@ pip install output/openyuanrong_datasystem-*.whl --force-reinstall
 
 部署前，请确保满足以下必要条件：
 1. 节点准备：须至少在 2 个 已配备 NPU 硬件并安装相应驱动、固件和工具包的节点上部署服务端组件。
-2. 集群依赖：openYuanrong datasystem 的集群管理功能依赖于 ETCD，因此需预先搭建并确保一个稳定可用的 ETCD 集群。
-
-ETCD部署命令样例如下：
+2. 在 Coordinator 节点启动服务，Worker 使用同一地址加入集群。
 
 ```bash
-# etcd启动指令
-etcd --name etcd-single --data-dir /root/.datasystem/etcd-data \
-     --listen-client-urls http://0.0.0.0:2345 --advertise-client-urls http://0.0.0.0:2345 \
-     --listen-peer-urls http://0.0.0.0:2346 --initial-advertise-peer-urls http://0.0.0.0:2346 \
-     --initial-cluster etcd-single=http://0.0.0.0:2346 > /dev/null 2>&1 &
-# etcd状态检查
-etcdctl --endpoints "http://0.0.0.0:2345" endpoint health
+export coordinator_address="<Coordinator节点IPv4>:31511"
+dscli start -c --coordinator_address "$coordinator_address"
 ```
 
 ::::{tab-set}
@@ -186,7 +179,7 @@ ulimit -l unlimited
 dscli start \
     -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --arena_per_tenant 1 \
     --shared_memory_size_mb 51200 \
     --ascend_device_ids "0" \
@@ -199,7 +192,7 @@ HIXL HCCS 链路使用以下命令：
 dscli start \
     -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --arena_per_tenant 1 \
     --shared_memory_size_mb 51200 \
     --ascend_device_ids "0" \
@@ -211,7 +204,7 @@ dscli start \
 使用两卡 FabricMem 时，Worker 和 Client 分别配置：
 
 ```bash
-dscli start -w --worker_address "${node_address}" --etcd_address "${etcd_address}" \
+dscli start -w --worker_address "${node_address}" --coordinator_address "${coordinator_address}" \
     --ascend_device_ids "0,1" --ascend_transfer_type HccsFabricMem --shared_memory_size_mb 2048
 export DS_ASCEND_TRANSFER_TYPE=HccsFabricMem
 ```
@@ -225,7 +218,7 @@ Worker 参数说明：
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `worker_address` | - | 当前节点通信地址，格式为 `IP:Port`，例如：`192.168.0.1:31501`。HCCS 场景中的 IP 还会作为 HIXL endpoint IP |
-| `etcd_address` | - | ETCD 集群访问地址列表，多个 `IP:Port` 使用逗号分隔 |
+| `coordinator_address` | - | Coordinator 集群访问地址列表，多个 `IP:Port` 使用逗号分隔 |
 | `arena_per_tenant` | - | 不应超过系统内存资源限制，避免初始化失败，初始建议值为 `1` |
 | `shared_memory_size_mb` | `1024` | Worker 可用于缓存数据的共享内存上限，单位为 MB；RH2D 场景推荐值为 `51200`，普通场景可使用默认值 |
 | `ascend_device_ids` | 空 | 多个逻辑设备 ID 使用逗号分隔，例如 `0,1,2,3,4,5,6,7`。空列表不启用 ROCE；两种 HCCS 模式均要求非空 |
@@ -339,7 +332,7 @@ print("[OK] Get value")
 ```bash
 dscli start -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --arena_per_tenant 1 \
     --ascend_device_ids "0" \
     --enable_huge_tlb true
@@ -362,7 +355,7 @@ dscli start -w \
 ```bash
 dscli start -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --arena_per_tenant 1 \
     --ascend_device_ids "0,1,2,3,4,5,6,7" \
     --enable_huge_tlb true
@@ -393,7 +386,7 @@ dscli start \
     --localalloc \
     -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --arena_per_tenant 1 \
     --ascend_device_ids "0"
 ```
@@ -427,7 +420,7 @@ worker 到 worker 的对象数据批量获取已默认启用，部署命令如�
 ```bash
 dscli start -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --arena_per_tenant 1 \
     --ascend_device_ids "0"
 ```
@@ -483,7 +476,7 @@ DS_ASCEND_TRANSFER_TYPE=HccsBufferPool DS_ASCEND_HCCS_BUFFER_POOL=4:8 \
 用例启动两个 Worker，将相同的 32 个 key 放在 B，交替测量经绑定 Worker A 回源和直接向 B 发 Get 的时延。
 每种路径预热 8 次，采样 100 次，输出 P50/P95。计时截止到收到数据范围，不包括归还引用或拷贝到设备；测试结果不是端到端带宽。
 
-在启动etcd并根据需求（共享内存大小，NPU IDs，NUMA亲和，共享内存大页，worker到worker对象数据批量获取，等）部署完worker之后，通过tests/benchmark/hetero_h2d_d2h_benchmark.py的性能测试脚本可以进行基础的性能验证。运行可以选择单client进程或多client进程场景，以及各种数据大小规格。
+在启动 Coordinator 并根据需求（共享内存大小，NPU IDs，NUMA亲和，共享内存大页，worker到worker对象数据批量获取，等）部署完worker之后，通过tests/benchmark/hetero_h2d_d2h_benchmark.py的性能测试脚本可以进行基础的性能验证。运行可以选择单client进程或多client进程场景，以及各种数据大小规格。
 
 在节点1执行以下命令：
 

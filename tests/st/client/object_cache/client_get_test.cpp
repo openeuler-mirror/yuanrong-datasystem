@@ -59,7 +59,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOcThreadNum = getThreadNum_;
         opts.workerGflagParams =
             FormatString(" -shared_memory_size_mb=500 -v=2 -log_monitor=true -enable_reconciliation=true");
@@ -1206,7 +1206,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=10240 -v=2 -log_monitor=true";
     }
 
@@ -1291,7 +1291,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=12";
     }
 };
@@ -1391,7 +1391,7 @@ public:
         opts.enableSpill = true;
         opts.workerGflagParams =
             "-client_reconnect_wait_s=1 -shared_memory_size_mb=100 -log_monitor=true";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
     uint32_t GetResMonitorLogNum(std::string &fileName)
@@ -1436,11 +1436,12 @@ public:
         }
         infos = Split(lastLine, " | ");
         const int ignoreCount = 7;
-        // This fixture enables Spill/ETCD, disables SC/OBS and uses clock: 11 emitted groups.
-        constexpr size_t enabledMetricCount = 11;
+        // This fixture enables Spill, disables SC/OBS and uses clock: 10 emitted groups.
+        constexpr size_t enabledMetricCount = 10;
         CHECK_FAIL_RETURN_STATUS(
-            infos.size() == enabledMetricCount + ignoreCount,
+            infos.size() == enabledMetricCount + ignoreCount + 1 && infos.back() == "schema=2",
             K_RUNTIME_ERROR, FormatString("invalid log format: %s", lastLine));
+        infos.pop_back();
         infos.erase(infos.begin(), infos.begin() + ignoreCount);
         return Status::OK();
     };
@@ -1608,7 +1609,7 @@ public:
     {
         opts.numWorkers = 4;
         opts.workerGflagParams = "-shared_memory_size_mb=12";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 };
 
@@ -1663,7 +1664,7 @@ public:
     {
         const char *host_ip = "127.0.0.1";
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerConfigs.emplace_back(host_ip, GetFreePort());
         opts.workerConfigs.emplace_back(host_ip, GetFreePort());
         for (const auto &addr : opts.workerConfigs) {
@@ -1803,7 +1804,7 @@ public:
     {
         opts.numWorkers = 2;
         opts.workerGflagParams = "-shared_memory_size_mb=12";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 };
 
@@ -1857,7 +1858,7 @@ public:
     {
         opts.numWorkers = 3;
         opts.workerGflagParams = "-shared_memory_size_mb=12";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 };
 

@@ -75,29 +75,29 @@ load_role_config() {
     case "$role_to_load" in
         merged)
             export HOST_IP="$MERGED_HOST_IP"
-            export ETCD_IP="$MERGED_ETCD_IP"
+            export COORDINATOR_IP="$MERGED_COORDINATOR_IP"
             export VLLM_PORT="$MERGED_VLLM_PORT"
             export VLLM_KV_TRANSFER_CONFIG="$MERGED_KV_CONFIG"
             export VLLM_EXTRA_ARGS="${MERGED_VLLM_EXTRA_ARGS[@]}"
-            export ENABLE_ETCD=true
+            export ENABLE_COORDINATOR=true
             export ENABLE_PROXY=false
             ;;
         primary)
             export HOST_IP="$PRIMARY_HOST_IP"
-            export ETCD_IP="$PRIMARY_ETCD_IP"
+            export COORDINATOR_IP="$PRIMARY_COORDINATOR_IP"
             export VLLM_PORT="$PRIMARY_VLLM_PORT"
             export VLLM_KV_TRANSFER_CONFIG="$PRIMARY_KV_CONFIG"
             export VLLM_EXTRA_ARGS="${PRIMARY_VLLM_EXTRA_ARGS[@]}"
-            export ENABLE_ETCD=true
+            export ENABLE_COORDINATOR=true
             export ENABLE_PROXY=true
             ;;
         secondary)
             export HOST_IP="$SECONDARY_HOST_IP"
-            export ETCD_IP="$PRIMARY_HOST_IP"
+            export COORDINATOR_IP="$PRIMARY_HOST_IP"
             export VLLM_PORT="$SECONDARY_VLLM_PORT"
             export VLLM_KV_TRANSFER_CONFIG="$SECONDARY_KV_CONFIG"
             export VLLM_EXTRA_ARGS="${SECONDARY_VLLM_EXTRA_ARGS[@]}"
-            export ENABLE_ETCD=false
+            export ENABLE_COORDINATOR=false
             export ENABLE_PROXY=false
             ;;
         *)
@@ -106,7 +106,7 @@ load_role_config() {
             ;;
     esac
 
-    echo -e "${GREEN}Configuration loaded successfully: HOST_IP=${HOST_IP}, ETCD_IP=${ETCD_IP}${NC}"
+    echo -e "${GREEN}Configuration loaded successfully: HOST_IP=${HOST_IP}, COORDINATOR_IP=${COORDINATOR_IP}${NC}"
 }
 
 # --- Load Configuration for the Specified Role ---
@@ -139,16 +139,8 @@ stop_ds_worker() {
     dscli stop --worker_address "${HOST_IP}:${YUANRONG_WORKER_PORT}"
 }
 
-stop_etcd() {
-    echo -e "\n${YELLOW}--- Stopping ETCD Service ---${NC}"
-    if pgrep -f "etcd" > /dev/null; then
-        echo "🚀 Stopping etcd process..."
-        pkill etcd
-        sleep 2
-        echo -e "${GREEN}🎉 ETCD has been stopped.${NC}"
-    else
-        echo -e "${GREEN}✅ No ETCD process found.${NC}"
-    fi
+stop_coordinator() {
+    dscli stop --coordinator_address "${COORDINATOR_IP}:${COORDINATOR_PORT}"
 }
 
 stop_proxy() {
@@ -171,20 +163,8 @@ clean_files() {
     echo -e "${GREEN}🎉 Cleaning completed.${NC}"
 }
 
-start_etcd() {
-    echo -e "\n${YELLOW}--- Starting ETCD Service ---${NC}"
-    local ETCD_PEER_PORT=$((ETCD_CLIENT_PORT + 1))
-
-    etcd --name etcd-yuanrong \
-         --data-dir /tmp/etcd-yuanrong \
-         --listen-client-urls "http://${ETCD_IP}:${ETCD_CLIENT_PORT}" \
-         --advertise-client-urls "http://${ETCD_IP}:${ETCD_CLIENT_PORT}" \
-         --listen-peer-urls "http://${ETCD_IP}:${ETCD_PEER_PORT}" \
-         --initial-advertise-peer-urls "http://${ETCD_IP}:${ETCD_PEER_PORT}" \
-         --initial-cluster "etcd-yuanrong=http://${ETCD_IP}:${ETCD_PEER_PORT}" &
-
-    sleep 3
-    echo -e "${GREEN}🎉 ETCD start command sent.${NC}"
+start_coordinator() {
+    dscli start -d "${LOG_PATH}" -c --coordinator_address "${COORDINATOR_IP}:${COORDINATOR_PORT}"
 }
 
 start_ds_worker() {
@@ -196,7 +176,7 @@ start_ds_worker() {
         -w \
         --worker_address "${HOST_IP}:${YUANRONG_WORKER_PORT}" \
         --shared_memory_size_mb ${SHARED_MEMORY_MB} \
-        --etcd_address "${ETCD_IP}:${ETCD_CLIENT_PORT}" &
+        --coordinator_address "${COORDINATOR_IP}:${COORDINATOR_PORT}" &
 
     sleep 3
     echo -e "${GREEN}🎉 DS-Worker start command sent.${NC}"
@@ -240,7 +220,7 @@ echo -e "\n${GREEN}===== Executing Action [${ACTION}] for Role [${ROLE}] =====${
 
 case "$ACTION" in
     start)
-        [ "$ENABLE_ETCD" = true ] && start_etcd
+        [ "$ENABLE_COORDINATOR" = true ] && start_coordinator
         start_ds_worker
         start_vllm
         [ "$ENABLE_PROXY" = true ] && start_proxy
@@ -250,7 +230,7 @@ case "$ACTION" in
         [ "$ENABLE_PROXY" = true ] && stop_proxy
         stop_vllm
         stop_ds_worker
-        [ "$ENABLE_ETCD" = true ] && stop_etcd
+        [ "$ENABLE_COORDINATOR" = true ] && stop_coordinator
         echo -e "\n${GREEN}✅ Stop process completed.${NC}"
         ;;
     clean)
@@ -264,7 +244,7 @@ case "$ACTION" in
         ;;
     status)
         echo -e "\n${YELLOW}--- Service Status Check (Role: ${ROLE}) ---${NC}"
-        pgrep -af "dscli|etcd|vllm.*${VLLM_PORT}|${PROXY_SERVER_SCRIPT}" \
+        pgrep -af "dscli|datasystem_coordinator|vllm.*${VLLM_PORT}|${PROXY_SERVER_SCRIPT}" \
             || echo -e "No related service processes found."
         echo ""
         ;;

@@ -868,7 +868,7 @@ class TestStartService(unittest.TestCase):
 
     dscli start -f <cfg> binds to worker_config_path (starts a worker);
     -C <cfg> binds to coordinator_config_path (starts a coordinator).
-    A coordinator config has no worker_address/etcd_address, so starting it
+    A coordinator config has no worker_address, so starting it
     with -f would make dscli run start_worker and fail backend validation.
     """
     def _pod(self):

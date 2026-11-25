@@ -7,6 +7,7 @@ ds_cc_library(
     srcs = ["coordinator_watch_service_impl.cpp"],
     hdrs = ["coordinator_watch_service_impl.h"],
     deps = [
+        "//src/datasystem/common/inject:common_inject",
         "//src/datasystem/common/util:status_helper",
         "//src/datasystem/protos:coordinator_zmq_cc_proto",
         "//src/datasystem/protos:coordinator_brpc",

@@ -532,7 +532,7 @@ Failure-sensitive steps:
   - `HardDiskExporter` remains the current shared concrete backend.
 - File format, wire format, or schema stability notes:
   - `res_metrics.def` and `metrics_description.def` together form a schema-like contract for resource monitor output;
-  - both resource logs omit groups by configuration: `etcd_request_success_rate` requires a non-empty `etcd_address`; `spill_hard_disk` and `spill_io_stats` require spill enabled; `object_copy_watermark` is omitted when `FLAGS_eviction_strategy == "clock"`. Conditions are saved at registration; see `resource-collector.md` for the exact mapping;
+  - both resource logs omit groups by configuration: `spill_hard_disk` and `spill_io_stats` require spill enabled; `object_copy_watermark` is omitted when `FLAGS_eviction_strategy == "clock"`. Conditions are saved at registration; see `resource-collector.md` for the exact mapping;
   - enabled JSON groups retain zero values and the existing all-zero fallback for empty or malformed handler results; consumers must distinguish disabled-group absence from zero measurements;
   - text payload groups retain their raw-value format and enum order, separated by ` | `; disabled and unregistered groups reserve no position, so later columns move forward. Enum IDs are internal indexes aligned with the schema, rather than text column identifiers;
   - `scripts/generate_resource_report.py` parses current Worker groups using their structure and sub-field counts, retains historical fixed-column parsing, and no longer plots removed RPC service pools;

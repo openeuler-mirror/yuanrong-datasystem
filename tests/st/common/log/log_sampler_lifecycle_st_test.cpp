@@ -126,7 +126,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         // request_sample_rate=0 makes the pre-fix failure deterministic: a

@@ -407,7 +407,7 @@ public:
                                            uint64_t version = 0);
 
     /**
-     * @brief Create multi meta in rocks db and etcd and update subscribe.
+     * @brief Publish metadata for multiple objects and update subscriptions.
      * @param[in] objectKeys The object keys.
      * @param[in] address Request address.
      * @param[in] version Metadata version.
@@ -1173,7 +1173,7 @@ public:
 
     /**
      * @brief Clear device metadata for scaled-in worker nodes if current node is the metadata master
-     * @details Retrieves the metadata master address from etcd and compares with current worker address.
+     * @details Compares the metadata master address with the current worker address.
      * If this node is the metadata master, it triggers cleanup of client metadata associated
      * with the removed worker nodes.
      * @param[in] removeNodes List of worker node addresses that have been scaled in and need cleanup

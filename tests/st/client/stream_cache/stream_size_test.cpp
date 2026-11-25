@@ -36,7 +36,7 @@ public:
     {
         const int vLogLevel = 3;
         const int numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.vLogLevel = vLogLevel;
         SCClientCommon::SetClusterSetupOptions(opts);

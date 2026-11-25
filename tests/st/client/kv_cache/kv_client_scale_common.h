@@ -34,7 +34,6 @@
 #include "datasystem/protos/cluster_topology.pb.h"
 #include "datasystem/utils/status.h"
 
-DS_DECLARE_string(etcd_address);
 
 namespace datasystem {
 namespace st {
@@ -43,30 +42,6 @@ constexpr int SCALE_DOWN_ADD_TIME = 5;
 constexpr int WORKER_RECEIVE_DELAY = 1;
 class KVClientScaleCommon : virtual public OCClientCommon, public KVClientCommon {
 public:
-    void AssertAllNodesJoinIntoClusterTopology(int num)
-    {
-        ClusterTopologyPb ring;
-        if (cluster_->GetEtcdNum() == 0) {
-            DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
-        } else {
-            if (!db_) {
-                InitTestEtcdInstance();
-            }
-            std::string value;
-            DS_ASSERT_OK(db_->Get(GetTopologyTableName(), "", value));
-            ASSERT_TRUE(ring.ParseFromString(value));
-        }
-        ASSERT_EQ(ring.members_size(), num) << ring.ShortDebugString();
-        for (auto &worker : ring.members()) {
-            ASSERT_TRUE(worker.second.state() == MembershipPb::ACTIVE) << ring.ShortDebugString();
-        }
-    }
-
-    void AssertDelNodeInfoExist()
-    {
-        FAIL() << "Phase2 topology no longer stores legacy del_node_info in ClusterTopologyPb.";
-    }
-
     void WaitAllMembersJoinClusterTopology(int num, uint64_t timeoutSec = 60, std::string azName = "")
     {
         int S2Ms = 1000;
@@ -84,25 +59,6 @@ public:
             },
             timeoutSec * S2Ms, azName);
         sleep(WORKER_RECEIVE_DELAY);
-    }
-
-    void WaitJoiningMember(uint64_t timeoutSec = 60, std::string azName = "", bool needDelay = true)
-    {
-        int S2Ms = 1000;
-        WaitClusterTopologyChange(
-            [](const ClusterTopologyPb &hashRing) {
-                for (const auto &worker : hashRing.members()) {
-                    if (worker.second.state() == MembershipPb::JOINING) {
-                        return true;
-                    }
-                }
-                return false;
-            },
-            timeoutSec * S2Ms, azName);
-        // We only checked the status of etcd, and there will be a delay in workers subscribing to this information.
-        if (needDelay) {
-            sleep(WORKER_RECEIVE_DELAY);
-        }
     }
 
     void WaitNodeVoluntaryScaleDownDone(const std::string &workerAddr, uint64_t timeoutSec = 60,
@@ -128,22 +84,8 @@ public:
         auto timeOut = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         bool flag = false;
         ClusterTopologyPb ring;
-        const bool useClusterReader = azName.empty() && cluster_->GetEtcdNum() == 0;
-        const auto topologyTable = azName.empty() ? GetTopologyTableName() : GetTopologyTableName(azName);
-        if (!useClusterReader) {
-            if (!db_) {
-                InitTestEtcdInstance();
-            }
-            DS_ASSERT_OK(azName.empty() ? RegisterTopologyTables(*db_) : RegisterTopologyTables(*db_, azName));
-        }
         while (std::chrono::steady_clock::now() < timeOut) {
-            if (useClusterReader) {
-                DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
-            } else {
-                std::string hashRingStr;
-                DS_ASSERT_OK(db_->Get(topologyTable, "", hashRingStr));
-                ASSERT_TRUE(ring.ParseFromString(hashRingStr));
-            }
+            DS_ASSERT_OK(cluster_->ReadClusterTopology(ring, azName));
             if (f(ring)) {
                 flag = true;
                 break;
@@ -187,123 +129,6 @@ public:
 
 protected:
     const static uint64_t shutdownTimeoutMs = 60'000;  // 1min
-};
-
-class STCScaleTest : public KVClientScaleCommon {
-public:
-    void SetUp() override
-    {
-        CommonTest::SetUp();
-        DS_ASSERT_OK(Init());
-        ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
-        InitTestEtcdInstance();
-    }
-
-    void TearDown() override
-    {
-        ResetClients();
-        ExternalClusterTest::TearDown();
-    }
-
-    void StartForkWorkerAndWaitReady(std::initializer_list<uint32_t> indexes, int maxWaitTimeSec = 20)
-    {
-        for (auto i : indexes) {
-            ASSERT_TRUE(externalCluster_->StartWorkerByForkProcess(i).IsOk()) << i;
-        }
-        for (auto i : indexes) {
-            ASSERT_TRUE(cluster_->WaitNodeReady(WORKER, i, maxWaitTimeSec).IsOk()) << i;
-            DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, i, "worker.HashRingHealthCheck", "1*call(3000)"));
-        }
-        for (auto i : indexes) {
-            // When the scale-in scenario is tested, the scale-in failure may not be determined correctly.
-            // Therefore, the scale-in failure is directly exited.
-            DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, i, "Hashring.Scaletask.Fail", "abort()"));
-        }
-    }
-
-    void StartWorkerAndWaitReady(std::initializer_list<uint32_t> indexes, int maxWaitTimeSec = 20,
-                                 bool ResetGiveUpReconciliationTime = false, std::string gflag = "")
-    {
-        for (auto i : indexes) {
-            if (ResetGiveUpReconciliationTime) {
-                gflag += " -inject_actions=WorkerOCServiceImpl.GiveUpReconciliation.setHealthFile:call(5000)";
-            }
-            ASSERT_TRUE(externalCluster_->StartWorker(i, gflag).IsOk()) << i;
-        }
-        for (auto i : indexes) {
-            ASSERT_TRUE(cluster_->WaitNodeReady(WORKER, i, maxWaitTimeSec).IsOk()) << i;
-        }
-        for (auto i : indexes) {
-            // When the scale-in scenario is tested, the scale-in failure may not be determined correctly.
-            // Therefore, the scale-in failure is directly exited.
-            DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, i, "Hashring.Scaletask.Fail", "abort()"));
-        }
-    }
-
-    void StartWorkerAndWaitReady(const std::initializer_list<uint32_t> indexes, const std::string &workerFlags,
-                                 int maxWaitTimeSec = 120)
-    {
-        for (auto i : indexes) {
-            ASSERT_TRUE(externalCluster_->StartWorker(i, workerFlags).IsOk()) << i;
-        }
-        for (auto i : indexes) {
-            ASSERT_TRUE(cluster_->WaitNodeReady(WORKER, i, maxWaitTimeSec).IsOk()) << i;
-        }
-        for (auto i : indexes) {
-            // When the scale-in scenario is tested, the scale-in failure may not be determined correctly.
-            // Therefore, the scale-in failure is directly exited.
-            DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, i, "Hashring.Scaletask.Fail", "abort()"));
-        }
-    }
-
-    void RestartWorkerAndWaitReady(std::initializer_list<uint32_t> indexes, int signal = SIGTERM)
-    {
-        for (auto i : indexes) {
-            if (signal == SIGTERM) {
-                ASSERT_TRUE(cluster_->QuicklyShutdownWorker(i).IsOk()) << i;
-            } else {
-                ASSERT_TRUE(externalCluster_->KillWorker(i).IsOk()) << i;
-            }
-        }
-        for (auto i : indexes) {
-            ASSERT_TRUE(cluster_->StartNode(WORKER, i, " -client_reconnect_wait_s=1").IsOk()) << i;
-        }
-        int maxWaitTimeSec = 40;  // need reconliation
-        for (auto i : indexes) {
-            ASSERT_TRUE(cluster_->WaitNodeReady(WORKER, i, maxWaitTimeSec).IsOk()) << i;
-        }
-    }
-
-    void InitClients()
-    {
-        InitTestKVClient(0, client_);
-        InitTestKVClient(1, client1_);
-        int worker2Index = 2;
-        InitTestKVClient(worker2Index, client2_);
-    }
-
-    void ResetClients()
-    {
-        client_.reset();
-        client1_.reset();
-        client2_.reset();
-    }
-
-    std::string HashToStr(uint32_t hash)
-    {
-        const uint32_t width = 10;
-        std::stringstream ss;
-        ss << std::setfill('0') << std::setw(width) << hash;
-        return ss.str();
-    }
-
-protected:
-    ExternalCluster *externalCluster_ = nullptr;
-    std::shared_ptr<KVClient> client_;
-    std::shared_ptr<KVClient> client1_;
-    std::shared_ptr<KVClient> client2_;
 };
 }  // namespace st
 }  // namespace datasystem

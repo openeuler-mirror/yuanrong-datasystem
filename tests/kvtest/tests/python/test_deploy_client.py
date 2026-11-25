@@ -332,17 +332,17 @@ class TestGenerateConfig(unittest.TestCase):
             {'host': 'h1', 'port': 9000, 'instance_id': 0},
             {'host': 'h2', 'port': 9000, 'instance_id': 1},
         ]
-        template = {'etcd_address': 'x:1', 'listen_port': 9000}
+        template = {'coordinator_address': 'x:1', 'listen_port': 9000}
         d = _make_deployer(nodes, template)
         config = d.generate_config(nodes[0])
         self.assertEqual(config['instance_id'], 0)
         self.assertEqual(len(config['nodes']), 2)
         self.assertEqual(len(config['peers']), 1)
-        self.assertEqual(config['etcd_address'], 'x:1')
+        self.assertEqual(config['coordinator_address'], 'x:1')
 
     def test_preserves_env(self):
         nodes = [{'host': 'h1', 'port': 9000, 'instance_id': 0}]
-        template = {'etcd_address': 'x:1', 'listen_port': 9000,
+        template = {'coordinator_address': 'x:1', 'listen_port': 9000,
                     'env': {'FOO': 'bar'}}
         d = _make_deployer(nodes, template)
         config = d.generate_config(nodes[0])
@@ -435,7 +435,7 @@ class TestGenConfig(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self._run_gen_config(['--nodes', '127.0.0.1:9000', '--cuda-transfer'])
 
-    def _run_gen_config(self, extra_args):
+    def _run_gen_config(self, extra_args, default_address=True):
         """Run gen-config with mocked get_pods and return (deploy, config) dicts."""
         import argparse
         from deploy_client import cmd_gen_config
@@ -447,6 +447,8 @@ class TestGenConfig(unittest.TestCase):
                 '--test-mode', 'set_local',
                 '--worker-memory-mb', '4096',
             ]
+            if default_address:
+                base_args.extend(["--coordinator-address", "127.0.0.1:31511"])
             base_args.extend(extra_args)
 
             import deploy_client as dc
@@ -803,26 +805,15 @@ class TestGenConfig(unittest.TestCase):
         with self.assertRaises(SystemExit):
             parser.parse_args(['--data-placement-policy', 'INVALID'])
 
-    # --- Service discovery address: --coordinator-address vs --etcd-address ---
+    def test_discovery_source_required(self):
+        with self.assertRaises(SystemExit) as error:
+            self._run_gen_config(['--nodes', '127.0.0.1:9000'], default_address=False)
+        self.assertEqual(error.exception.code, 1)
 
-    def test_default_etcd_address(self):
-        """Without --coordinator-address, config should contain the default etcd_address."""
-        deploy, config = self._run_gen_config([
-            '--nodes', '127.0.0.1:9000',
-        ])
-        self.assertIsNotNone(config)
-        self.assertEqual(config.get('etcd_address'), '127.0.0.1:2379')
-        self.assertNotIn('coordinator_address', config)
-
-    def test_etcd_address_override(self):
-        """--etcd-address (without coordinator) overrides etcd_address."""
-        deploy, config = self._run_gen_config([
-            '--nodes', '127.0.0.1:9000',
-            '--etcd-address', '10.0.0.1:2379',
-        ])
-        self.assertIsNotNone(config)
-        self.assertEqual(config.get('etcd_address'), '10.0.0.1:2379')
-        self.assertNotIn('coordinator_address', config)
+    def test_removed_etcd_option(self):
+        with self.assertRaises(SystemExit) as error:
+            self._run_gen_config(['--etcd-address', '127.0.0.1:2379'])
+        self.assertEqual(error.exception.code, 2)
 
     def test_coordinator_address_emits_coordinator_only(self):
         """--coordinator-address should emit coordinator_address and omit etcd_address."""
@@ -834,16 +825,13 @@ class TestGenConfig(unittest.TestCase):
         self.assertEqual(config.get('coordinator_address'), '127.0.0.1:31511')
         self.assertNotIn('etcd_address', config)
 
-    def test_coordinator_address_overrides_etcd(self):
-        """--coordinator-address takes priority: --etcd-address is ignored entirely."""
-        deploy, config = self._run_gen_config([
-            '--nodes', '127.0.0.1:9000',
-            '--etcd-address', '10.0.0.1:2379',
-            '--coordinator-address', '127.0.0.1:31511',
-        ])
-        self.assertIsNotNone(config)
-        self.assertEqual(config.get('coordinator_address'), '127.0.0.1:31511')
-        self.assertNotIn('etcd_address', config)
+    def test_jf_discovery(self):
+        for default_address in (True, False):
+            with self.subTest(default_address=default_address):
+                _, config = self._run_gen_config(
+                    ['--nodes', '127.0.0.1:9000', '--jf', '127.0.0.1:8080'], default_address)
+                self.assertEqual(config['jf_address'], '127.0.0.1:8080')
+                self.assertNotIn('coordinator_address', config)
 
 
 class TestDoCleanLogs(unittest.TestCase):

@@ -4,7 +4,6 @@ Use with:
 
 - `.repo_context/modules/runtime/topology/README.md`
 - `.repo_context/modules/runtime/worker-runtime.md`
-- `.repo_context/modules/runtime/etcd-metadata/README.md`
 - `.repo_context/modules/quality/tests-and-reproduction.md`
 
 ## Before Editing
@@ -38,7 +37,7 @@ Use with:
 - Add or select the narrowest contract test that fails before changing behavior.
 - Use `cluster_topology_contract_ut` for schema/key/backend/repository/observer/controller/executor/DFX/Shutdown behavior.
 - Use `ds_ut_object` or `ds_ut_stream` for real business callback and routing adapters.
-- Use selected ST only for process composition, real ETCD watch/lease, network outage/recovery, multi-member scale flow,
+- Use selected ST only for process composition, real Coordinator watch/lease, network outage/recovery, multi-member scale flow,
   Router candidate failover, and one object/stream callback path.
 - Before every ST, rebuild `datasystem_worker_bin` together with the relevant ST target.
 - Treat a CTest case exceeding 60 seconds as hung and kill only its exact residual process with `kill -9`.

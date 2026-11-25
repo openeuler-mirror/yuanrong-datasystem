@@ -69,7 +69,7 @@ sudo su -c "echo 1280 > /proc/sys/vm/nr_hugepages"
 启动数据系统时将enable_huge_tlb配置选项设置为true。
 示例：
     ```bash
-    dscli start -w --worker_address "${host}:${worker_port}" --etcd_address "${host}:${etcd_port}" --shared_memory_size_mb {shared_memory} --enable_huge_tlb true
+    dscli start -w --worker_address "${host}:${worker_port}" --coordinator_address "${host}:${coordinator_port}" --shared_memory_size_mb {shared_memory} --enable_huge_tlb true
     ```
 
 ### 第五步：确认应用在使用大页

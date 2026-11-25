@@ -1818,7 +1818,7 @@ TEST_F(NotifyRemoteGetMigrationTest, QueryMetadataKeepsPeerDeadWhenAnotherOwnerR
 
 TEST_F(NotifyRemoteGetMigrationTest, QueryMetadataDoesNotMakePeerDeadOwnerAnAbsentCandidate)
 {
-    const std::string objectKey = "peer-dead-with-etcd-metadata";
+    const std::string objectKey = "peer-dead-with-metadata";
     RouteObjectToMaster(objectKey, leavingWorkerAddress_);
     auto api = std::make_shared<MigrateTestWorkerMasterOCApi>(leavingWorkerAddress_, localAddress_);
     api->queryMeta_ = [](master::QueryMetaReqPb &, uint64_t, master::QueryMetaRspPb &,

@@ -26,7 +26,7 @@ namespace brpc_hello {
 // V07 note: fixed port for single-test bazel run. If this test ever collides
 // with concurrent bazel invocations or CI matrix, switch to ST harness port
 // allocation (test_port_allocator). Currently safe because hello_test runs
-// in isolation and 18500 is outside the worker/etcd port range.
+// in isolation and 18500 is outside the worker/coordinator port range.
 constexpr int kTestPort = 18500;
 
 class HelloServiceImpl : public datasystem::rpc::brpc::HelloService {

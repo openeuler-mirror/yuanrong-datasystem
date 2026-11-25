@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Multi-node deployment test: local (writer) + openclaw (reader)
-# Uses SSH tunnels for etcd and HTTP notification.
+# Uses SSH tunnels for coordinator and HTTP notification.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WORKTREE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -11,11 +11,11 @@ BINARY="$SCRIPT_DIR/build/kvtest"
 REMOTE_HOST="${REMOTE_HOST:-openclaw}"
 REMOTE_USER="ubuntu"
 REMOTE_WORK_DIR="/home/ubuntu/kvclient_test"
-LOCAL_ETCD_PORT=2379
+LOCAL_COORDINATOR_PORT=31511
 LOCAL_HTTP_PORT=9000
 REMOTE_HTTP_PORT=9000
-# Tunnel ports on openclaw: local etcd → openclaw:22379, local HTTP → openclaw:19000
-TUNNEL_ETCD_PORT=22379
+# Tunnel ports on openclaw: local coordinator → openclaw:21511, local HTTP → openclaw:19000
+TUNNEL_COORDINATOR_PORT=21511
 TUNNEL_HTTP_LOCAL_PORT=19000  # local sees openclaw:9000 at localhost:19000
 
 cleanup() {
@@ -29,7 +29,7 @@ cleanup() {
     export LD_LIBRARY_PATH="$SERVICE_DIR/lib:$SDK_LIB_DIR:${LD_LIBRARY_PATH:-}"
     dscli stop -w "127.0.0.1:31501" 2>/dev/null || true
     # Kill SSH tunnels
-    pkill -f "ssh.*-fNR.*22379" 2>/dev/null || true
+    pkill -f "ssh.*-fNR.*21511" 2>/dev/null || true
     pkill -f "ssh.*-fNL.*19000" 2>/dev/null || true
     pkill -f "ssh.*-fNR.*31501" 2>/dev/null || true
     # Clean remote
@@ -51,24 +51,24 @@ if ! ssh -o ConnectTimeout=5 "$REMOTE_HOST" "echo OK" >/dev/null 2>&1; then
     echo "ERROR: Cannot SSH to $REMOTE_HOST"
     exit 1
 fi
-if ! etcdctl endpoint health >/dev/null 2>&1; then
-    echo "ERROR: etcd not running locally"
+if ! (true >"/dev/tcp/127.0.0.1/${LOCAL_COORDINATOR_PORT}") 2>/dev/null; then
+    echo "ERROR: coordinator not running locally"
     exit 1
 fi
 
 # --- Step 1: Set up SSH tunnels ---
 echo ""
 echo "--- Setting up SSH tunnels ---"
-# Tunnel 1: local etcd (2379) → openclaw localhost:22379 (reverse)
-ssh -fNR ${TUNNEL_ETCD_PORT}:localhost:${LOCAL_ETCD_PORT} "$REMOTE_HOST"
-echo "  etcd tunnel: openclaw:localhost:${TUNNEL_ETCD_PORT} → local:${LOCAL_ETCD_PORT}"
+# Tunnel 1: local coordinator (31511) → openclaw localhost:21511 (reverse)
+ssh -fNR ${TUNNEL_COORDINATOR_PORT}:localhost:${LOCAL_COORDINATOR_PORT} "$REMOTE_HOST"
+echo "  coordinator tunnel: openclaw:localhost:${TUNNEL_COORDINATOR_PORT} → local:${LOCAL_COORDINATOR_PORT}"
 sleep 1
 
 # Verify tunnel
-if ssh "$REMOTE_HOST" "curl -s http://127.0.0.1:${TUNNEL_ETCD_PORT}/health" 2>/dev/null | grep -q "true"; then
-    echo "  etcd tunnel OK"
+if ssh "$REMOTE_HOST" "bash -c \"true >/dev/tcp/127.0.0.1/${TUNNEL_COORDINATOR_PORT}\"" 2>/dev/null; then
+    echo "  coordinator tunnel OK"
 else
-    echo "ERROR: etcd tunnel not working"
+    echo "ERROR: coordinator tunnel not working"
     exit 1
 fi
 
@@ -78,7 +78,7 @@ echo "  HTTP tunnel: local:localhost:${TUNNEL_HTTP_LOCAL_PORT} → openclaw:${RE
 sleep 1
 
 # Tunnel 3: local worker (31501) → openclaw:31501 (reverse)
-# KVClient on openclaw discovers worker at 127.0.0.1:31501 from etcd,
+# KVClient on openclaw discovers worker at 127.0.0.1:31501 from coordinator,
 # needs to reach it via this tunnel.
 ssh -fNR 31501:localhost:31501 "$REMOTE_HOST"
 echo "  Worker tunnel: openclaw:localhost:31501 → local:31501"
@@ -92,7 +92,7 @@ export LD_LIBRARY_PATH="$SERVICE_DIR/lib:$SDK_LIB_DIR:${LD_LIBRARY_PATH:-}"
 rm -rf /tmp/ds_worker_test && mkdir -p /tmp/ds_worker_test
 cd /tmp/ds_worker_test
 dscli start -w --worker_address "127.0.0.1:31501" \
-    --etcd_address "127.0.0.1:${LOCAL_ETCD_PORT}" 2>&1 | tail -1
+    --coordinator_address "127.0.0.1:${LOCAL_COORDINATOR_PORT}" 2>&1 | tail -1
 cd "$SCRIPT_DIR"
 echo "  Worker started"
 
@@ -105,7 +105,7 @@ cat > /tmp/config_tunnel_local.json << 'LOCAL_EOF'
 {
   "instance_id": 0,
   "listen_port": 9000,
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "",
   "connect_timeout_ms": 5000,
   "request_timeout_ms": 5000,
@@ -128,7 +128,7 @@ cat > /tmp/config_tunnel_remote.json << REMOTE_EOF
 {
   "instance_id": 1,
   "listen_port": ${REMOTE_HTTP_PORT},
-  "etcd_address": "127.0.0.1:${TUNNEL_ETCD_PORT}",
+  "coordinator_address": "127.0.0.1:${TUNNEL_COORDINATOR_PORT}",
   "cluster_name": "",
   "connect_timeout_ms": 5000,
   "request_timeout_ms": 5000,

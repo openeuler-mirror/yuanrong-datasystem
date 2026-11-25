@@ -648,7 +648,7 @@ class Deployer:
 
             # Custom env vars: HOST_IP injection + SDK tuning.
             # Uses status.hostIP (k8s node InternalIP), NOT nodeName (hostname)
-            # — hostname would break coordinator/etcd registration which
+            # — hostname would break Coordinator registration which
             # expects an IP address.
             custom_env = {k: v for k, v in config.get('env', {}).items() if k}
             if ld_path and 'LD_LIBRARY_PATH' in custom_env:
@@ -1548,15 +1548,11 @@ def _build_config(mode, args):
             cfg['stage_duration_seconds'] = args.stage_duration_seconds
     else:
         cfg['target_qps'] = args.target_qps
-    # Service discovery address: --jf takes priority (JF discovery),
-    # then --coordinator-address (direct), otherwise default to etcd_address.
     if args.jf:
         cfg['jf_address'] = args.jf
         cfg['jf_service'] = args.service or 'kvcache_coordinator'
-    elif args.coordinator_address:
-        cfg['coordinator_address'] = args.coordinator_address
     else:
-        cfg['etcd_address'] = args.etcd_address or '127.0.0.1:2379'
+        cfg['coordinator_address'] = args.coordinator_address
 
     # CPU / NUMA affinity (all modes)
     if args.cpu_affinity:
@@ -1682,6 +1678,9 @@ def _build_config(mode, args):
 
 def cmd_gen_config(args):
     mode = args.mode
+    if not (args.jf or args.coordinator_address):
+        log_error('ERROR: --coordinator-address or --jf is required')
+        sys.exit(1)
 
     # --- Validation ---
     if mode == 'benchmark':
@@ -1915,16 +1914,10 @@ def _add_gen_config_args(p):
                    help='Remote work directory')
     p.add_argument('-o', '--output-dir', default='config',
                    help='Output directory (default: config)')
-    p.add_argument('-e', '--etcd-address',
-                   help='Override etcd_address in generated config.json '
-                        '(ignored when --coordinator-address is set)')
-    p.add_argument('--coordinator-address',
-                   help='Use coordinator-backed service discovery instead of etcd: '
-                        'sets coordinator_address in config.json and suppresses '
-                        'etcd_address. Takes priority over --etcd-address.')
+    p.add_argument('--coordinator-address', help='Coordinator RPC address for service discovery.')
     p.add_argument('--jf',
                    help='Use JF service discovery: sets jf_address in config.json. '
-                        'Takes priority over --coordinator-address and --etcd-address.')
+                        'Takes priority over --coordinator-address.')
     p.add_argument('--service', default='kvcache_coordinator',
                    help='JF service name (default: kvcache_coordinator)')
     p.add_argument('-c', '--cluster-name',

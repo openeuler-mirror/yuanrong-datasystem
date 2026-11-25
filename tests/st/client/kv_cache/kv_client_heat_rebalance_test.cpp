@@ -122,7 +122,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.workerGflagParams =
             "-shared_memory_size_mb=64 -log_monitor=true -log_monitor_interval_ms=1000 "
@@ -140,7 +140,6 @@ public:
     void SetUp() override
     {
         ExternalClusterTest::SetUp();
-        InitTestEtcdInstance();
 
         std::string suiteName;
         std::string caseName;
@@ -197,7 +196,7 @@ protected:
     {
         ObjectBatch batch;
         batch.value.assign(VALUE_SIZE, valueChar);
-        GetObjectKeysHashToWorker(db_.get(), workerIndex, count, batch.keys);
+        GetObjectKeysHashToWorker(workerIndex, count, batch.keys);
         for (const auto &key : batch.keys) {
             auto rc = client->Set(key, batch.value);
             if (rc.IsError()) {

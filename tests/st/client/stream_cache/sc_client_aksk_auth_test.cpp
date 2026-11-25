@@ -41,7 +41,7 @@ public:
         opts.workerGflagParams =
             " -authorization_enable=true "
             "-yuanrong_iam_url=https://www.example.com";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
 

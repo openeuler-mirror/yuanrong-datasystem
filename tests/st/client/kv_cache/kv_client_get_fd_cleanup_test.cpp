@@ -54,8 +54,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
-        opts.numCoordinators = 0;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=" + std::to_string(SHM_SIZE_MB)
             + " -ipc_through_shared_memory=true -arena_per_tenant=1 -enable_urma=false"
               " -shm_ref_hard_reclaim_timeout_ms=0"

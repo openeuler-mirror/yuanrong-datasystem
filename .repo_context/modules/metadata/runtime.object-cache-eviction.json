@@ -23,8 +23,8 @@
     "src/datasystem/worker/object_cache/worker_oc_eviction_manager.h",
     "src/datasystem/worker/object_cache/eviction_list.cpp",
     "src/datasystem/worker/object_cache/eviction_list.h",
-    "src/datasystem/worker/object_cache/worker_oc_spill.cpp",
-    "src/datasystem/worker/object_cache/worker_oc_spill.h",
+    "src/datasystem/worker/object_cache/spill/worker_oc_spill.cpp",
+    "src/datasystem/worker/object_cache/spill/worker_oc_spill.h",
     "src/datasystem/master/object_cache/oc_metadata_manager.cpp",
     "src/datasystem/protos/master_object.proto"
   ],
@@ -37,7 +37,6 @@
     "related_modules": [
       "runtime.worker-runtime",
       "runtime.topology",
-      "runtime.etcd-metadata",
       "infra.l2cache"
     ],
     "split_signals": [

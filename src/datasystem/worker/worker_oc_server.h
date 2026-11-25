@@ -103,7 +103,7 @@ public:
      * @brief Create a new WorkerServer object.
      * @param[in] workerAddr Worker service address.
      * @param[in] bindAddr Local bind address.
-     * @param[in] coordinatorDiscovery Candidate provider. Null selects the ETCD backend.
+     * @param[in] coordinatorDiscovery Coordinator endpoint provider.
      */
     WorkerOCServer(HostPort workerAddr, HostPort bindAddr,
                    std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery);
@@ -672,7 +672,7 @@ private:
     void PruneWorkerMasterRpcWarmupCache(const std::unordered_map<std::string, std::string> &activeMembers);
 
     /**
-     * @brief Notify shutdown message to etcd.
+     * @brief Notify shutdown message to the control plane.
      */
 
     /**
@@ -697,7 +697,6 @@ private:
      * @return Status of this call.
      */
     Status ConstructTopologyRuntime();
-    Status InitUbHealthSidecar();
 
     /**
      * @brief Construct business callbacks consumed by the Engine Builder.
@@ -811,8 +810,6 @@ private:
 
     std::shared_ptr<PersistenceApi> persistenceApi_{ nullptr };
     std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery_;
-    std::string etcdAddress_;
-    std::unique_ptr<EtcdStore> etcdStore_;
     std::unique_ptr<ICoordinatorServiceProxy> coordinatorServiceProxy_;
     std::unique_ptr<cluster::UbHealthLeaseSync> ubHealthLeaseSync_;
     std::string ubHealthTable_;

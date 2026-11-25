@@ -16,7 +16,7 @@
 
 /**
  * Description: Cluster admin client for removing stale per-address topology records by worker address.
- *              Backed by either EtcdStore (ETCD) or CoordinatorServiceProxy (Coordinator).
+ *              Backed by the Coordinator.
  */
 #ifndef DATASYSTEM_CLIENT_CLUSTER_ADMIN_CLUSTER_ADMIN_CLIENT_H
 #define DATASYSTEM_CLIENT_CLUSTER_ADMIN_CLUSTER_ADMIN_CLIENT_H
@@ -32,7 +32,6 @@ namespace datasystem::client::cluster_admin {
 
 struct ClusterAdminOptions {
     std::string clusterName;
-    std::string etcdAddress;
     std::string coordinatorAddress;
     bool force = false;
     bool dryRun = false;

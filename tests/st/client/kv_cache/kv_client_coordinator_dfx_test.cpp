@@ -12,7 +12,7 @@
  */
 
 /**
- * Description: State client etcd dfx tests.
+ * Description: KV client Coordinator outage tests.
  */
 
 #include <gtest/gtest.h>
@@ -30,20 +30,20 @@
 
 namespace datasystem {
 namespace st {
-class KVClientEtcdDfxTest : public KVClientScaleCommon {
+class KVClientCoordinatorDfxTest : public KVClientScaleCommon {
 public:
     void SetUp() override
     {
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     }
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = workerNum_;
         opts.workerGflagParams =
@@ -91,11 +91,10 @@ protected:
     const size_t workerNum_ = 5;
 };
 
-TEST_F(KVClientEtcdDfxTest, LEVEL1_TestEtcdRestart)
+TEST_F(KVClientCoordinatorDfxTest, LEVEL1_TestCoordinatorRestart)
 {
-        GTEST_SKIP() << "brpc migration gap; flaky/failing under brpc. Tracked separately.";
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1 }));
-    DS_ASSERT_OK(externalCluster_->ShutdownEtcds());
+    DS_ASSERT_OK(externalCluster_->ShutdownCoordinators());
     sleep(deadTimeoutS_ + 1);
 
     std::shared_ptr<KVClient> client;
@@ -124,7 +123,7 @@ TEST_F(KVClientEtcdDfxTest, LEVEL1_TestEtcdRestart)
         ASSERT_EQ(valToGet, modifyValue);
     }
 
-    DS_ASSERT_OK(externalCluster_->StartEtcdCluster());
+    DS_ASSERT_OK(externalCluster_->StartCoordinatorCluster());
 
     DS_ASSERT_OK(client->Get(keys, valsToGet));
     ASSERT_EQ(valsToGet.size(), keyNum);
@@ -146,14 +145,24 @@ TEST_F(KVClientEtcdDfxTest, LEVEL1_TestEtcdRestart)
     client.reset();
 }
 
-TEST_F(KVClientEtcdDfxTest, DISABLED_TestWatchEventLost)
+TEST_F(KVClientCoordinatorDfxTest, DISABLED_TestWatchEventLost)
 {
-    DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady(
-        { 0, 1 }, " -inject_actions=EtcdWatch.RetrieveEventPassively.RetrieveEventQuickly:call(100)"));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "EtcdWatch.StoreEvents.IgnoreEvent", "return()"));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "EtcdWatch.StoreEvents.IgnoreEvent", "return()"));
-
-    DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 2 }));
+    DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1 }));
+    constexpr char delivery[] = "CoordinatorWatchServiceImpl.HandleEvent.beforeDelivery";
+    for (auto index : { 0, 1 }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, index, delivery, "return(K_RPC_UNAVAILABLE)"));
+    }
+    DS_ASSERT_OK(externalCluster_->StartWorker(2));
+    for (auto index : { 0, 1 }) {
+        DS_ASSERT_OK(cluster_->WaitForExpectedResult([&, index]() {
+            uint64_t count = 0;
+            RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, index, delivery, count));
+            CHECK_FAIL_RETURN_STATUS(count > 0, K_TRY_AGAIN, "Waiting for interrupted watch delivery");
+            return Status::OK();
+        }, maxWaitTimeSec_, K_OK));
+        DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, index, delivery));
+    }
+    DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, 2, maxWaitTimeSec_));
 
     int waitTime = SCALE_UP_ADD_TIME + 2;
     int workerNum = 3;
@@ -161,85 +170,83 @@ TEST_F(KVClientEtcdDfxTest, DISABLED_TestWatchEventLost)
     CheckMaster({ 0, 1, 2 });
 }
 
-TEST_F(KVClientEtcdDfxTest, TestEtcdCommitFailed)
+TEST_F(KVClientCoordinatorDfxTest, TestMembershipPublicationRetry)
 {
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 1 }));
     DS_ASSERT_OK(
-        externalCluster_->StartWorkerAndWaitReady({ 0 }, " -inject_actions=etcd.txn.commit:1*return(K_TRY_AGAIN)"));
+        externalCluster_->StartWorkerAndWaitReady({ 0 }, " -inject_actions=TopologyEngine.MarkReady.beforeUpdateNodeState:1*return(K_DATA_INCONSISTENCY)"));
+    uint64_t conflicts = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, "TopologyEngine.MarkReady.beforeUpdateNodeState",
+                                                     conflicts));
+    ASSERT_GE(conflicts, 1u);
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 2 }));
+    WaitAllMembersJoinClusterTopology(3);
 }
 
-TEST_F(KVClientEtcdDfxTest, DISABLED_TestErrorMsgWhenEtcdFailed)
-{
-    DS_ASSERT_OK(cluster_->StartOBS());
-    DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1 }));
-    DS_ASSERT_OK(externalCluster_->ShutdownEtcds());
-
-    SetParam param{ .writeMode = WriteMode::WRITE_THROUGH_L2_CACHE };
-    std::string key_name = "Level0", value = "test";
-    std::shared_ptr<KVClient> client;
-    InitTestKVClient(0, client);
-    auto status = client->Set(key_name, value, param);
-    ASSERT_TRUE(status.ToString().find("Put::etcd_kv_Put") != std::string::npos);
-}
-
-TEST_F(KVClientEtcdDfxTest, DISABLED_LEVEL1_TestRestartWorkerDuringEtcdCrash)
+TEST_F(KVClientCoordinatorDfxTest, DISABLED_LEVEL1_TestRestartWorkerDuringCoordinatorOutage)
 {
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1, 2 }));
-    DS_ASSERT_OK(externalCluster_->ShutdownEtcds());
+    DS_ASSERT_OK(externalCluster_->ShutdownCoordinators());
     DS_ASSERT_OK(externalCluster_->RestartWorkerAndWaitReadyOneByOne({ 0 }));
 
     std::shared_ptr<KVClient> client;
     InitTestKVClient(0, client);
     BasicPutGetDel(client);
-    DS_ASSERT_OK(externalCluster_->StartEtcdCluster());
+    DS_ASSERT_OK(externalCluster_->StartCoordinatorCluster());
 }
 
 // Test the scenario where reconciliation cannot be completed during the restart process
-TEST_F(KVClientEtcdDfxTest, LEVEL1_TestRestartWorkerDuringEtcdCrash2)
+TEST_F(KVClientCoordinatorDfxTest, LEVEL1_TestRestartWorkerDuringCoordinatorOutage2)
 {
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0 }));
-    DS_ASSERT_OK(externalCluster_->ShutdownEtcds());
+    DS_ASSERT_OK(externalCluster_->ShutdownCoordinators());
     DS_ASSERT_NOT_OK(externalCluster_->RestartWorkerAndWaitReadyOneByOne({ 0 }));
 }
 
-TEST_F(KVClientEtcdDfxTest, LEVEL1_TestScaleUpWorkerDuringEtcdCrash)
+TEST_F(KVClientCoordinatorDfxTest, LEVEL1_TestScaleUpWorkerDuringCoordinatorOutage)
 {
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1, 2 }));
-    DS_ASSERT_OK(externalCluster_->ShutdownEtcds());
+    DS_ASSERT_OK(externalCluster_->ShutdownCoordinators());
     int maxWaitTimeSec = 10;
     DS_ASSERT_NOT_OK(externalCluster_->StartWorkerAndWaitReady({ 3 }, maxWaitTimeSec));
-    DS_ASSERT_OK(externalCluster_->StartEtcdCluster());
+    DS_ASSERT_OK(externalCluster_->StartCoordinatorCluster());
 }
 
-class KVClientEtcdDfxTestAdjustNodeTimeout : public KVClientEtcdDfxTest {
+class KVClientCoordinatorDfxTestAdjustNodeTimeout : public KVClientCoordinatorDfxTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         timeoutS_ = 60;       // 60s
         deadTimeoutS_ = 300;  // 300s
-        KVClientEtcdDfxTest::SetClusterSetupOptions(opts);
+        KVClientCoordinatorDfxTest::SetClusterSetupOptions(opts);
         opts.disableRocksDB = false;
         opts.workerGflagParams += " -enable_reconciliation=true";
-        opts.injectActions = "GetLeaseRenewIntervalMs:return(1000)";
+        opts.injectActions = "CoordinationBackend.KeepAlive.intervalMs:call(1000)";
     }
 };
 
-TEST_F(KVClientEtcdDfxTestAdjustNodeTimeout, TestSetHealthProbe)
+TEST_F(KVClientCoordinatorDfxTestAdjustNodeTimeout, TestSetHealthProbe)
 {
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1, 2 }));
     DS_ASSERT_OK(externalCluster_->ShutdownNode(WORKER, 1));
     DS_ASSERT_OK(externalCluster_->StartWorker(
-        1, " -inject_actions=worker.RunKeepAliveTask:3*return(K_RPC_UNAVAILABLE)"));
+        1, " -inject_actions=CoordinationBackend.KeepAlive.returnError:3*return(K_RPC_UNAVAILABLE)"));
     constexpr int recoveryWindowSec = 15;
     DS_ASSERT_OK(externalCluster_->WaitNodeReady(WORKER, 1, recoveryWindowSec));
+    DS_ASSERT_OK(cluster_->WaitForExpectedResult([this]() {
+        uint64_t count = 0;
+        RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, "CoordinationBackend.KeepAlive.returnError",
+                                                               count));
+        CHECK_FAIL_RETURN_STATUS(count >= 3, K_TRY_AGAIN, "Waiting for three renewal failures");
+        return Status::OK();
+    }, recoveryWindowSec, K_OK));
 }
 
-TEST_F(KVClientEtcdDfxTestAdjustNodeTimeout, TestRestartDuringEtcdCrash)
+TEST_F(KVClientCoordinatorDfxTestAdjustNodeTimeout, TestRestartDuringCoordinatorOutage)
 {
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 0, 1, 2 }));
     WaitTopologyTasksDrained({ 0, 1, 2 });
-    DS_ASSERT_OK(externalCluster_->ShutdownEtcds());
+    DS_ASSERT_OK(externalCluster_->ShutdownCoordinators());
 
     auto val = "val";
 
@@ -257,8 +264,12 @@ TEST_F(KVClientEtcdDfxTestAdjustNodeTimeout, TestRestartDuringEtcdCrash)
     client1.reset();
 
     constexpr int restartFailureWindowSec = 10;
-    DS_ASSERT_NOT_OK(externalCluster_->RestartWorkerAndWaitReadyOneByOne({ 1 }, SIGTERM, restartFailureWindowSec));
-    DS_ASSERT_OK(externalCluster_->StartEtcdCluster());
+    DS_ASSERT_OK(externalCluster_->ShutdownNode(WORKER, 1));
+    DS_ASSERT_OK(externalCluster_->StartWorker(1, " -client_reconnect_wait_s=1"));
+    DS_ASSERT_NOT_OK(externalCluster_->WaitNodeReady(WORKER, 1, restartFailureWindowSec));
+    const auto stopRc = externalCluster_->KillWorker(1);
+    ASSERT_TRUE(stopRc.IsOk() || stopRc.GetCode() == K_NOT_FOUND) << stopRc.ToString();
+    DS_ASSERT_OK(externalCluster_->StartCoordinatorCluster());
     DS_ASSERT_OK(externalCluster_->StartWorkerAndWaitReady({ 1 }));
     InitTestKVClient(1, client1);
 

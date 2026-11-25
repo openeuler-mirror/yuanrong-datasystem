@@ -161,7 +161,7 @@ getChild（执行 Get），各自持有独立 KVClient，通过 OS 级进程并�
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9000,
   "test_mode": "mixed_local_set_get",
   "worker_memory_mb": 4096,
@@ -209,17 +209,17 @@ getChild（执行 Get），各自持有独立 KVClient，通过 OS 级进程并�
 
 ### ServiceDiscovery 参数
 
-Benchmark 模式通过 ServiceDiscovery 连接 etcd 发现 Worker。以下参数影响 Worker 发现行为：
+Benchmark 模式通过 ServiceDiscovery 连接 Coordinator 发现 Worker。以下参数影响 Worker 发现行为：
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `cluster_name` | string | "" | 集群名称，必须与 etcd 中 Worker 注册前缀一致（如 etcd key 为 `/jingpai/datasystem/cluster/...` 则填 `"jingpai"`） |
+| `cluster_name` | string | "" | 集群名称，必须与 Coordinator 中 Worker 注册前缀一致 |
 | `host_id_env_name` | string | "HOST_IP" | 本机 IP 环境变量名，SDK 从该环境变量读取本机 IP 匹配本地 Worker |
 
 > **重要：** `set_local` / `get_local` / `get_cross_node` 模式需要 ServiceDiscovery 匹配本机 Worker（SHM 通道）。
-> - 确保 `cluster_name` 与 etcd 中 Worker 注册前缀一致
-> - 确保环境变量（默认 `$HOST_IP`）的值与 etcd 中 Worker 的注册地址匹配
-> - 可用 `etcdctl get "" --prefix` 查看 Worker 实际注册的地址和前缀
+> - 确保 `cluster_name` 与 Coordinator 中 Worker 注册前缀一致
+> - 确保环境变量（默认 `$HOST_IP`）的值与 Coordinator 中 Worker 的注册地址匹配
+> - 可用 `dscli query cluster --coordinator_address 127.0.0.1:31511` 查看 该集群的 Worker 地址
 
 ### Benchmark 专用参数
 
@@ -269,14 +269,10 @@ Worker，或多个 Client 得到的目标不一致，测量开始前即失败。
 **可省略 remote_worker 的模式：** `set_local`、`get_local` 只使用 localClient；`set_remote` 可通过
 ServiceDiscovery 发现并固定一个非本机 Worker；`get_remote_direct` 可由 SDK ServiceDiscovery 选择 Worker。
 
-**填写要求：** `host` 必须是 Worker 的实际监听地址（etcd 中注册的地址），不是宿主机外网 IP。可用 `etcdctl get "" --prefix` 查看：
+**填写要求：** `host` 必须是 Worker 的实际监听地址（Coordinator 中注册的地址），不是宿主机外网 IP。可用 `dscli query cluster --coordinator_address 127.0.0.1:31511` 查看：
 
 ```bash
-# etcd 中 Worker 注册信息示例
-/jingpai/datasystem/cluster/192.168.219.110:31402
-                                            ^^^^^^^^^^^^
-                                            用这个地址，不是后面的宿主机 IP
-# → remote_worker.host = "192.168.219.110", remote_worker.port = 31402
+# 若监听地址为 192.168.219.110:31402，则 remote_worker.host = "192.168.219.110", remote_worker.port = 31402
 ```
 
 ### TTL 清理参数（`cleanup_method = "ttl"` 时）
@@ -413,13 +409,13 @@ Benchmark 模式下，每个子进程（Set/Get/Del）在创建线程前独立�
 
 ### 场景 A：本地 Set 吞吐基线（8T）
 
-**前置条件：** etcd + 1 个 Worker 运行中。
+**前置条件：** Coordinator + 1 个 Worker 运行中。
 
 **配置 `config/bench_set_local.json`：**
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "set_local",
@@ -451,7 +447,7 @@ Set benchmark finished: rounds=5, success=16380, failures=0, active_elapsed_ms=.
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "get_local",
@@ -474,13 +470,13 @@ Set 只用于预置数据；主 CSV 测量本地 Worker 的纯 Get 吞吐和延�
 
 ### 场景 C：跨节点 Get 性能（SHM vs UB 对比）
 
-**前置条件：** etcd + 2 个 Worker 运行中（Worker A: 192.168.1.10:31402, Worker B: 192.168.1.11:31402）。
+**前置条件：** Coordinator + 2 个 Worker 运行中（Worker A: 192.168.1.10:31402, Worker B: 192.168.1.11:31402）。
 
 **配置 `config/bench_cross_node.json`：**
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "192.168.1.10:2379",
+  "coordinator_address": "192.168.1.10:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "get_cross_node",
@@ -511,7 +507,7 @@ Set 阶段写入远端 Worker B（直连），Get 阶段从本地 Worker A 读�
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "set_remote",
@@ -536,7 +532,7 @@ Client 直连远端 Worker 执行 Set（`remote_worker` 指定 Worker B 的注�
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "set_local",
@@ -560,7 +556,7 @@ Client 直连远端 Worker 执行 Set（`remote_worker` 指定 Worker B 的注�
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "set_local",
@@ -581,7 +577,7 @@ Client 直连远端 Worker 执行 Set（`remote_worker` 指定 Worker B 的注�
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "listen_port": 9000,
   "test_mode": "set_local",
@@ -601,7 +597,7 @@ Client 直连远端 Worker 执行 Set（`remote_worker` 指定 Worker B 的注�
 ```json
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "your_cluster",
   "test_mode": "set_remote",
   "worker_memory_mb": 131072,
@@ -703,30 +699,28 @@ Set 的有效并发数取配置并发与成功数的较小值；无成功 Set �
 
 **1. 检查 `cluster_name` 是否正确**
 
-用 etcdctl 查看 Worker 注册前缀：
+用 dscli 按部署时设置的集群名查询成员：
 ```bash
-etcdctl --endpoints "http://<etcd_ip>:<etcd_port>" get "" --prefix | head -5
-# 输出示例：
-# /jingpai/datasystem/cluster/192.168.1.10:31501
+dscli query cluster --coordinator_address <coordinator_ip>:31511 --cluster_name <cluster_name>
 ```
 
-前缀中第一段（如 `jingpai`）就是 `cluster_name`，必须在 config JSON 中配置：
+例如 Worker 配置了集群名 `jingpai`，对应的客户端配置为：
 ```json
 {"cluster_name": "jingpai"}
 ```
 
 **2. 检查 `$HOST_IP` 是否与 Worker 注册地址匹配**
 
-SDK 通过 `HOST_IP` 环境变量匹配本机 Worker。该值必须与 etcd 中 Worker 的注册地址（key 中的 IP 部分）一致：
+SDK 通过 `HOST_IP` 环境变量匹配本机 Worker。该值必须与 Coordinator 中 Worker 的注册地址一致：
 ```bash
 # 查看本机环境变量
 echo $HOST_IP
 
-# 对比 etcd 中的 Worker 地址
-etcdctl --endpoints "http://<etcd_ip>:<etcd_port>" get "" --prefix | grep datasystem/cluster
+# 对比 Coordinator 中的 Worker 地址
+dscli query cluster --coordinator_address <coordinator_ip>:31511 --cluster_name <cluster_name>
 
 # 如果是多网卡环境，HOST_IP 应设为 Worker 注册的内网 IP
-export HOST_IP=192.168.x.x   # 与 etcd 中 key 的 IP 部分一致
+export HOST_IP=192.168.x.x   # 与 Worker 配置的 host ID一致
 ```
 
 **3. kvtest 和 Worker 不在同一台机器上**

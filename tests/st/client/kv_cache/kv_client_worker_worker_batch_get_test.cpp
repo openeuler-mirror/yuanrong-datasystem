@@ -50,7 +50,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=100 -v=2 -log_monitor=true -max_client_num=4000";
     }
 

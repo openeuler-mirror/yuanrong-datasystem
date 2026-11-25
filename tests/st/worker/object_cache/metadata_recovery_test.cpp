@@ -38,13 +38,11 @@ constexpr uint64_t NODE_DEAD_TIMEOUT_S = 6;
 constexpr int S2MS = 1000;
 }  // namespace
 
-class MetadataRecoveryTest : public KVClientScaleCommon, public testing::WithParamInterface<bool> {
+class MetadataRecoveryTest : public KVClientScaleCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        const bool useCoordinator = GetParam();
-        opts.numEtcd = useCoordinator ? 0 : 1;
-        opts.numCoordinators = useCoordinator ? 1 : 0;
+        opts.numCoordinators = 1;
         opts.numWorkers = 2;
         std::stringstream ss;
         ss << "-enable_reconciliation=true "
@@ -53,10 +51,8 @@ public:
            << "-v=1 "
            << "-enable_l2_cache_fallback=false";
         opts.workerGflagParams = ss.str();
-        if (useCoordinator) {
-            opts.coordinatorGflagParams = "-node_timeout_s=" + std::to_string(NODE_TIMEOUT_S) +
-                                          " -node_dead_timeout_s=" + std::to_string(NODE_DEAD_TIMEOUT_S);
-        }
+        opts.coordinatorGflagParams = "-node_timeout_s=" + std::to_string(NODE_TIMEOUT_S) +
+                                      " -node_dead_timeout_s=" + std::to_string(NODE_DEAD_TIMEOUT_S);
     }
 
 protected:
@@ -78,7 +74,7 @@ protected:
     static constexpr int timeoutMs_ = 5'000;
 };
 
-TEST_P(MetadataRecoveryTest, MetadataOwnerRestartRecoversMetadataAndHonorsTtl)
+TEST_F(MetadataRecoveryTest, MetadataOwnerRestartRecoversMetadataAndHonorsTtl)
 {
     std::shared_ptr<KVClient> client0;
     std::shared_ptr<KVClient> client1;
@@ -109,9 +105,5 @@ TEST_P(MetadataRecoveryTest, MetadataOwnerRestartRecoversMetadataAndHonorsTtl)
     ASSERT_EQ(client1->Get(ttlObjKey, ttlValue).GetCode(), K_NOT_FOUND);
 }
 
-INSTANTIATE_TEST_SUITE_P(EtcdAndCoordinator, MetadataRecoveryTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool> &info) {
-                             return info.param ? "Coordinator" : "Etcd";
-                         });
 }  // namespace st
 }  // namespace datasystem

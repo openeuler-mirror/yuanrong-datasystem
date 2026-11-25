@@ -23,8 +23,6 @@
 #include <tbb/concurrent_hash_map.h>
 
 #include "common.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/flags/dynamic_flag_config.h"
@@ -43,7 +41,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const uint32_t numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -authorization_enable=true ";
         opts.systemAccessKey = accessKey_;
@@ -254,11 +252,9 @@ protected:
     void SetUp() override
     {
         ObjectClientTenantTest::SetUp();
-        db_ = InitTestEtcdInstance();
-        GetWorkerUuids(db_.get(), uuidMap_);
+        GetWorkerUuids(uuidMap_);
     }
 
-    std::unique_ptr<EtcdStore> db_;
     std::unordered_map<HostPort, std::string> uuidMap_;
 
     std::string GetWorkerLocationId(int workerIndex)
@@ -372,10 +368,11 @@ class ObjectClientGetMetaNoTenantAuthTest : public ObjectClientGetMetaTest {
 protected:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 2;
-        opts.workerGflagParams = " -shared_memory_size_mb=100 -authorization_enable=false -node_timeout_s=3 "
-                                  "-node_dead_timeout_s=6 ";
+        opts.coordinatorGflagParams = " -node_timeout_s=3 -node_dead_timeout_s=6";
+        opts.workerGflagParams = "-shared_memory_size_mb=100 -authorization_enable=false";
+        opts.workerGflagParams += opts.coordinatorGflagParams;
         opts.systemAccessKey = "";
         opts.systemSecretKey = "";
     }
@@ -388,16 +385,13 @@ protected:
 
     std::string ObjectKeyHashTo(uint32_t workerIndex)
     {
-        return GetObjectKeyHashToWorker(db_.get(), workerIndex);
+        return GetObjectKeyHashToWorker(workerIndex);
     }
 
     Status CheckWorkerRemoved(uint32_t workerIndex)
     {
-        std::string topologyBytes;
-        RETURN_IF_NOT_OK(db_->Get(GetTopologyTableName(), "", topologyBytes));
         ::datasystem::ClusterTopologyPb topology;
-        CHECK_FAIL_RETURN_STATUS(topology.ParseFromString(topologyBytes), K_RUNTIME_ERROR,
-                                 "Failed to parse cluster topology");
+        RETURN_IF_NOT_OK(cluster_->ReadClusterTopology(topology));
         HostPort workerAddress;
         RETURN_IF_NOT_OK(cluster_->GetWorkerAddr(workerIndex, workerAddress));
         const bool finalized = topology.members().count(workerAddress.ToString()) == 0 && !topology.has_active_batch();
@@ -491,7 +485,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         rootDir_ = opts.rootDir;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 1;
         opts.workerGflagParams = FormatString(" -spill_directory=%s/spill -shared_memory_size_mb=50 "
                                               "-authorization_enable=true ", rootDir_);
@@ -626,7 +620,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const uint32_t numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -authorization_enable=true ";
         opts.systemAccessKey = accessKey_;

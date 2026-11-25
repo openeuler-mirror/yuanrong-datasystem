@@ -21,15 +21,14 @@
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/ak_sk/ak_sk_manager.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/rpc/rpc_auth_key_manager.h"
+#include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/protos/cluster_topology.pb.h"
 #include "datasystem/protos/object_posix.stub.rpc.pb.h"
 
-DS_DECLARE_string(etcd_address);
 namespace datasystem {
 namespace st {
 static constexpr int64_t CLIENT_DEFAULT_TIMEOUT = 80000L;
@@ -39,7 +38,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -v=1";
     }
 };
@@ -81,7 +80,7 @@ public:
     {
         opts.numWorkers = 3;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = FormatString(" -shared_memory_size_mb=3000 ");
     }
 
@@ -1854,7 +1853,7 @@ public:
     {
         opts.numWorkers = 3;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -v=1";
         opts.waitWorkerReady = false;
     }
@@ -1864,48 +1863,24 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        InitTestEtcdInstance();
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         StartClustersAndWaitReady();
         GetWorkerUuids();
     }
 
     void TearDown() override
     {
-        db_.reset();
         ExternalClusterTest::TearDown();
     }
 
     void GetWorkerUuids()
     {
-        std::string value;
-        DS_ASSERT_OK(db_->Get(GetTopologyTableName(), "", value));
         ClusterTopologyPb ring;
-        ring.ParseFromString(value);
+        DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
         for (auto worker : ring.members()) {
             HostPort workerAddr;
             DS_ASSERT_OK(workerAddr.ParseString(worker.first));
             uuidMap_.emplace(std::move(workerAddr), BytesUuidToString(worker.second.id()));
-        }
-    }
-
-    void InitTestEtcdInstance()
-    {
-        std::string etcdAddress;
-        for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            cluster_->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-        FLAGS_etcd_address = etcdAddress;
-        LOG(INFO) << "The etcd address is:" << FLAGS_etcd_address << std::endl;
-        db_ = std::make_unique<EtcdStore>(etcdAddress);
-        if ((db_ != nullptr) && (db_->Init().IsOk())) {
-            // We don't check rc here. If table to drop does not exist, it's fine.
-            (void)RegisterTopologyTables(*db_);
         }
     }
 
@@ -1925,7 +1900,6 @@ public:
     }
 
 protected:
-    std::unique_ptr<EtcdStore> db_;
     std::unordered_map<HostPort, std::string> uuidMap_;
 };
 
@@ -2003,7 +1977,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=2048 -v=1 -max_client_num=800";
     }
 };
@@ -2023,7 +1997,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=10240 -v=1";
     }
 
@@ -2201,7 +2175,7 @@ public:
     {
         opts.numWorkers = 2;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -node_timeout_s=3";
     }
 
@@ -2215,12 +2189,11 @@ TEST_F(OCRemoteClientIdDfxTest, MasterTimeout)
     std::shared_ptr<ObjectClient> client1;
     InitTestClient(1, client1, timeoutMs_, requestTimeoutMs_);
 
-    auto db = InitTestEtcdInstance();
     SetWorkerHashInjection({ 0, 1 });
     std::vector<std::string> failedMasterKeys;
     std::vector<std::string> healthyMasterKeys;
-    GetObjectKeysHashToWorker(db.get(), 0, 2, failedMasterKeys);
-    GetObjectKeysHashToWorker(db.get(), 1, 1, healthyMasterKeys);
+    GetObjectKeysHashToWorker(0, 2, failedMasterKeys);
+    GetObjectKeysHashToWorker(1, 1, healthyMasterKeys);
     const std::string remoteClientId = "remote_client_id";
 
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "WorkerMasterOCApi.GIncreaseMasterRef.beforeRpc",
@@ -2258,7 +2231,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     }
     void TearDown() override
@@ -2269,7 +2242,7 @@ public:
     {
         opts.numWorkers = 3;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = FormatString(" -shared_memory_size_mb=3000  -v=1");
     }
 
@@ -2398,7 +2371,6 @@ TEST_F(OCRemoteClientIdRefMigrateTest, TestRemoteClientObjRefRedirect1)
 {
     std::shared_ptr<ObjectClient> client0, client1, client2;
     std::vector<std::string> failObjects;
-    DS_ASSERT_OK(externalCluster_->StartForkWorkerProcess());
     StartWorkerAndWaitReady({ 0, 1 });
     InitTestClient(0, client0);
     InitTestClient(1, client1);
@@ -2426,8 +2398,7 @@ TEST_F(OCRemoteClientIdRefMigrateTest, TestRemoteClientObjRefRedirect1)
     // Migrate and Redirect
     sleep(1);
     const int index = 2;
-    DS_ASSERT_OK(externalCluster_->StartWorkerByForkProcess(index));
-    WaitWorkerReady({ index });
+    StartWorkerAndWaitReady({ index });
     InitTestClient(index, client2);
     for (auto &future : futureVec) {
         future.get();
@@ -2438,7 +2409,6 @@ TEST_F(OCRemoteClientIdRefMigrateTest, TestRemoteClientObjRefRedirect2)
 {
     std::shared_ptr<ObjectClient> client0, client1, client2;
     std::vector<std::string> failObjects;
-    DS_ASSERT_OK(externalCluster_->StartForkWorkerProcess());
     StartWorkerAndWaitReady({ 0, 1 });
     InitTestClient(0, client0);
     InitTestClient(1, client1);
@@ -2460,8 +2430,7 @@ TEST_F(OCRemoteClientIdRefMigrateTest, TestRemoteClientObjRefRedirect2)
     }));
     // Migrate and Redirect
     const int index = 2;
-    DS_ASSERT_OK(externalCluster_->StartWorkerByForkProcess(index));
-    WaitWorkerReady({ index });
+    StartWorkerAndWaitReady({ index });
     InitTestClient(index, client2);
     for (auto &future : futureVec) {
         future.get();

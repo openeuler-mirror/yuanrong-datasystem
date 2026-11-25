@@ -137,13 +137,11 @@ pip install output/openyuanrong_datasystem-*.whl
 
 部署前，请确保满足以下必要条件：
 1. 节点准备：须至少在 2 个 已配备 UB 硬件并安装相应软件的节点上部署服务端组件。
-2. 集群依赖：openYuanrong datasystem 的集群管理功能依赖于 ETCD，因此需预先搭建并确保一个稳定可用的 ETCD 集群。
-
-ETCD部署命令：
+2. 在 Coordinator 节点启动服务，Worker 使用同一地址加入集群。
 
 ```bash
-etcd --listen-client-urls http://0.0.0.0:2379 \
-     --advertise-client-urls http://0.0.0.0:2379 &
+export coordinator_address="<Coordinator节点IPv4>:31511"
+dscli start -c --coordinator_address "$coordinator_address"
 ```
 
 ::::{tab-set}
@@ -165,11 +163,11 @@ openYuanrong datasystem 进程部署主要通过dscli工具，在使用前请确
 分别在两个节点执行如下命令：
 
 ```bash
-dscli start -w --worker_address "${node_address}" --etcd_address "${etcd_address}" --enable_urma true
+dscli start -w --worker_address "${node_address}" --coordinator_address "${coordinator_address}" --enable_urma true
 ```
 参数说明：
 - `node_address`：当前节点的通信地址与端口。格式为 `IP:Port`，例如：`192.168.0.1:31501`。
-- `etcd_address`：ETCD集群的访问地址列表。格式为多个 `IP:Port` 的逗号分隔字符串，例如：`192.168.1.100:2379,192.168.1.101:2379,192.168.1.102:2379`。
+- `coordinator_address`：Coordinator集群的访问地址列表。格式为多个 `IP:Port` 的逗号分隔字符串，例如：`192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511`。
 
 :::
 
@@ -198,9 +196,9 @@ global:
   images:
     datasystem: "openyuanrong-datasystem:0.6.0"
   
-  etcd:
-    # ETCD集群地址
-    etcdAddress: "192.168.1.100:2379,192.168.1.101:2379,192.168.1.102:2379"
+  coordinator:
+    # Coordinator集群地址
+    coordinatorAddress: "192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511"
   
   performance:
     # 开启UB能力
@@ -339,7 +337,7 @@ BIOS -> Advanced -> Power And Performance Configuration -> CPU PM Control
 ```bash
 dscli start -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --enable_urma true \
     --enable_huge_tlb true
 ```
@@ -356,9 +354,9 @@ global:
   images:
     datasystem: "openyuanrong-datasystem:0.6.0"
   
-  etcd:
-    # ETCD集群地址
-    etcdAddress: "192.168.1.100:2379,192.168.1.101:2379,192.168.1.102:2379"
+  coordinator:
+    # Coordinator集群地址
+    coordinatorAddress: "192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511"
   
   performance:
     # 开启UB能力
@@ -382,7 +380,7 @@ dscli start \
     --localalloc \
     -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --enable_urma true \
     --enable_huge_tlb true
     

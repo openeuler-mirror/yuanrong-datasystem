@@ -9,7 +9,7 @@
 - Primary code paths:
   - `src/datasystem/worker/object_cache/worker_oc_eviction_manager.*`
   - `src/datasystem/worker/object_cache/eviction_list.*`
-  - `src/datasystem/worker/object_cache/worker_oc_spill.*`
+  - `src/datasystem/worker/object_cache/spill/worker_oc_spill.*`
   - `src/datasystem/worker/object_cache/obj_cache_shm_unit.cpp`
   - `src/datasystem/worker/stream_cache/worker_sc_allocate_memory.cpp`
   - `src/datasystem/worker/object_cache/worker_master_oc_api.*`
@@ -210,7 +210,7 @@
   - shared-memory allocator；
   - object table and object lock；
   - L2/cache write mode；
-  - ETCD cluster manager for metadata address；
+  - topology engine for metadata address；
   - master metadata manager；
   - ExpiredObjectManager；
   - data migrator。
@@ -459,13 +459,13 @@ Failure-sensitive steps:
   - stream cache allocator。
 - Critical downstream services or modules:
   - master metadata service；
-  - ETCD cluster manager metadata routing；
+  - topology engine metadata routing；
   - local filesystem；
   - L2 backend。
 - Failure impact from each critical dependency:
   - master/RPC slow: primary end-life lane 或同步 fallback 变慢；memory eviction 主 loop 仍可继续处理 local copy，
     `DELETE` metadata cleanup may lag。
-  - ETCD metadata address unavailable: `DeleteNoneL2CacheEvictableObject` fails and candidate re-adds。
+  - Metadata owner address unavailable: `DeleteNoneL2CacheEvictableObject` fails and candidate re-adds。
   - spill filesystem full/slow: spill futures fail or delay，主 loop pending size accounting影响水位判断。
   - object lock busy: candidate delayed with `READD_COUNTER`。
 - Version, protocol, or schema coupling:

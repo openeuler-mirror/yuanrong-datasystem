@@ -52,8 +52,6 @@
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/log/log_helper.h"
@@ -128,7 +126,6 @@ DS_DECLARE_uint32(data_migrate_rate_limit_mb);
 DS_DECLARE_uint32(max_client_num);
 DS_DECLARE_string(worker_address);
 DS_DECLARE_string(cluster_name);
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_uint32(memory_alignment);
 DS_DECLARE_string(kv_events_config);
 
@@ -572,7 +569,7 @@ WorkerOCServiceImpl::WorkerOCServiceImpl(
     HostPort serverAddr, HostPort masterAddr, std::shared_ptr<ObjectTable> objectTable,
     std::shared_ptr<const worker::RequestAuthenticator> requestAuthenticator,
     std::shared_ptr<WorkerOcEvictionManager> evictionManager, std::shared_ptr<PersistenceApi> persistApi,
-    EtcdStore *etcdStore, MasterOCServiceImpl *masterOCService, cluster::TopologyEngine *topologyEngine,
+    MasterOCServiceImpl *masterOCService, cluster::TopologyEngine *topologyEngine,
     const worker::MetadataRouteResolver &metadataRoute, const cluster::MembershipEndpointView &membership,
     const std::atomic<bool> *exitRequested, bool isRestart, bool controlBackendAvailableAtStartup)
     : WorkerOCService(std::move(serverAddr)),
@@ -580,7 +577,6 @@ WorkerOCServiceImpl::WorkerOCServiceImpl(
       persistenceApi_(persistApi),
       objectTable_(std::move(objectTable)),
       evictionManager_(std::move(evictionManager)),
-      etcdStore_(etcdStore),
       topologyEngine_(topologyEngine),
       metadataRoute_(metadataRoute),
       membership_(membership),

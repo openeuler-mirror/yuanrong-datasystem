@@ -113,8 +113,6 @@ list(APPEND CLIENT_DEPEND_LIBS
         remote_ub_port_health_verifier
         client_mmap_static
         ${BRPC_LIBRARIES}
-        gRPC::grpc++
-        common_etcd_client
         worker_transport_api
         cluster_topology_protos_client)
 

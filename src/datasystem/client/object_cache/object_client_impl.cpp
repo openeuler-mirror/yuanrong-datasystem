@@ -162,7 +162,7 @@ namespace datasystem {
 namespace {
 constexpr int32_t HASH_RING_RPC_MIN_TIMEOUT_MS = 100;
 // Service-discovery RPC budget for the routing probe fallback. Bounds how long HashRingRefresher::Stop()
-// can block behind a background discovery query; coordinator discovery already budgets 1s, etcd defaults to 50s.
+// can block behind a background discovery query.
 constexpr int32_t PROBE_FALLBACK_SD_TIMEOUT_MS = 1'000;
 constexpr int CONTROL_ROUTE_RETRY_LOG_INTERVAL_S = 10;
 constexpr int LOCAL_WORKER_FALLBACK_LOG_INTERVAL_S = 60;
@@ -1127,7 +1127,7 @@ Status ObjectClientImpl::InitWithServiceDiscovery(bool enableHeartbeat)
     // retry round is excluded for the remainder of THIS Init so the retry loop switches
     // to a different candidate instead of re-selecting the same dead worker (which
     // PREFERRED_SAME_NODE would otherwise do when the killed same-node worker is still
-    // READY in etcd within the lease window). The set is a local variable, not a member,
+    // READY in the membership table within the lease window). The set is a local variable, not a member,
     // so it is automatically cleared when Init() returns — a worker excluded in one
     // Init() call is fully selectable in the next, and a worker that restarts later
     // is never permanently blacklisted.

@@ -61,7 +61,7 @@ class EvictPrimaryRedirectScaleTest : public OCClientCommon, public CommonDistri
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 3;
         opts.waitWorkerReady = true;
         opts.workerGflagParams =
@@ -73,8 +73,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        CommonDistributedExt::InitTestEtcdInstance();
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartWorkers());
         DS_ASSERT_OK(cluster_->WaitUntilClusterReadyOrTimeout(30));
         for (size_t i = 0; i < 3; ++i) {

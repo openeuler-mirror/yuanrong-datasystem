@@ -112,35 +112,34 @@ TEST(TopologyRoleWatchPlanTest, WorkerWatchPlansExcludeUbHealth)
     for (const std::string clusterName : { "", "watch" }) {
         std::unique_ptr<TopologyKeyHelper> keys;
         DS_ASSERT_OK(TopologyKeyHelper::Create(clusterName, keys));
-        for (const auto role : { TopologyRuntimeRole::WORKER, TopologyRuntimeRole::UNIFIED_ETCD }) {
-            std::vector<WatchKey> watches;
-            DS_ASSERT_OK(BuildTopologyRoleWatchPlan(role, "127.0.0.1:1", *keys, WATCH_FROM_NOW, watches));
-            ASSERT_FALSE(watches.empty());
-            EXPECT_TRUE(std::none_of(watches.begin(), watches.end(), [&](const WatchKey &watch) {
-                return watch.tableName == keys->UbHealthTable();
-            }));
-        }
+        std::vector<WatchKey> watches;
+        DS_ASSERT_OK(BuildTopologyRoleWatchPlan(TopologyRuntimeRole::WORKER, "127.0.0.1:1", *keys, WATCH_FROM_NOW, watches));
+        ASSERT_FALSE(watches.empty());
+        EXPECT_TRUE(std::none_of(watches.begin(), watches.end(), [&](const WatchKey &watch) {
+            return watch.tableName == keys->UbHealthTable();
+        }));
     }
 }
 
-TEST(TopologyRoleWatchPlanTest, PropagatesAuthorityRevisionToAllCurrentUnifiedEtcdTargets)
+TEST(TopologyRoleWatchPlanTest, PropagatesAuthorityRevisionToAllCurrentWorkerTargets)
 {
     constexpr int64_t authorityRevision = 9;
     std::unique_ptr<TopologyKeyHelper> keys;
     DS_ASSERT_OK(TopologyKeyHelper::Create("watch", keys));
     std::vector<WatchKey> watches;
 
-    DS_ASSERT_OK(BuildTopologyRoleWatchPlan(TopologyRuntimeRole::UNIFIED_ETCD, "127.0.0.1:1", *keys,
+    DS_ASSERT_OK(BuildTopologyRoleWatchPlan(TopologyRuntimeRole::WORKER, "127.0.0.1:1", *keys,
                                               authorityRevision, watches));
 
-    ASSERT_EQ(watches.size(), 3);
+    ASSERT_EQ(watches.size(), 4);
     EXPECT_EQ(watches[0].tableName, keys->TopologyTable());
     EXPECT_EQ(watches[0].key, TopologyKeyHelper::TopologyKey());
     EXPECT_EQ(watches[1].tableName, keys->NotifyTable());
     EXPECT_EQ(watches[1].key, "127.0.0.1:1");
-    EXPECT_EQ(watches[2].tableName, keys->MembershipTable());
-    EXPECT_TRUE(watches[2].key.empty());
-    EXPECT_TRUE(std::none_of(watches.begin(), watches.end(), [&](const WatchKey &watch) {
+    EXPECT_EQ(watches[2].tableName, keys->ProbeTable());
+    EXPECT_EQ(watches[3].tableName, keys->MembershipTable());
+    EXPECT_TRUE(watches[3].key.empty());
+    EXPECT_TRUE(std::any_of(watches.begin(), watches.end(), [&](const WatchKey &watch) {
         return watch.tableName == keys->ProbeTable();
     }));
     EXPECT_TRUE(std::all_of(watches.begin(), watches.end(), [](const WatchKey &watch) {
@@ -155,12 +154,13 @@ TEST(TopologyRoleWatchPlanTest, PropagatesFromNowAndRejectsRevisionBelowSentinel
     std::vector<WatchKey> watches;
 
     DS_ASSERT_OK(
-        BuildTopologyRoleWatchPlan(TopologyRuntimeRole::UNIFIED_ETCD, "127.0.0.1:1", *keys, WATCH_FROM_NOW, watches));
-    ASSERT_EQ(watches.size(), 3);
+        BuildTopologyRoleWatchPlan(TopologyRuntimeRole::WORKER, "127.0.0.1:1", *keys, WATCH_FROM_NOW, watches));
+    ASSERT_EQ(watches.size(), 4);
     EXPECT_EQ(watches[0].tableName, keys->TopologyTable());
     EXPECT_EQ(watches[1].tableName, keys->NotifyTable());
-    EXPECT_EQ(watches[2].tableName, keys->MembershipTable());
-    EXPECT_TRUE(std::none_of(watches.begin(), watches.end(), [&](const WatchKey &watch) {
+    EXPECT_EQ(watches[2].tableName, keys->ProbeTable());
+    EXPECT_EQ(watches[3].tableName, keys->MembershipTable());
+    EXPECT_TRUE(std::any_of(watches.begin(), watches.end(), [&](const WatchKey &watch) {
         return watch.tableName == keys->ProbeTable();
     }));
     EXPECT_TRUE(std::all_of(watches.begin(), watches.end(), [](const WatchKey &watch) {
@@ -168,7 +168,7 @@ TEST(TopologyRoleWatchPlanTest, PropagatesFromNowAndRejectsRevisionBelowSentinel
     }));
     const auto accepted = watches;
 
-    EXPECT_EQ(BuildTopologyRoleWatchPlan(TopologyRuntimeRole::UNIFIED_ETCD, "127.0.0.1:1", *keys,
+    EXPECT_EQ(BuildTopologyRoleWatchPlan(TopologyRuntimeRole::WORKER, "127.0.0.1:1", *keys,
                                          WATCH_FROM_NOW - 1, watches)
                   .GetCode(),
               K_INVALID);

@@ -521,17 +521,8 @@ class Command(BaseCommand):
 
     def validate_worker_backend_params(self, params: Dict[str, str]):
         """Validate the worker coordination backend selection."""
-        configured_backends = [
-            name
-            for name in ("coordinator_address", "etcd_address")
-            if params.get(name)
-        ]
-        if not configured_backends:
-            raise ValueError(
-                "Missing required: coordinator_address or etcd_address must be specified"
-            )
-        if len(configured_backends) > 1:
-            raise ValueError("Only one coordination backend can be specified")
+        if not params.get("coordinator_address"):
+            raise ValueError("Missing required: coordinator_address must be specified")
 
     @staticmethod
     def normalize_jemalloc_prof_conf(conf: str, log_dir: str):

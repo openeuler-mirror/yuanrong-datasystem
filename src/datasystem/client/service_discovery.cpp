@@ -22,8 +22,6 @@
 
 #include "datasystem/common/constants.h"
 #include "datasystem/common/coordinator/coordinator_service_proxy.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/log/logging.h"
@@ -83,16 +81,6 @@ void ResolveHostId(const std::string &hostIdEnvName, std::string &hostId)
     }
 }
 
-std::string ExtractWorkerAddrFromClusterKey(const std::string &key)
-{
-    const std::string membershipSegment = ETCD_MEMBERSHIP_KEY_SEGMENT;
-    auto tablePos = key.rfind(membershipSegment);
-    if (tablePos == std::string::npos) {
-        return key;
-    }
-    return key.substr(tablePos + membershipSegment.size());
-}
-
 std::string PrefixRangeEnd(const std::string &prefix)
 {
     constexpr unsigned char maxKeyByte = 0xff;
@@ -129,34 +117,26 @@ std::string MemberLifecycleStateName(cluster::MemberLifecycleState state)
     }
 }
 
-void AppendReadyWorker(const std::string &key, const std::string &valueStr, const std::string &hostId,
+void AppendReadyWorker(std::string workerAddr, const std::string &valueStr, const std::string &hostId,
                        std::vector<std::string> &sameHost, std::vector<std::string> &other,
                        std::unordered_map<std::string, uint32_t> &workersStateCount)
 {
     cluster::MembershipValue value;
     auto rc = cluster::MembershipValueCodec::Decode(valueStr, value);
     if (rc.IsError()) {
-        LOG(WARNING) << "Failed to parse keep alive value for worker " << key << ": " << rc.ToString();
+        LOG(WARNING) << "Failed to parse keep alive value for worker " << workerAddr << ": " << rc.ToString();
         return;
     }
     workersStateCount[MemberLifecycleStateName(value.lifecycleState)]++;
     if (value.lifecycleState != cluster::MemberLifecycleState::READY) {
         return;
     }
-    auto workerAddr = ExtractWorkerAddrFromClusterKey(key);
     VLOG(1) << "Worker " << workerAddr << " is ready with hostId: " << value.hostId;
     if (!hostId.empty() && value.hostId == hostId) {
         sameHost.emplace_back(std::move(workerAddr));
     } else {
         other.emplace_back(std::move(workerAddr));
     }
-}
-
-void AppendReadyWorkerFromProto(const std::string &key, const std::string &valueStr, const std::string &hostId,
-                                std::vector<std::string> &sameHost, std::vector<std::string> &other,
-                                std::unordered_map<std::string, uint32_t> &workersStateCount)
-{
-    AppendReadyWorker(key, valueStr, hostId, sameHost, other, workersStateCount);
 }
 
 Status SelectWorkerFromPartitions(const std::vector<std::string> &sameHost, const std::vector<std::string> &other,
@@ -221,105 +201,6 @@ std::shared_ptr<ICoordinatorServiceProxy> CreateCoordinatorProxy(
 }
 }  // namespace
 
-ServiceDiscovery::ServiceDiscovery(const ServiceDiscoveryOptions &opts)
-    : etcdAddress_(opts.etcdAddress),
-      clusterName_(opts.clusterName),
-      etcdCa_(opts.etcdCa),
-      etcdCert_(opts.etcdCert),
-      etcdKey_(opts.etcdKey),
-      etcdDNSName_(opts.etcdDNSName),
-      username_(opts.username),
-      password_(opts.password),
-      tokenRefreshInterval_(opts.tokenRefreshIntervalSec),
-      hostIdEnvName_(opts.hostIdEnvName),
-      affinityPolicy_(opts.affinityPolicy)
-{
-    Logging::SetClientClusterName(clusterName_);
-}
-
-Status ServiceDiscovery::Init()
-{
-    Logging::GetInstance()->Start(CLIENT_LOG_FILENAME, LogProcessRole::CLIENT);
-    randomData_ = std::make_shared<RandomData>();
-    CHECK_FAIL_RETURN_STATUS(!etcdAddress_.empty(), K_INVALID,
-                             FormatString("The value of EtcdAddress should not be empty."));
-    CHECK_FAIL_RETURN_STATUS(Validator::ValidateEtcdAddresses("EtcdAddress", etcdAddress_), K_INVALID,
-                             FormatString("Invalid etcd address: %s", etcdAddress_));
-    etcdStore_ = std::make_shared<EtcdStore>(etcdAddress_, etcdCa_.GetData(), etcdCert_, etcdKey_, etcdDNSName_);
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(etcdStore_->Init(), "Failed to connect to etcd.");
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(etcdStore_->Authenticate(username_, password_, tokenRefreshInterval_),
-                                     "Failed to connect to etcd.");
-    ResolveHostId(hostIdEnvName_, hostId_);
-
-    std::unique_ptr<cluster::TopologyKeyHelper> keys;
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(cluster::TopologyKeyHelper::Create(clusterName_, keys),
-                                     "Invalid cluster name for service discovery.");
-    membershipTable_ = keys->MembershipTable();
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-        etcdStore_->CreateTableWithExactPrefix(membershipTable_, keys->EtcdMembershipTablePrefix()),
-        "The membership table already exists. tableName: " + membershipTable_);
-    return Status::OK();
-}
-
-Status ServiceDiscovery::ObtainWorkers(std::vector<std::string> &sameHost, std::vector<std::string> &other,
-                                       int32_t timeoutMs)
-{
-    if (etcdStore_ == nullptr) {
-        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(Init(), "Failed to connect to etcd.");
-    }
-
-    int64_t nodeRevision;
-    std::vector<std::pair<std::string, std::string>> outKeyValues;
-    // reqRevision zero ranges over the newest key-value store, matching the legacy 3-arg GetAll call.
-    const int32_t rpcTimeoutMs = timeoutMs > 0 ? timeoutMs : SEND_RPC_TIMEOUT_MS_DEFAULT;
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-        etcdStore_->GetAll(membershipTable_, 0, outKeyValues, nodeRevision, rpcTimeoutMs),
-        "Failed to fetch cluster info from etcd, ensure etcd service is healthy.");
-
-    sameHost.clear();
-    other.clear();
-    std::unordered_map<std::string, uint32_t> workersStateCount;
-    for (const auto &kv : outKeyValues) {
-        AppendReadyWorker(kv.first, kv.second, hostId_, sameHost, other, workersStateCount);
-    }
-    LOG(INFO) << "The workers state count is " << MapToString(workersStateCount);
-    return Status::OK();
-}
-
-Status ServiceDiscovery::SelectWorker(std::string &workerIp, int &workerPort, bool *isSameNode,
-                                      bool *isNoAvailableWorker)
-{
-    std::vector<std::string> sameHost;
-    std::vector<std::string> other;
-    RETURN_IF_NOT_OK(ObtainWorkers(sameHost, other));
-    return SelectWorkerFromPartitions(sameHost, other, affinityPolicy_, randomData_.get(), HasHostAffinity(), workerIp,
-                                      workerPort, isSameNode, isNoAvailableWorker);
-}
-
-Status ServiceDiscovery::SelectSameNodeWorker(std::string &workerIp, int &workerPort)
-{
-    CHECK_FAIL_RETURN_STATUS(!hostId_.empty(), K_INVALID, "Failed to obtain sdk host_id from hostIdEnvName.");
-    std::vector<std::string> sameHost;
-    std::vector<std::string> other;
-    RETURN_IF_NOT_OK(ObtainWorkers(sameHost, other));
-    std::string pickedAddr = PickRandomAddr(sameHost, randomData_.get());
-    CHECK_FAIL_RETURN_STATUS(!pickedAddr.empty(), K_RUNTIME_ERROR, "No available same-node worker is detected.");
-    return ParseWorkerAddr(pickedAddr, workerIp, workerPort);
-}
-
-Status ServiceDiscovery::GetAllWorkers(std::vector<std::string> &sameHostAddrs, std::vector<std::string> &otherAddrs)
-{
-    RETURN_IF_NOT_OK(ObtainWorkers(sameHostAddrs, otherAddrs));
-    return ApplyGetAllWorkersPolicy(affinityPolicy_, HasHostAffinity(), sameHostAddrs, otherAddrs);
-}
-
-Status ServiceDiscovery::GetAllWorkers(std::vector<std::string> &sameHostAddrs, std::vector<std::string> &otherAddrs,
-                                       int32_t timeoutMs)
-{
-    RETURN_IF_NOT_OK(ObtainWorkers(sameHostAddrs, otherAddrs, timeoutMs));
-    return ApplyGetAllWorkersPolicy(affinityPolicy_, HasHostAffinity(), sameHostAddrs, otherAddrs);
-}
-
 CoordinatorServiceDiscovery::CoordinatorServiceDiscovery(const CoordinatorServiceDiscoveryOptions &opts)
     : clusterName_(opts.clusterName),
       hostIdEnvName_(opts.hostIdEnvName),
@@ -383,7 +264,10 @@ Status CoordinatorServiceDiscovery::ObtainWorkers(std::vector<std::string> &same
         "Failed to fetch cluster info from coordinator.");
 
     for (const auto &kv : kvs) {
-        AppendReadyWorkerFromProto(kv.key, kv.value, hostId_, sameHost, other, workersStateCount);
+        if (kv.key.compare(0, clusterTablePrefix.size(), clusterTablePrefix) == 0) {
+            AppendReadyWorker(kv.key.substr(clusterTablePrefix.size()), kv.value, hostId_, sameHost, other,
+                              workersStateCount);
+        }
     }
     LOG_EVERY_T(INFO, WORKER_STATE_LOG_INTERVAL_SECONDS)
         << "The workers state count from coordinator is " << MapToString(workersStateCount);

@@ -33,14 +33,12 @@ CMAKE_FILES_L1=(
   "re2.cmake" # absl
   "protobuf.cmake" # absl
   "libcurl.cmake" # openssl
-  "grpc.cmake" # protobuf/openssl/zlib
   )
 
 DEPENDENCIES=(
   "re2:absl"
   "protobuf:absl"
   "libcurl:openssl"
-  "grpc:protobuf:openssl:zlib:re2"
 )
 
 function is_on() {

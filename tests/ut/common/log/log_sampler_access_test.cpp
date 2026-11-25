@@ -55,7 +55,7 @@ TEST_F(LogSamplerAccessTest, SamplerDisabledAccessPass)
 {
     EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_KV_CLIENT_SET));
     EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_POSIX_CREATE));
-    EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_ETCD_PUT));
+    EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_REQUEST_OUT));
 }
 
 // ShouldRecordAccess: accessRate=1.0 → pass without key→type mapping
@@ -69,7 +69,7 @@ TEST_F(LogSamplerAccessTest, AccessRateFullPassThrough)
 TEST_F(LogSamplerAccessTest, RequestOutAlwaysPass)
 {
     EnableSampler(0.0, 0.0, 0.0);
-    EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_ETCD_PUT));
+    EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_REQUEST_OUT));
 }
 
 // ShouldRecordAccess: accessRate=0 drops access even when request sampling admits every trace
@@ -136,7 +136,7 @@ TEST_F(LogSamplerAccessTest, NoRequestContextAccessBypassSampler)
     // ShouldRecordAccess: CLIENT/ACCESS/REQUEST_OUT all bypass sampler
     EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_KV_CLIENT_SET));
     EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_POSIX_CREATE));
-    EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_ETCD_PUT));
+    EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccess(AccessRecorderKey::DS_REQUEST_OUT));
 
     // ShouldRecordAccessType: all types bypass sampler
     EXPECT_TRUE(LogSampler::Instance().ShouldRecordAccessType(AccessKeyType::CLIENT));
@@ -190,7 +190,7 @@ TEST_F(LogSamplerAccessTest, GetAccessKeyTypeMapping)
 {
     EXPECT_EQ(GetAccessKeyType(AccessRecorderKey::DS_KV_CLIENT_SET), AccessKeyType::CLIENT);
     EXPECT_EQ(GetAccessKeyType(AccessRecorderKey::DS_POSIX_CREATE), AccessKeyType::ACCESS);
-    EXPECT_EQ(GetAccessKeyType(AccessRecorderKey::DS_ETCD_PUT), AccessKeyType::REQUEST_OUT);
+    EXPECT_EQ(GetAccessKeyType(AccessRecorderKey::DS_REQUEST_OUT), AccessKeyType::REQUEST_OUT);
 }
 
 TEST_F(LogSamplerAccessTest, RecordBackstopClientReject)

@@ -65,7 +65,7 @@ class WorkerAppendPublishTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 1;
         opts.waitWorkerReady = true;
         opts.workerGflagParams = "-shared_memory_size_mb=128 -arena_per_tenant=1 -ipc_through_shared_memory=true"

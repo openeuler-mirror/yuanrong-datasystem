@@ -183,11 +183,6 @@ Status TopologyControllerRuntime::SubmitWorkerLivenessReport(WorkerLivenessRepor
     return controller_.SubmitWorkerLivenessReport(std::move(report));
 }
 
-int64_t TopologyControllerRuntime::GetBootstrapRevision() const noexcept
-{
-    return controller_.GetBootstrapRevision();
-}
-
 TopologyControllerDiagnostics TopologyControllerRuntime::GetDiagnostics() const
 {
     return controller_.GetDiagnostics();

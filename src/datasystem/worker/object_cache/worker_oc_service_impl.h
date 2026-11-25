@@ -167,7 +167,6 @@ public:
      * @param[in] manager Used to do AK/SK authenticate.
      * @param[in] evictionManager The eviction manager.
      * @param[in] persistApi Persistence service client.
-     * @param[in] etcdStore Pointer to EtcdStore owned by WorkerOcServer.
      * @param[in] masterOCService The master service.
      * @param[in] topologyEngine Borrowed topology lifecycle and query service.
      * @param[in] metadataRoute Metadata owner resolver that outlives this service.
@@ -179,7 +178,7 @@ public:
     WorkerOCServiceImpl(HostPort serverAddr, HostPort masterAddr, std::shared_ptr<ObjectTable> objectTable,
                         std::shared_ptr<const worker::RequestAuthenticator> requestAuthenticator,
                         std::shared_ptr<WorkerOcEvictionManager> evictionManager,
-                        std::shared_ptr<PersistenceApi> persistApi, EtcdStore *etcdStore,
+                        std::shared_ptr<PersistenceApi> persistApi,
                         master::MasterOCServiceImpl *masterOCService, cluster::TopologyEngine *topologyEngine,
                         const worker::MetadataRouteResolver &metadataRoute,
                         const cluster::MembershipEndpointView &membership, const std::atomic<bool> *exitRequested,
@@ -1460,7 +1459,6 @@ private:
     std::shared_ptr<ObjectTable> objectTable_;
     std::shared_ptr<WorkerOcEvictionManager> evictionManager_;
     std::shared_ptr<WorkerDeviceOcManager> workerDevOcManager_{ nullptr };
-    EtcdStore *etcdStore_;                   // pointer to EtcdStore in WorkerOcServer
     cluster::TopologyEngine *topologyEngine_{ nullptr };  // Non-owning lifecycle service owned by Worker Host.
     const worker::MetadataRouteResolver &metadataRoute_;
     const cluster::MembershipEndpointView &membership_;

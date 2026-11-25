@@ -9,7 +9,6 @@
     - [命名空间相关配置](#命名空间相关配置)
     - [资源相关配置](#资源相关配置)
     - [IPC/RPC相关配置](#ipcrpc相关配置)
-    - [ETCD相关配置](#etcd相关配置)
     - [Coordinator相关配置](#coordinator相关配置)
     - [Spill相关配置](#spill相关配置)
     - [Memory Rebalance相关配置](#memory-rebalance相关配置)
@@ -39,7 +38,6 @@
 |-----|------|---------|-------------|
 | [global.imageRegistry](#镜像相关配置) | string | `""` | 镜像仓库 url |
 | [global.images.datasystem](#镜像相关配置) | string | `"yr_datasystem:v0.1"` | 镜像名称和镜像标签 |
-| [global.etcd.etcdAddress](#etcd相关配置) | string | `""` | ETCD 服务端访问地址，openYuanrong datasystem的集群管理依赖ETCD |
 
 **样例**：
 ```yaml
@@ -50,8 +48,8 @@ global:
   images:
     datasystem: "openyuanrong-datasystem:0.5.0"
 
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
+  coordinator:
+    coordinatorAddress: "192.0.2.10:31511"
 ```
 
 部署openYuanrong datasystem请参考：[openYuanrong datasystem Kubernetes部署](../deployment/deploy.md#kubernetes部署worker)。
@@ -70,8 +68,8 @@ global:
   images:
     datasystem: "openyuanrong-datasystem:0.5.0"
 
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
+  coordinator:
+    coordinatorAddress: "192.0.2.10:31511"
 
   resources:
     datasystemWorker:
@@ -89,7 +87,7 @@ global:
 
 > **注意事项：**
 >
-> - openYuanrong datasystem依赖ETCD进行集群管理，请确保部署前ETCD服务处于可用状态。
+> - openYuanrong datasystem依赖Coordinator进行集群管理，请确保部署前Coordinator服务处于可用状态。
 > - openYuanrong datasystem默认占用端口号 `31501`，请确保Kubernetes集群中每个节点的31501端口处于空闲状态，或者通过[global.port.datasystemWorker](#ipcrpc相关配置)更换默认端口号。
 > - 请确保Kubernetes集群中每个节点拥有至少3核4G的资源剩余，或者通过[资源相关配置](#资源相关配置)减少默认的资源需求。
 > - openYuanrong datasystem Pod内容器默认会挂载以下宿主机目录，请确保容器运行用户具备以下目录的可读可写可访问权限（rwx）：
@@ -190,54 +188,24 @@ global:
     udsDir: /home/uds
 ```
 
-### ETCD相关配置
-
-| 配置项 | 类型 | 默认值 | 描述 |
-|-----|------|---------|-------------|
-| global.etcd.etcdAddress | string | `""` | ETCD 服务端访问地址，格式为：ip:port, 例如：127.0.0.1:23456 |
-| global.etcd.enableEtcdAuth | bool | `false` | 是否启用 ETCD 认证 |
-| global.etcd.etcdCa | string | `""` | CA明文证书，使用Base64编码 |
-| global.etcd.etcdCert | string | `""` | 客户端明文证书，使用Base64转码 |
-| global.etcd.etcdKey | string | `""` | 客户端私钥。需进行Base64转码，是否加密取决于是否设置了密码短语 |
-| global.etcd.etcdCertDir | string | `"/home/sn/datasystem/etcd_cert_dir"` | 已加密 etcd 证书的挂载路径，`global.etcd.enableEtcdAuth` 为 `true` 必须指定此参数 |
-| global.etcd.passphraseValue | string | `""` | 密码短语的值，需加密并进行Base64转码 |
-| global.etcd.etcdTargetNameOverride | string | `""` | 设置用于SSL主机名校验的ETCD目标名称覆盖。该配置值应与TLS证书的Subject Alternate Names（主题备用名称）中的DNS内容保持一致 |
-
-**样例**：
-```yaml
-global:
-  # 连接一个无需认证鉴权的ETCD服务
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
-    enableEtcdAuth: false
-    etcdTargetNameOverride: ""
-    etcdCa: ""
-    etcdCert: ""
-    etcdKey: ""
-    etcdCertDir: ""
-    passphraseValue: ""
-```
-
 ### Coordinator相关配置
 
-Coordinator 是 ETCD 的替代协调后端。当配置了 `coordinatorAddress` 时，datasystem-worker 将连接 Coordinator 服务进行集群协调（如节点发现、心跳、拓扑管理等），而不再使用 ETCD。
+Worker 连接 Coordinator 进行节点发现、心跳和拓扑管理。
 
 > **注意事项：**
 >
-> - Coordinator 与 ETCD互斥，同一时间只能选择一个协调后端。当 `coordinatorAddress` 非空时，worker 会优先使用 Coordinator，ETCD 相关配置将被忽略。
 > - Coordinator 服务需独立部署（可通过 dscli 启动，参考 [dscli](../deployment/dscli.md)），Kubernetes Helm Chart 当前不包含 Coordinator 服务的部署模板。
-> - 使用 Coordinator 时，建议将 [global.etcd.etcdAddress](#etcd相关配置) 留空，并保持 [global.etcd.enableEtcdAuth](#etcd相关配置) 为 `false`，以避免不必要的 ETCD 证书挂载。
 
 | 配置项 | 类型 | 默认值 | 描述 |
 |-----|------|---------|-------------|
-| global.coordinator.coordinatorAddress | string | `""` | Coordinator 服务地址，格式为 `host:port`（例如 `127.0.0.1:31511`）。为空时使用 ETCD 作为协调后端（默认） |
+| global.coordinator.coordinatorAddress | string | `""` | Coordinator 服务地址，格式为 `host:port`（例如 `192.0.2.10:31511`），必填。 |
 
 **样例**：
-配置 worker 连接地址为 `127.0.0.1:31511` 的 Coordinator 服务作为协调后端
+将 `192.0.2.10:31511` 替换为所有 Worker 均可访问的 Coordinator 地址。
 ```yaml
 global:
   coordinator:
-    coordinatorAddress: "127.0.0.1:31511"
+    coordinatorAddress: "192.0.2.10:31511"
 ```
 
 ### Spill相关配置
@@ -434,7 +402,7 @@ global:
 |-----|------|---------|-------------|
 | global.reliability.clientReconnectWaitS | int | `10` | 客户端断链重连最大等待时间（单位为秒） |
 | global.reliability.clientDeadTimeoutS | int | `120` | 客户端存活检测最大时间间隔（单位为秒） |
-| global.reliability.nodeTimeoutS | int | `60` | 服务端节点超时（秒），并决定 ETCD 心跳间隔 |
+| global.reliability.nodeTimeoutS | int | `60` | 服务端节点超时（秒），并决定 Coordinator 心跳间隔 |
 | global.reliability.nodeDeadTimeoutS | int | `300` | 服务端节点存活检测最大时间间隔（单位为秒），当节点超过存活检测最大时间间隔后仍未恢复心跳，会被标记为死亡节点，该值必须大于 `nodeTimeoutS` |
 | global.reliability.enableReconciliation | bool | `true` | 当节点重启时是否启用对账功能 |
 | global.reliability.livenessProbeTimeoutS | int | `150` | Kubernetes 存活探针超时时间配置（以秒为单位） |
@@ -443,7 +411,7 @@ global:
 
 `startupProbeTimeoutS` 默认值由 60 秒重启对账、300 秒死亡节点判定和 30 秒初始化余量组成。
 
-服务端与 ETCD 的心跳间隔按 `clamp(nodeTimeoutS * 1000 / 3, 100, 5000)`（毫秒）自动计算。
+服务端与 Coordinator 的心跳间隔按 `clamp(nodeTimeoutS * 1000 / 3, 100, 5000)`（毫秒）自动计算。
 新建集群的哈希环固定为每个 Worker 分配 32 个 token；已有集群继续使用 topology 中
 持久化的 token 数。
 死亡节点写保护、隔离和被动缩容始终启用，不再提供关闭开关。

@@ -27,7 +27,7 @@ public:
     {
         int num = 4;
         opts.numWorkers = num;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 };
 

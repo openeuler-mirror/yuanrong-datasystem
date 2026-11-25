@@ -157,7 +157,6 @@ DS_DEFINE_validator(monitor_config_file, &Validator::ValidatePathString);
 DS_DEFINE_validator(unix_domain_socket_dir, &Validator::ValidateUnixDomainSocketDir);
 DS_DEFINE_validator(log_filename, &datasystem::ValidateOptionalLogName);
 DS_DEFINE_validator(encrypt_kit, &Validator::ValidateEncryptKit);
-DS_DEFINE_validator(etcd_address, &Validator::ValidateEtcdAddresses);
 DS_DEFINE_validator(request_sample_rate, &datasystem::ValidateSampleRateRange);
 DS_DEFINE_validator(access_sample_rate, &datasystem::ValidateSampleRateRange);
 DS_DEFINE_validator(diagnostic_sample_rate, &datasystem::ValidateSampleRateRange);

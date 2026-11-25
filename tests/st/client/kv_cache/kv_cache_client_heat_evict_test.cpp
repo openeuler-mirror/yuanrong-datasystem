@@ -44,7 +44,6 @@
 #include "datasystem/utils/connection.h"
 #include "datasystem/utils/status.h"
 
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_bool(log_monitor);
 
 namespace datasystem {
@@ -68,7 +67,7 @@ public:
             + " -eviction_strategy=heat -eviction_heat_threshold=2"
               " -rebalance_heat_hot_counter_threshold=2"
               " -eviction_heat_half_life_primary_s=3600 -eviction_heat_half_life_local_s=1800";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 1;
         opts.numOBS = 1;
         opts.injectActions = "worker.Spill.Sync:return();NodeSelector.setInterval:call(200);"

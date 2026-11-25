@@ -76,7 +76,6 @@ DS_DECLARE_uint32(rebalance_heat_source_usage_percent_low);
 DS_DECLARE_uint32(rebalance_heat_target_usage_percent);
 DS_DECLARE_uint32(rebalance_heat_target_hot_ratio_percent);
 DS_DECLARE_bool(rebalance_keep_local_copy);
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_string(kv_events_config);
 DS_DECLARE_int32(sc_worker_worker_direct_port);
 DS_DECLARE_bool(enable_pipeline_h2d);

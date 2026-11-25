@@ -81,7 +81,6 @@ Worker registration determines these optional groups in both logs from the start
 
 | Group | Collection and output condition |
 | --- | --- |
-| `etcd_request_success_rate` | `!FLAGS_etcd_address.empty()` |
 | `spill_hard_disk` | `WorkerOcSpill::Instance()->IsEnabled()` |
 | `spill_io_stats` | `WorkerOcSpill::Instance()->IsEnabled()` |
 | `object_copy_watermark` | `FLAGS_eviction_strategy != "clock"` |

@@ -39,7 +39,6 @@
 #include "common_distributed_ext.h"
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/util/hash_algorithm.h"
 #include "datasystem/common/util/raii.h"
@@ -161,7 +160,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         FLAGS_v = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = WORKER_NUM;
         opts.workerGflagParams =
             " -shared_memory_size_mb=512 -ipc_through_shared_memory=false -arena_per_tenant=1";
@@ -193,10 +192,7 @@ public:
         DS_ASSERT_OK(inject::Set(GET_CLIENT_FD_INJECT, "call()"));
         DS_ASSERT_OK(inject::Set(SHM_HEARTBEAT_INJECT, "call()"));
         ExternalClusterTest::SetUp();
-        CommonDistributedExt::InitTestEtcdInstance();
 
-        etcd_ = OCClientCommon::InitTestEtcdInstance();
-        ASSERT_NE(etcd_, nullptr);
         InitTestKVClient(META_OWNER_INDEX, writer_, CLIENT_TIMEOUT_MS);
 #ifdef USE_URMA
         SetUbGetSize(UbInlineBufferSize());
@@ -208,8 +204,6 @@ public:
     {
         reader_.reset();
         writer_.reset();
-        etcd_.reset();
-        CommonDistributedExt::etcd_.reset();
         RestoreUbGetSize();
         (void)inject::Clear(SKIP_WARMUP_INJECT);
         (void)inject::Clear(QUERY_AND_GET_INJECT);
@@ -598,7 +592,6 @@ protected:
     }
 #endif
 
-    std::unique_ptr<EtcdStore> etcd_;
     std::shared_ptr<KVClient> writer_;
     std::shared_ptr<KVClient> reader_;
     bool hadPreviousUbGetSize_ = false;
@@ -610,8 +603,8 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         KVClientTransportGetTest::SetClusterSetupOptions(opts);
-        opts.workerGflagParams +=
-            " -node_timeout_s=3 -node_dead_timeout_s=6";
+        opts.coordinatorGflagParams = " -node_timeout_s=3 -node_dead_timeout_s=6";
+        opts.workerGflagParams += opts.coordinatorGflagParams;
     }
 };
 
@@ -2565,7 +2558,7 @@ class KVClientTransportGetShmLatchTest : public OCClientCommon, public CommonDis
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 3;
         // Enable SHM so the worker GetObjectRemote path exercises ShmGuard::TryRLatch.
         opts.workerGflagParams =
@@ -2579,11 +2572,7 @@ public:
         DS_ASSERT_OK(inject::Set(QUERY_AND_GET_INJECT, "call()"));
         DS_ASSERT_OK(inject::Set(GET_OBJECT_REMOTE_INJECT, "call()"));
         ExternalClusterTest::SetUp();
-        CommonDistributedExt::InitTestEtcdInstance();
 
-        // Reuse the base class CommonDistributedExt::etcd_ instead of shadowing it, so TearDown resets a
-        // single owner. InitTestEtcdInstance is idempotent (early-returns when etcd_ != nullptr).
-        ASSERT_NE(etcd_, nullptr);
         InitTestKVClient(META_OWNER_INDEX, writer_, CLIENT_TIMEOUT_MS);
         InitTransportClient();
     }
@@ -2592,7 +2581,6 @@ public:
     {
         reader_.reset();
         writer_.reset();
-        etcd_.reset();
         (void)inject::Clear(SKIP_WARMUP_INJECT);
         (void)inject::Clear(QUERY_AND_GET_INJECT);
         (void)inject::Clear(GET_OBJECT_REMOTE_INJECT);
@@ -2658,7 +2646,7 @@ TEST_F(KVClientTransportGetShmLatchTest, LatchFailureIsRetryableNotRuntimeError)
 {
     // Keep the data on writer worker 0 while routing metadata through worker 1, which deterministically
     // exercises worker-to-worker SHM and its read latch instead of an inline metadata-owner hit.
-    const std::string key = GetObjectKeyHashToWorker(etcd_.get(), TRANSPORT_CLIENT_WORKER_INDEX);
+    const std::string key = GetObjectKeyHashToWorker(TRANSPORT_CLIENT_WORKER_INDEX);
     const std::string value(VALUE_SIZE, 'y');
     DS_ASSERT_OK(writer_->Set(key, value));
 

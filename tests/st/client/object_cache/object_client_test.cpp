@@ -85,7 +85,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerConfigs.emplace_back(HOST_IP, GetFreePort());
         opts.workerConfigs.emplace_back(HOST_IP, GetFreePort());
         for (const auto &addr : opts.workerConfigs) {
@@ -1792,13 +1792,12 @@ TEST_F(ObjectClientTest, TestInitRegisterClientUsesConnectTimeout)
 TEST_F(ObjectClientTest, TestInitRetryWithServiceDiscoveryRegisterFailure)
 {
     ASSERT_EQ(setenv("object_client_sd_host_id_env_0", "object_client_sd_host_id_0", 1), 0);
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "object_client_sd_host_id_env_0";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::REQUIRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
     ConnectOptions connectOptions;
@@ -1819,13 +1818,12 @@ TEST_F(ObjectClientTest, TestInitRetryWithServiceDiscoveryRegisterFailure)
 TEST_F(ObjectClientTest, TestInitNoRetryOnNonRetryableServiceDiscoveryRegisterFailure)
 {
     ASSERT_EQ(setenv("object_client_sd_host_id_env_0", "object_client_sd_host_id_0", 1), 0);
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "object_client_sd_host_id_env_0";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
     ConnectOptions connectOptions;
@@ -1843,13 +1841,12 @@ TEST_F(ObjectClientTest, TestInitNoRetryOnNonRetryableServiceDiscoveryRegisterFa
 TEST_F(ObjectClientTest, TestInitServiceDiscoveryInvalidConnectTimeout)
 {
     ASSERT_EQ(setenv("object_client_sd_host_id_env_0", "object_client_sd_host_id_0", 1), 0);
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "object_client_sd_host_id_env_0";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
     ConnectOptions connectOptions;
@@ -1862,7 +1859,7 @@ TEST_F(ObjectClientTest, TestInitServiceDiscoveryInvalidConnectTimeout)
 }
 
 // Before this enhancement, with default PREFERRED_SAME_NODE affinity, killing the only same-node
-// worker (SIGKILL, so etcd membership still shows it READY within the lease window) and
+// worker (SIGKILL, so Coordinator membership still shows it READY within the lease window) and
 // immediately calling Init got stuck retrying the dead worker. InitWithServiceDiscovery
 // retried up to INIT_SELECT_WORKER_TRIES but did NOT exclude the failed worker address, so
 // SelectWorker deterministically re-picked the same killed same-node worker each round and Init
@@ -1872,18 +1869,17 @@ TEST_F(ObjectClientTest, TestInitSwitchesAwayFromKilledSameNodeWorker)
 {
     // Client hostId matches worker 1 -> worker 1 is the only same-node candidate.
     ASSERT_EQ(setenv("object_client_sd_host_id_env_1", "object_client_sd_host_id_1", 1), 0);
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "object_client_sd_host_id_env_1";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
-    // SIGKILL worker 1 (not worker 0, which is the meta server). The etcd lease
+    // SIGKILL worker 1 (not worker 0, which is the meta server). The Coordinator lease
     // (FLAGS_node_timeout_s, default 60s) keeps the membership entry READY, so
-    // ServiceDiscovery still returns worker 1 as the same-node candidate.
+    // CoordinatorServiceDiscovery still returns worker 1 as the same-node candidate.
     DS_ASSERT_OK(cluster_->KillWorker(1));
 
     // Immediately construct and init the client (no lease-expiry wait).
@@ -1905,13 +1901,12 @@ TEST_F(ObjectClientTest, TestInitSwitchesAwayFromKilledSameNodeWorker)
 TEST_F(ObjectClientTest, TestInitRequiredSameNodeNoCandidateReturnsDeadlineExceeded)
 {
     ASSERT_EQ(setenv("object_client_sd_host_id_env_1", "object_client_sd_host_id_1", 1), 0);
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "object_client_sd_host_id_env_1";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::REQUIRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
     DS_ASSERT_OK(cluster_->KillWorker(1));
@@ -1932,13 +1927,12 @@ TEST_F(ObjectClientTest, TestInitRequiredSameNodeNoCandidateReturnsDeadlineExcee
 TEST_F(ObjectClientTest, TestInitPreferredRemoteFallback)
 {
     ASSERT_EQ(setenv("object_client_sd_host_id_env_1", "object_client_sd_host_id_1", 1), 0);
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "object_client_sd_host_id_env_1";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
     DS_ASSERT_OK(cluster_->KillWorker(1));
@@ -2114,22 +2108,13 @@ TEST_F(ObjectClientTest, TestClientWorkerVersionDiff)
     DS_ASSERT_OK(client->Init());
 }
 
-// Test Worker early etcd shutdown.
-TEST_F(ObjectClientTest, LEVEL1_TestEtcdShutdown)
+TEST_F(ObjectClientTest, LEVEL1_TestCoordinatorShutdown)
 {
-    // Provide some startup time to allow the init to settle.
+    // Exercise renewal retries during the outage and allow the lease to recover after restart.
     std::this_thread::sleep_for(std::chrono::seconds(2));
-
-    // Shut down etcd server. This will cause the keep alive threading in the worker to start failing.
-    // There isn't anything to check here in the testcase, but it will drive the keep alive failure handling and retry
-    // logic that will continually try to re-establish connection with the etcd server.
-    cluster_->ShutdownNodes(ETCD);
-
-    // Give it some time in this state where etcd is down/missing so that error paths of the worker server are executed
+    DS_ASSERT_OK(cluster_->ShutdownNodes(COORDINATOR));
     std::this_thread::sleep_for(std::chrono::seconds(10));
-
-    // Restart it, which will allow keep alive to re-establish lease connections to etcd
-    cluster_->StartEtcdCluster();
+    DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
     std::this_thread::sleep_for(std::chrono::seconds(3));
 }
 
@@ -2625,7 +2610,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.disableRocksDB = false;
     }
 };
@@ -2675,26 +2660,13 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.disableRocksDB = false;
 
         opts.workerConfigs.emplace_back(HOST_IPV6, GetFreePort());
         opts.workerConfigs.emplace_back(HOST_IPV6, GetFreePort());
 
-        // etcd setup IPv6 addrs
-        opts.etcdIpAddrs.clear();
-        opts.etcdIpAddrs.emplace_back(
-            std::make_pair(HostPort(HOST_IPV6, GetFreePort()), HostPort(HOST_IPV6, GetFreePort())));
-
-        std::string workers;
-        for (const auto &worker : opts.workerConfigs) {
-            workers += worker.ToString() + " ";
-        }
-        std::string etcdPairs;
-        for (const auto &etcdPair : opts.etcdIpAddrs) {
-            etcdPairs += etcdPair.first.ToString() + "," + etcdPair.second.ToString() + " ";
-        }
-        LOG(INFO) << "ObjClientTestIPv6 cluster configs.\nWorkers: " << workers << "\netcdPairs:\n" << etcdPairs;
+        opts.coordinatorConfigs.emplace_back(HOST_IPV6, GetFreePort());
     }
 };
 

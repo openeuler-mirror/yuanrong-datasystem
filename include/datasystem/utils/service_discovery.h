@@ -25,17 +25,14 @@
 #include <vector>
 
 #include "datasystem/utils/coordinator_discovery.h"
-#include "datasystem/utils/sensitive_value.h"
 #include "datasystem/utils/status.h"
 
 namespace datasystem {
-class EtcdStore;
 class ICoordinatorServiceProxy;
 class RandomData;
 }  // namespace datasystem
 
 namespace datasystem {
-const uint32_t DEFAULT_ETCD_TOKEN_REFRESH_INTERVAL = 30;  // seconds
 
 enum class ServiceAffinityPolicy : uint8_t {
     PREFERRED_SAME_NODE = 0,
@@ -118,129 +115,6 @@ public:
     {
         return "";
     }
-};
-
-struct ServiceDiscoveryOptions {
-    std::string etcdAddress;
-    // Required ETCD cluster namespace. Membership is read from /datasystem/{clusterName}/cluster.
-    std::string clusterName = "";
-
-    // TLS - optional
-    SensitiveValue etcdCa = "";
-    SensitiveValue etcdCert = "";
-    SensitiveValue etcdKey = "";
-    std::string etcdDNSName = "";
-
-    // Auth - optional
-    std::string username = "";
-    SensitiveValue password = "";
-    uint32_t tokenRefreshIntervalSec = DEFAULT_ETCD_TOKEN_REFRESH_INTERVAL;
-    std::string hostIdEnvName = "";
-    ServiceAffinityPolicy affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-};
-
-class __attribute((visibility("default"))) ServiceDiscovery : public IServiceDiscovery {
-public:
-    /**
-     * @brief Construct ServiceDiscovery. If certificate authentication is enabled for the etcd to be connected, must
-     * specify etcdCa, etcdCert, etcdKey and etcdNameOverride.
-     * @param[in] opts ServiceDiscoveryOptions.
-     */
-    ServiceDiscovery(const ServiceDiscoveryOptions &opts);
-
-    ~ServiceDiscovery() override = default;
-
-    /**
-     * @brief Initialize ServiceDiscovery.
-     * @return Status of the call.
-     */
-    Status Init() override;
-
-    /**
-     * @brief Select a worker address.
-     * @param[out] workerIp
-     * @param[out] workerPort
-     * @param[out] isSameNode If non-null, set to true when the selected worker is on the same node.
-     * @param[out] isNoAvailableWorker If non-null, set to true when no ready worker can be selected.
-     * @return Status of the call.
-     */
-    Status SelectWorker(std::string &workerIp, int &workerPort, bool *isSameNode = nullptr,
-                        bool *isNoAvailableWorker = nullptr) override;
-
-    /**
-     * @brief Select a same-node worker address only.
-     * @param[out] workerIp
-     * @param[out] workerPort
-     * @return Status of the call.
-     */
-    Status SelectSameNodeWorker(std::string &workerIp, int &workerPort) override;
-
-    /**
-     * @brief Return every ready worker ("host:port") visible via etcd keepalive, split by host
-     * affinity. Under REQUIRED_SAME_NODE only same-node workers are returned; under RANDOM
-     * every worker is returned via otherAddrs with sameHostAddrs empty; otherwise same-node
-     * workers go in sameHostAddrs and the rest in otherAddrs.
-     * @param[out] sameHostAddrs Addresses of workers whose hostId matches the local hostId.
-     * @param[out] otherAddrs    Addresses of all remaining workers.
-     * @return Status of the call.
-     */
-    Status GetAllWorkers(std::vector<std::string> &sameHostAddrs, std::vector<std::string> &otherAddrs) override;
-
-    Status GetAllWorkers(std::vector<std::string> &sameHostAddrs, std::vector<std::string> &otherAddrs,
-                         int32_t timeoutMs) override;
-
-    /**
-     * @brief Get service affinity policy.
-     * @return Service affinity policy.
-     */
-    ServiceAffinityPolicy GetAffinityPolicy() const override
-    {
-        return affinityPolicy_;
-    }
-
-    /**
-     * @brief Whether host locality is actually active: the configured policy exercises
-     * host affinity (PREFERRED_SAME_NODE or REQUIRED_SAME_NODE) AND hostId has
-     * been resolved. Under RANDOM, or when hostId is missing, this is false and
-     * same-node operations cannot be used.
-     * @return True when the client can meaningfully select same-node workers.
-     */
-    bool HasHostAffinity() const override
-    {
-        return affinityPolicy_ != ServiceAffinityPolicy::RANDOM && !hostId_.empty();
-    }
-
-    std::string GetHostId() const override
-    {
-        return hostId_;
-    }
-
-private:
-    /**
-     * @brief Fetch ready worker addresses from etcd and partition by host affinity. When hostId_
-     * is empty, every worker goes into `other`.
-     * @param[out] sameHost Addresses of workers whose hostId matches the local hostId.
-     * @param[out] other    Remaining ready worker addresses.
-     * @param[in] timeoutMs RPC budget in milliseconds; zero selects the etcd default budget.
-     * @return Status of the call.
-     */
-    Status ObtainWorkers(std::vector<std::string> &sameHost, std::vector<std::string> &other, int32_t timeoutMs = 0);
-
-    std::string etcdAddress_;
-    std::string clusterName_;
-    std::string membershipTable_;
-    SensitiveValue etcdCa_;
-    SensitiveValue etcdCert_;
-    SensitiveValue etcdKey_;
-    std::string etcdDNSName_;
-    std::string username_;
-    SensitiveValue password_;
-    uint32_t tokenRefreshInterval_;
-    std::string hostIdEnvName_;
-    std::string hostId_;
-    ServiceAffinityPolicy affinityPolicy_;
-    std::shared_ptr<RandomData> randomData_;
-    std::shared_ptr<EtcdStore> etcdStore_;
 };
 
 struct CoordinatorServiceDiscoveryOptions {

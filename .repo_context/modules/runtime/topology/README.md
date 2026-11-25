@@ -15,7 +15,7 @@
 - `TopologyEngine` owns the membership cache in `MembershipEndpointView`, protected by its existing shared mutex.
   Initial Coordinator watch values and PUT/DELETE events update it; a Range rebuilds the table every 30 seconds after
   a random initial delay in [0, 30) seconds, removing absent entries and covered deletion tombstones,
-  preserving events newer than the Range revision. ETCD additionally bootstraps the cache before installing its watch.
+  preserving events newer than the Range revision.
   Coordinator watch ownership fences refresh commits; changing watch identity clears the previous cache.
 - Tests asserting same-host SHM must wait for the published `GetHashRing.host_id_map` before initializing SDK routing.
   Worker readiness alone does not guarantee this projection. `CoordinatorWriteRedirectTest` overrides only the first
@@ -66,8 +66,7 @@
   Lifecycle publication requires a nonempty Coordinator identity, an established modification revision and a positive
   TTL, not a successful most-recent KeepAlive RPC. Its fenced Put can renew an existing membership after a transient
   renewal failure; missing or replaced memberships still fail the server-side fence. Only a successful current-payload
-  commit clears the local renewal-failure flag. This rule is specific to Coordinator membership writes, not ETCD lease
-  writes or sidecar TTL keys. `DsCoordinationBackendSessionTest` covers READY after renewal failure, missing/replaced
+  commit clears the local renewal-failure flag. This rule applies to Coordinator membership writes. `DsCoordinationBackendSessionTest` covers READY after renewal failure, missing/replaced
   memberships, changed Coordinator identity, unestablished membership and failed READY writes.
   Membership deletion explicitly carries both captured fields; proxy implementations that do not support the paired
   fence fail closed instead of degrading to a revision-only delete. Recreation treats either field changing as a new
@@ -116,8 +115,7 @@
   installation use short mutation-lock sections around a lock-free remote RPC; revision ordering plus bounded
   compensation prevents an earlier RECOVERING payload from replacing a later READY transition. Failed writes and
   reconciliation of another Worker do not change that process-local payload. Voluntary EXITING intent is monotonic for
-  one Worker process lifetime in both Coordinator and
-  ETCD backends: reconciliation, READY publication, Ensure and lease recreation cannot replace it with a non-EXITING
+  one Worker process lifetime in the Coordinator backend: reconciliation, READY publication, Ensure and lease recreation cannot replace it with a non-EXITING
   value, including when the first EXITING write fails. Engine shutdown publishes STOPPING and closes its local admission
   gate before backend teardown; it does not wait for an in-flight membership RPC before canceling event sources.
   Worker Leader reconciliation installs ensured membership outside its state mutex because installation synchronously
@@ -142,11 +140,7 @@
 
 - `datasystem::cluster::TopologyEngine` is the Worker-role composition root. Its nested Builder is the sole Worker
   construction path. Engine creates the member backend, algorithm, Worker repository/reader, dispatcher, executor,
-  immutable snapshot state, placement facade, endpoint view, and optional Coordinator recovery reporter. ETCD mode also
-  creates the existing controller backend, `TopologyControllerRuntime`, local liveness probe, and Janitor. Coordinator
-  mode deliberately does not create those control-role components. Engine does not own standalone Observer.
-- Every ETCD Worker may run a `TopologyController`. Controllers contend through the single authoritative topology-key
-  CAS; controller identity is not persisted, and deterministic batch/task identities make duplicate reconciliation safe.
+  immutable snapshot state, placement facade, endpoint view, and optional Coordinator recovery reporter. The Coordinator owns the Controller and Janitor.
 - `CoordinatorStoreBackend` adapts one cluster-scoped view of the existing in-memory `CoordinatorStore` to the unchanged
   `ICoordinationBackend` KV/CAS contract. It owns no thread, watch, lease, or recovery state. Coordinator RPC ingress
   accepts only physical keys that strictly parse into a registered topology-coordination keyspace; there is no `OTHER`
@@ -176,9 +170,7 @@
   recompute tokens on the foreground path.
 - `cluster_topology.proto` owns these topology records under protobuf package `datasystem`; coordinator and other
   unrelated protobuf contracts remain separate schemas.
-- `TopologyEngine`, `TopologyController`, and standalone `TopologyObserver` each own one serialized state loop. ETCD
-  Workers use the Worker-owned `EtcdStore` and one unified watch stream for exact topology/local notify plus membership;
-  Engine routes physical-key events by role. The Engine loop hands `TopologyCallbackCompletion` events to its elastic
+- `TopologyEngine`, `TopologyController`, and standalone `TopologyObserver` each own one serialized state loop. The Engine loop hands `TopologyCallbackCompletion` events to its elastic
   `TopologyProgress` pool (floor 1, bound 32, idle shrink; `Builder::SetProgressThreads(0)` restores inline serial
   processing) so per-completion fence revalidation and the progress CAS run with bounded concurrency; each completion
   is still independently revalidated against the authority, so pool concurrency preserves the fence/epoch ordering
@@ -187,16 +179,14 @@
   metadata-gate handoff to data drain, bounded retries); without the doorbell the loop would sleep until its next
   probe deadline. Fence revalidation always performs a full authoritative read: a revision alone cannot prove the
   authority generation, so conditional-read reuse is only safe once revision is bound to the authority instance
-  identity. Controller validates and applies ETCD topology/membership PUT values to its
-  state-thread-owned fact cache; a membership DELETE exact-resyncs the complete prefix because the event carries no
-  replacement value and same-revision deletes are dispatched individually. A Coordinator-mode Worker directly validates
+  identity. A Coordinator-mode Worker directly validates
   and publishes a complete exact topology PUT only while its captured `CoordinatorId` and watch ID still own the current
   registration, including canonical digest and authority revision. Invalidation immediately revokes direct-apply
   ownership; after decode/hash, a narrow watch-state fence revalidates and linearizes only Snapshot publication before
   finalize, RPC, and notification work continues outside the lock. A complete version gap atomically replaces the older
   Snapshot. RESET, DELETE, empty or malformed payloads, stale authority identity, version rollback, and digest conflict
   retain the last-good Snapshot and use the existing exact-read fallback, whose repeated conflict still isolates the
-  role. Unified ETCD Worker events and local notify events remain exact-read doorbells. Coordinator Host keeps Store
+  role. Local notify events remain exact-read doorbells. Coordinator Host keeps Store
   mutations as RESET doorbells, so its Controller continues exact-reading Store facts. The standalone Router Observer
   conditionally polls the exact Coordinator topology key and retains its last valid snapshot on read failure.
 - After a Worker has an authoritative topology Snapshot, subsequent exact reads send its `AuthorityRevision` as
@@ -204,27 +194,13 @@
   `unchanged=true` without the topology value when they match. Revision zero keeps exact and prefix Range behavior
   unchanged; only exact-key reads accept a positive conditional revision, while a positive revision with a non-empty
   range end returns `K_INVALID`. Missing keys, changed keys, and older peers retain full-read behavior. Workers accept
-  `unchanged` only when the request and response belong to the same Coordinator process lifetime, and unified ETCD
-  topology reads remain unconditional because bare revisions do not identify an ETCD authority lineage. The protobuf
+  `unchanged` only when the request and response belong to the same Coordinator process lifetime. The protobuf
   fields are append-only for rolling compatibility. After either an unchanged exact read or a newly published Coordinator
   topology, Worker readiness restoration exact-reads only its local membership key; it never fetches the complete
   membership prefix for that local lifecycle check.
-- When unified ETCD loses write quorum or becomes unreachable after a last-good snapshot exists, Engine publishes
-  `CONTROL_DEGRADED` without revoking business admission and keeps that immutable snapshot authoritative. The Controller
-  treats ETCD membership absence as suspicion rather than proof of Worker failure: only members continuously absent for
-  `nodeDeadTimeout` are direct-probed. Canonical committed-member order assigns each target to its fixed successor, so
-  exactly one Controller owns that target's probe and each Controller owns at most one target. This ownership changes
-  only after a new authoritative topology is committed; local membership timers cannot create extra reporters. A
-  responding member starts a new absence window, and a target not owned or not probed by this Controller cannot enter
-  its Failure plan. When a topology has at least one committed member and none of those committed addresses has a
-  matching membership row, the Controller preserves the last-good topology while reusing the same continuous-absence
-  timer. The collective path observes only its deterministic sample subset in the classifier, discards timers outside
-  that subset, and never materializes or sorts a full-topology failure classification on each reconcile. After
-  `nodeDeadTimeout`, it samples at most five address-sorted committed members and probes one sample per reconcile. ETCD
-  assigns the current address-smallest READY membership as the sole probe owner;
-  Coordinator uses one stable central-owner identity and reuses the existing watch RPC transport with a validation-only
+- Coordinator uses one stable central-owner identity and reuses the existing watch RPC transport with a validation-only
   event rejected during whole-batch validation. The dispatched application-error response proves process liveness
-  without delivery to the watch handler or triggering rewatch. Topology-version, ETCD READY-owner, or no-READY
+  without delivery to the watch handler or triggering rewatch. Topology-version or no-READY
   transitions fence all accumulated sample progress, including A -> B -> A changes. The
   Coordinator probe's absolute deadline covers endpoint parsing, deadline-aware stub acquisition, concrete stub cast,
   and `HandleEvent`; provenance distinguishes a dispatched peer application error from a neutral local error. Any
@@ -241,12 +217,12 @@
   existing local-member-missing path kills and restarts it so it can rejoin the authoritative ring. Before replacement
   topology CAS, rollback can remove the heuristic. After authority is replaced, binary rollback alone is unsafe;
   operators must use a controlled stop and topology recovery. The peer RPC reads the cached control-backend observation and
-  never synchronously queries ETCD inside the bounded liveness probe. A reachable peer with temporarily unavailable
+  never synchronously queries Coordinator inside the bounded liveness probe. A reachable peer with temporarily unavailable
   backend evidence therefore returns a successful `ready=false` response, so transport reachability remains
   distinguishable from authoritative topology evidence. Its protobuf carries the 16-byte binary member identity as
   `bytes`, so BRPC never rejects non-UTF-8 identities. The `string`-to-`bytes` correction preserves protobuf wire type
   and lets upgraded readers consume successfully serialized legacy responses, but a legacy reader cannot consume every
-  binary response from an upgraded Worker. Deploy or roll back this behavior cluster-wide; an ETCD outage during a
+  binary response from an upgraded Worker. Deploy or roll back this behavior cluster-wide; a Coordinator outage during a
   mixed-version rolling upgrade is outside this contract.
   Coordinator-mode peer-RPC failure summaries remain a separate fast confirmation path. A reporter is eligible only
   while its membership/topology lifecycle pair is `READY`/`ACTIVE` or `EXITING`/`LEAVING`, and the lifecycle captured
@@ -458,9 +434,7 @@
   non-production composition. A zero classifier budget confirms on the first successful membership-absence observation.
   Shutdown drains business RPC ingress, stops accepting
   probe events, clears pending probes, shuts down Engine ingress, waits for in-flight probe/report work, and only then
-  destroys the joined probe pool. In ETCD mode Engine closes the shared watch and keepalive event sources once, drains
-  Worker execution, stops the externally-fed Controller/Janitor, and fully shuts down the Store once. Coordinator mode
-  unbinds ingress and preserves role-specific event-source shutdown. A deadline failure preserves Engine, probe pool,
+  destroys the joined probe pool. The Engine unbinds ingress and preserves role-specific event-source shutdown. A deadline failure preserves Engine, probe pool,
   and every borrowed dependency for retry. Engine Start is one-shot;
   component destructors safely stop and join as a final fallback and never call `std::terminate`, detach a live thread,
   or kill the process. The process manager owns the outer hard termination bound.
@@ -483,16 +457,8 @@
   each revision independently. The protocol does not require historical event recovery; Coordinator rewatch may redeliver
   the key's latest value as a duplicate event, which epoch/member/round fencing safely tolerates. Multiple witnesses provide
   best-effort redundancy, so probe delivery lowers but does not eliminate false-failure probability.
-- `TopologyKeyHelper` is the only topology keyspace builder. It owns logical tables, the legacy-compatible ETCD
-  membership prefix, and allocation-free physical watch-key classification across Coordinator and ETCD layouts.
-  `EtcdStore::CreateTableWithExactPrefix`
-  registers these paths without legacy `FLAGS_cluster_name` prefix rewriting. `TopologyEngine::Builder` owns
-  registration for the shared ETCD Store; the Worker obtains the UB health table from the Engine-owned helper and
-  registers that exact sidecar prefix. The eviction rollout store uses `TopologyKeyHelper::RolloutTable()` for the
-  same empty- and named-cluster physical paths. `TopologyEngine` maps classified key kinds to Worker/Controller delivery
-  policy.
-- There is no persisted Worker-local topology authority. ETCD restart recovery reads the latest legal topology and
-  reconstructs deterministic work. The in-memory Coordinator backend recovers only the latest topology from Workers;
+- `TopologyKeyHelper` constructs cluster-scoped topology, membership, notification and sidecar keys.
+- There is no persisted Worker-local topology authority. The in-memory Coordinator backend recovers only the latest topology from Workers;
   task/notify records are treated as absent and regenerated. Candidate arbitration is cluster-scoped and resource
   bounded. Each Coordinator Leader round snapshots `node_dead_timeout_s` into one fixed monotonic hard deadline; valid
   Store authority remains first priority, while unresolved missing reporters/evidence/payload, conflict, invalid or
@@ -522,7 +488,7 @@
   collection-root mutations and cross-table ranges, and applies ordinary per-cluster recovery admission. Workers with
   URMA disabled do not start the lease-sidecar sync loop.
   `UbHealthKey` validates addresses independently of membership key semantics. Workers use Range polling for UB health;
-  their Coordinator and unified-ETCD watch plans do not include the UB health table.
+  their Coordinator watch plans do not include the UB health table.
   Missing leased records clear global quarantine, malformed live records preserve the last accepted quarantine, and
   neither path erases process-local failure evidence. Topology membership and Failure
   planning remain the only authoritative ownership inputs.
@@ -573,9 +539,6 @@
   transition before publishing process health, and propagates synchronous master-to-Worker delivery failures so the
   same restart generation remains retryable. Fresh starts and configurations without that reconciliation requirement
   retain the direct startup transition.
-- Unified-ETCD recovery reuses the normal exact topology reload. The membership lease recreates its key before
-  `IsKeepAliveTimeout()` becomes false. A transient recovery ordering where another Controller still sees the key absent
-  is covered by the same direct Worker liveness check; it cannot remove a responding member from topology.
 - Graceful scale-in rejects client writes and RPC health checks at exit intent/`PRE_LEAVING`, while incoming migration
   admission stays open. The admitted ScaleIn callback closes incoming migration admission and drains in-flight requests
   before selecting local data. EXITING publication and authoritative topology
@@ -592,14 +555,6 @@
   letting that lifecycle race consume a normal backend-failure backoff interval. The
   recovered publisher has no independent give-up deadline: stopping retries before authoritative removal would leave the
   member permanently `LEAVING`; process shutdown remains its other terminal condition.
-  After lease
-  recreation publishes the local ACTIVE member as `RECOVERING`, only that Worker's ETCD Controller requests restoration
-  to `READY`. `TopologyEngine` accepts the request only while RUNNING and after this process has already completed a
-  successful admission/reconciliation READY publication. The Controller then forces an exact membership resync before
-  making further control decisions; it never edits its fact cache optimistically. A not-yet-admitted local Worker does
-  not block failure confirmation or unrelated topology batches. Recovery READY writes use a bounded background retry
-  budget, the Engine gate is atomic, and no Engine lock is held across membership RPCs; backend mutation serialization
-  and the monotonic EXITING intent own final write ordering.
   The query projector remains a truthful projection: an observed ACTIVE + RECOVERING member is reported as RECOVERING
   until this backend transition succeeds.
 - Coordinator watches bind both `CoordinatorId` and `watch_id`. Watch registration uses a client registration ID so an
@@ -616,11 +571,6 @@
   and restores the recovery gate. Election rounds keep unseen clusters fail-closed after the deadline. The RPC view is
   a recovery-owned projection guarded by a bthread read-write lock, so concurrent brpc readers do not take the recovery
   lifecycle mutex or serialize with each other; `GetState` retains strict internal semantics for Control Host lifecycle.
-- An ETCD canceled watch, including compaction cancellation, exits the producer and enters the existing whole-stream
-  `WatchRun` recovery path. A RESET first makes both serialized consumers rebuild or retain last-good state; active
-  compensation then reads current state, emits value-bearing fake PUT/DELETE events, advances every unified target
-  revision, and rebuilds the stream as one unit rather than recreating an individual watcher. Passive compensation uses
-  the same event path, with the abnormal retry interval selected after a failed compensation attempt.
 - Task cleanup first CASes the exact task value to a repository-internal, versioned deletion tombstone, then performs
   physical deletion. Every cleanup attempt, including one that observes an old tombstone, must win the CAS to the next
   tombstone version, so Janitors holding the same observed token cannot both delete. The tombstone is invisible as a task
@@ -669,7 +619,7 @@
 - Execution: `src/datasystem/cluster/executor/topology_task_executor.{h,cpp}`
 - Persistence: `src/datasystem/cluster/repository/topology_repository.{h,cpp}`
 - Routing: `src/datasystem/cluster/routing/placement_facade.{h,cpp}`
-- Backend: `src/datasystem/cluster/coordination_backend/etcd_coordination_backend.{h,cpp}`
+- Backend: `src/datasystem/cluster/coordination_backend/ds_coordination_backend.{h,cpp}`
 - Existing Coordinator transport: `src/datasystem/cluster/coordination_backend/ds_coordination_backend.{h,cpp}`
 - Coordinator Store adapter: `src/datasystem/coordinator/coordinator_store_backend.{h,cpp}`
 - Coordinator control host: `src/datasystem/coordinator/topology_control_host.{h,cpp}`
@@ -692,10 +642,6 @@
   local snapshot authority.
 - Normal scale-out/scale-in must keep business traffic lossless. Data or metadata loss is accepted only after confirmed
   member Failure.
-- The unified-ETCD traffic-preservation contract covers a topology-stable normal -> backend fault -> normal sequence.
-  A Worker failure, scale operation, restart, active batch, or non-`ACTIVE` topology member during the backend fault is
-  outside that contract: the Worker safely retains last-good routing and remains `CONTROL_DEGRADED`, but control-plane
-  progress and automatic return to `NORMAL` are not guaranteed until the conflicting operation is resolved.
 - The request-level zero-failure contract covers ordinary in-memory routing and RPC connection checks, including
   `NONE_L2_CACHE_EVICT` objects. Object Get never recovers metadata from ETCD, and L2 payload reads require
   authoritative object metadata from the metadata owner. A confirmed metadata miss does not trigger a raw key-only L2
@@ -717,7 +663,7 @@
   Store revision. Candidate and control-epoch revalidation precede a topology CAS that checks the same global revision
   atomically under the Store write lock. A membership replacement, expiry, or any other committed Store mutation in
   between preserves the old topology and retries reconciliation; keepalive renewal does not advance the Store revision.
-- Worker startup selects the coordination backend once: a non-null `ICoordinatorDiscovery` selects Coordinator mode, while a null pointer selects ETCD. All Worker composition branches use that constructor-selected pointer instead of independently re-reading `coordinator_address`.
+- Worker startup uses an injected Coordinator discovery provider or the configured Coordinator address.
 - At most one change type is active at a time; one batch may contain many members. Failure has highest priority and may
   preempt ordinary work. With no active batch, a READY ScaleOut candidate starts before pending ScaleIn candidates;
   ScaleIn then resumes after the replacement becomes `ACTIVE`. ScaleIn waits for an already-running ScaleOut batch, and
@@ -788,11 +734,7 @@
 - Replacement ordering coverage includes all committed owners becoming `PRE_LEAVING` while a READY `INITIAL` Worker
   joins; the first batch must be ScaleOut, followed by ScaleIn after the replacement becomes `ACTIVE`.
 - State machine, CAS/fence, crash points, retry, resource limits, and Shutdown belong in UT/LLT/component tests. ST only
-  proves representative process, ETCD watch/lease, network, and real callback wiring.
-- ETCD availability release validation uses a real three-member ETCD cluster and release-package Workers. A continuous
-  client loop must observe zero failed `Set`/`Get`/`Del` requests while losing one member, losing write quorum (two
-  members), losing all members, and after each restoration. Do not substitute Coordinator-backed Engine tests for this
-  unified-ETCD path.
+  proves representative process, Coordinator watch/lease, network, and real callback wiring.
 
 ## Update Triggers
 

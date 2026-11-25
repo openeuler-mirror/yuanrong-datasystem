@@ -16,11 +16,9 @@
  */
 #include "datasystem/cluster/coordination_backend/coordination_backend.h"
 #include "datasystem/cluster/coordination_backend/ds_coordination_backend.h"
-#include "datasystem/cluster/coordination_backend/etcd_coordination_backend.h"
 
 #include <type_traits>
 
-#include "etcd/api/mvccpb/kv.pb.h"
 #include "gtest/gtest.h"
 
 namespace datasystem::cluster {
@@ -147,27 +145,9 @@ TEST(CoordinationBackendContractTest, PreservesExactAndPrefixWatchDescriptor)
     EXPECT_EQ(prefix.startRevision, 19);
 }
 
-TEST(CoordinationBackendContractTest, ConvertsEtcdEventsWithoutPublishingPolicy)
+TEST(CoordinationBackendContractTest, NullProxyFailsOperationsAndShutsDownIdempotently)
 {
-    mvccpb::Event input;
-    input.set_type(mvccpb::Event_EventType_PUT);
-    input.mutable_kv()->set_key("/datasystem/c/topology");
-    input.mutable_kv()->set_value("topology-bytes");
-    input.mutable_kv()->set_version(3);
-    input.mutable_kv()->set_mod_revision(29);
-
-    auto event = EtcdCoordinationBackend::FromEtcdEvent(input);
-
-    EXPECT_EQ(event.type, CoordinationEventType::PUT);
-    EXPECT_EQ(event.key, "/datasystem/c/topology");
-    EXPECT_EQ(event.value, "topology-bytes");
-    EXPECT_EQ(event.version, 3);
-    EXPECT_EQ(event.revision, 29);
-}
-
-TEST(CoordinationBackendContractTest, NullStoreFailsOperationsAndShutsDownIdempotently)
-{
-    EtcdCoordinationBackend backend(nullptr);
+    DsCoordinationBackend backend(nullptr, "127.0.0.1:1");
     std::string value;
     std::vector<std::pair<std::string, std::string>> values;
 

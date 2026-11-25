@@ -4,7 +4,7 @@
 - [dsbench性能测试工具](#dsbench性能测试工具)
   - [环境准备](#环境准备)
     - [安装Python](#安装python)
-    - [安装并部署ETCD](#安装并部署etcd)
+    - [部署 Coordinator](#部署-coordinator)
     - [SSH互信配置](#ssh互信配置)
     - [部署datasystem worker](#部署datasystem-worker)
   - [dsbench安装教程](#dsbench安装教程)
@@ -31,17 +31,15 @@
 
 ## 环境准备
 
-dsbench工具需要配合已部署好的datasystem worker使用，而datasystem worker的运行又依赖etcd服务，所以需要先完成以下环境准备工作：
+使用 dsbench 前，请先部署 Coordinator 和 datasystem worker。
 
 ### 安装Python
 
 安装Python的详细步骤可以参考[dscli.md中的安装Python部分](dscli.md#安装python)。
 
-### 安装并部署ETCD
+### 部署 Coordinator
 
-datasystem worker运行需要etcd服务，因此需要先安装并部署etcd。
-
-安装并部署ETCD的步骤可以参考[dscli.md中的安装并部署ETCD部分](dscli.md#安装并部署etcd)。
+部署步骤请参考 [dscli 的 Coordinator 部署说明](dscli.md#coordinator部署)。
 
 ### SSH互信配置
 

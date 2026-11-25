@@ -47,7 +47,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams =
             "-shared_memory_size_mb=512 -v=2 -log_monitor=true -enable_perf_trace_log=true";
     }
@@ -92,7 +92,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM_RETRY;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         // A cross-node Get caches a replica on the getter worker and the master acks it as a location, so a later Get
         // can fetch from that replica (an address != primary_address) and reach the retry-to-primary path.
         opts.workerGflagParams =

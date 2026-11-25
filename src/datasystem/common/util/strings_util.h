@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -337,24 +336,6 @@ inline std::string StringToUpper(std::string str)
 {
     std::transform(str.begin(), str.end(), str.begin(), ::toupper);
     return str;
-}
-
-/**
- * @brief Shuffle string with delimiter.
- * @param[in] str The string to shuffle.
- * @param[in] pattern Regular expression of split.
- * @return Shuffled string.
- */
-inline std::string ShuffleStringWithDelimiter(const std::string &str, const std::string &pattern)
-{
-    auto strVec = SplitToUniqueStr(str, pattern);
-    std::shuffle(strVec.begin(), strVec.end(), std::mt19937{ std::random_device{}() });
-    std::string strShuffled;
-    for (const auto &tmpStr : strVec) {
-        strShuffled += tmpStr + pattern;
-    }
-    strShuffled.pop_back();
-    return strShuffled;
 }
 
 inline std::string Trim(const std::string &str, const std::string &chars = STR_WHITESPACE)

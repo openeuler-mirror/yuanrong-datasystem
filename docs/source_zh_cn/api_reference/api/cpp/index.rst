@@ -37,10 +37,8 @@ C++
    Future
    enum-StatusCode
    IServiceDiscovery
-   ServiceDiscovery
    ICoordinatorDiscovery
    CoordinatorServiceDiscovery
-   struct-ServiceDiscoveryOptions
    struct-CoordinatorServiceDiscoveryOptions
    enum-ServiceAffinityPolicy
 
@@ -225,14 +223,10 @@ Stream接口
 
     * - :cpp:class:`IServiceDiscovery`
       - Worker 服务发现统一接口，可通过 ``ConnectOptions.serviceDiscovery`` 注入客户端。
-    * - :cpp:class:`ServiceDiscovery`
-      - 基于 ETCD 发现并选择 Worker。
     * - :cpp:class:`ICoordinatorDiscovery`
       - 用户可实现的 Coordinator 地址发现接口。
     * - :cpp:class:`CoordinatorServiceDiscovery`
       - 基于 Coordinator 发现并选择 Worker。
-    * - :cpp:class:`ServiceDiscoveryOptions`
-      - ETCD 服务发现配置参数。
     * - :cpp:class:`CoordinatorServiceDiscoveryOptions`
       - Coordinator 服务发现配置参数。
     * - :cpp:func:`IServiceDiscovery::Init`

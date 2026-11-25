@@ -11,7 +11,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOcThreadNum = getThreadNum_;
         opts.workerGflagParams = " -shared_memory_size_mb=500 -v=2";
     }

@@ -14,7 +14,6 @@ target_link_libraries(cluster
     GTest::gmock
     datasystem_static
     generic_service_protos_client
-    common_etcd
     common_test
     cluster_topology
     cluster_topology_keyspace

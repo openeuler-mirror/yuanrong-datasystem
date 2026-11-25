@@ -139,7 +139,6 @@ class FastIsolationGuardTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numWorkers = 5;
         opts.workerGflagParams =

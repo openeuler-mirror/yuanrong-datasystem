@@ -76,7 +76,6 @@
     - `OBJECT_COUNT`
     - `OBJECT_SIZE`
     - the real Master async task pool
-    - `ETCD_REQUEST_SUCCESS_RATE`
     - `OBS_REQUEST_SUCCESS_RATE`
     - stream families
     - `SC_LOCAL_CACHE`
@@ -100,7 +99,6 @@
   - master/coordination-side registration includes:
     - master async task thread-pool usage
   - third-party/backend registration includes:
-    - ETCD request success rate
     - OBS request success rate
   - Coordinator typed counters include:
     - one handler-dispatch request counter for each of the 12 `CoordinatorService` RPC methods;

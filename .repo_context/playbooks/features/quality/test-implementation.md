@@ -73,7 +73,7 @@
 | --- | --- | --- | --- |
 | binary placement | Which test binary will own this source file? | nearby tests already compile into the desired target | CMake filters would route the file to a different bucket |
 | labels | Which CTest labels will be generated? | existing prefix and directory convention matches intent | new prefix, disabled test, or serial behavior is needed |
-| runtime lifecycle | Does the test need worker/master/client processes? | pure local component test | cluster, ETCD, package, Python, or example lifecycle required |
+| runtime lifecycle | Does the test need worker/master/client processes? | pure local component test | cluster, Coordinator, package, Python, or example lifecycle required |
 | build systems | Does the area have Bazel and CMake coverage? | touched area is CMake-only or Bazel-only | both build files need aligned targets |
 | stability | Can it run under randomized parallel CTest? | no shared ports, global state, or long runtime | needs `EXCLUSIVE_`, generated assets, or high timeout |
 
@@ -99,7 +99,7 @@
 7. Keep `tests/ut/common.h` and `tests/st/common.h` as light fixture/assertion entrypoints. New test files should
    include concrete dependencies such as `datasystem/common/util/random_data.h`, `securec.h`, or ST cluster headers
    directly instead of relying on common headers to re-export them.
-8. Keep shared ST/UT helper headers narrow. If a helper needs heavy implementation-only dependencies such as ETCD
+8. Keep shared ST/UT helper headers narrow. If a helper needs heavy implementation-only dependencies such as Coordinator
    clients, hash-ring protos, concrete object/kv client implementations, timers, or synchronization helpers, move the
    helper body into a `.cpp` that is compiled through the shared helper OBJECT target, and add direct includes only in
    the `.cpp` or concrete test files that use those symbols.

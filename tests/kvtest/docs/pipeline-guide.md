@@ -19,7 +19,7 @@ Pipeline 模式是 kvtest 的核心运行模式。支持 Writer/Reader 角色分
 
 最简单的用法——单个 Writer 对单个 Worker 写入。
 
-**前置条件：** etcd 和 Worker 已运行。
+**前置条件：** Coordinator 和 Worker 已运行。
 
 **配置文件 `config/test1.json`：**
 ```json
@@ -27,7 +27,7 @@ Pipeline 模式是 kvtest 的核心运行模式。支持 Writer/Reader 角色分
   "mode": "pipeline",
   "instance_id": 0,
   "listen_port": 9000,
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "connect_timeout_ms": 5000,
   "request_timeout_ms": 5000,
   "data_sizes": ["1MB"],
@@ -69,7 +69,7 @@ Writer 负责预热和持续写入，Reader 负责接收通知后读取验证。
   "mode": "pipeline",
   "instance_id": 0,
   "role": "writer",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9000,
   "data_sizes": ["1MB"],
   "key_pool_size": 100,
@@ -90,7 +90,7 @@ Writer 负责预热和持续写入，Reader 负责接收通知后读取验证。
   "mode": "pipeline",
   "instance_id": 1,
   "role": "reader",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9001,
   "data_sizes": ["1MB"],
   "key_pool_size": 100,
@@ -133,7 +133,7 @@ LD_LIBRARY_PATH=./lib:$LD_LIBRARY_PATH ./kvtest config/writer.json
   "mode": "pipeline",
   "instance_id": 0,
   "role": "writer",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9000,
   "data_sizes": ["1MB"],
   "key_pool_size": 50,

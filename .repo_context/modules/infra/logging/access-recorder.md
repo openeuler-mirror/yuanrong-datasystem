@@ -69,7 +69,6 @@
   - worker-side POSIX/object/stream operations
   - routed Get metadata and data phases: `DS_POSIX_QUERY_AND_GET`, `DS_POSIX_REMOTE_GET`, and
     `DS_POSIX_REMOTE_MGET`
-  - ETCD outbound operations
 - Review implication:
   - adding a new externally meaningful operation without a matching key often leaves observability incomplete even when functionality works.
 

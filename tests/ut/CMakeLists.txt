@@ -11,7 +11,6 @@ set(DS_UT_DEPEND_LIBS
         datasystem_static
         binmock
         generic_service_protos
-        common_etcd
         common_log_proto
         common_coordinator_store
         coordinator_leader_router
@@ -465,10 +464,10 @@ target_link_libraries(cluster_topology_contract_ut PRIVATE
         ${DS_UT_COMMON_UTIL_EXTRA_LIBS})
 
 if (BUILD_OBSERVABILITY)
-    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${gRPC_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:${LOGS_ROOT}/lib:$ENV{LD_LIBRARY_PATH}"
+    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:${LOGS_ROOT}/lib:$ENV{LD_LIBRARY_PATH}"
         CACHE STRING "")
 else()
-    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${gRPC_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:$ENV{LD_LIBRARY_PATH}"
+    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:$ENV{LD_LIBRARY_PATH}"
         CACHE STRING "")
 endif()
 
@@ -534,7 +533,6 @@ target_link_libraries(flags_ut
         GTest::gtest
         GTest::gmock
         -Wl,--whole-archive
-        common_etcd
         common_shared_memory
         worker_object_cache
         datasystem_worker_static

@@ -22,9 +22,7 @@
 #include "common.h"
 #include "client/object_cache/oc_client_common.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 
-DS_DECLARE_string(etcd_address);
 
 namespace datasystem {
 namespace st {
@@ -39,7 +37,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.workerGflagParams =
             "-shared_memory_size_mb=5120 -node_timeout_s=3 -node_dead_timeout_s=6 -v=2 ";
@@ -51,8 +49,7 @@ public:
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
         DS_ASSERT_OK(cluster_->StartOBS());
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        InitTestEtcdInstance();
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartWorkers());
         for (int i = 0; i < WORKER_NUM; ++i) {
             DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, i));
@@ -61,25 +58,6 @@ public:
         InitTestKVClient(0, client0_); // Init client0 to worker 0
         InitTestKVClient(1, client1_); // Init client0 to worker 0
     }
-    void InitTestEtcdInstance()
-    {
-        std::string etcdAddress;
-        for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            cluster_->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-        FLAGS_etcd_address = etcdAddress;
-        LOG(INFO) << "The etcd address is:" << FLAGS_etcd_address << std::endl;
-        db_ = std::make_unique<EtcdStore>(etcdAddress);
-        if ((db_ != nullptr) && (db_->Init().IsOk())) {
-            // We don't check rc here. If table to drop does not exist, it's fine.
-            (void)RegisterTopologyTables(*db_);
-        }
-    }
     void TearDown() override
     {
         client0_.reset();
@@ -87,7 +65,6 @@ public:
         ExternalClusterTest::TearDown();
     }
 protected:
-    std::unique_ptr<EtcdStore> db_;
     std::shared_ptr<KVClient> client0_, client1_;
 };
 

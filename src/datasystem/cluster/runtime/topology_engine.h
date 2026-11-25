@@ -37,7 +37,6 @@
 #include "datasystem/common/util/thread.h"
 
 namespace datasystem {
-class EtcdStore;
 class ICoordinatorServiceProxy;
 class ThreadPool;
 }
@@ -46,7 +45,6 @@ namespace datasystem::cluster {
 
 class HashAlgorithm;
 class ITopologyPhaseCallbacks;
-class TopologyControllerRuntime;
 class TopologyRecoveryReporter;
 class WorkerLeaderReconciler;
 
@@ -104,13 +102,6 @@ public:
          * @return This Builder.
          */
         Builder &SetLocalAddress(std::string localAddress);
-
-        /**
-         * @brief Select ETCD using the Worker-owned Store and one unified watch stream.
-         * @param[in] store Shared non-owned Store.
-         * @return This Builder.
-         */
-        Builder &UseEtcd(EtcdStore &store);
 
         /**
          * @brief Select Coordinator and bind its Worker watch RPC ingress.
@@ -208,13 +199,6 @@ public:
          * @return This Builder.
          */
         Builder &SetLocalIsolationTimeout(std::chrono::seconds timeout);
-
-        /**
-         * @brief Bind the ordinary SCALE_IN coalescing window.
-         * @param[in] window Coalescing window; 0 disables (legacy immediate-batch behavior).
-         * @return This Builder.
-         */
-        Builder &SetScaleInCollectWindow(std::chrono::milliseconds window);
 
         /**
          * @brief Bind the maximum concurrency for task-progress completion processing.
@@ -438,7 +422,6 @@ private:
         std::string clusterName;
         std::string localAddress;
         bool isRestart{ false };
-        bool unifiedEtcdWatch{ false };
         size_t eventQueueCapacity{ 1'024 };
         std::chrono::seconds scopeProbeDeadline{ 2 };
         std::chrono::milliseconds scopeProbeInterval{ 5'000 };
@@ -469,14 +452,6 @@ private:
      */
     static RuntimeOptions ConsumeRuntimeOptions(Builder::Config &config);
 
-    /**
-     * @brief Construct the ETCD Controller Runtime and optional recovery reporter after core members exist.
-     * @param[in] nodeDeadTimeout Existing confirmed-failure timeout.
-     * @param[in] scaleInCollectWindow Existing ScaleIn collection window.
-     * @return K_OK on success or component construction status otherwise.
-     */
-    Status InitializeOwnedComponents(std::chrono::seconds nodeDeadTimeout,
-                                     std::chrono::milliseconds scaleInCollectWindow);
     Status InitializeCoordinatorComponents();
 
     Status RestoreReadyAfterLocalRecovery();
@@ -493,13 +468,6 @@ private:
      */
     Status RouteCoordinatorWatchEvent(const std::string &coordinatorId, int64_t watchId,
                                       CoordinationEvent &&event);
-
-    /**
-     * @brief Route one unified ETCD watch event to Worker and/or Controller consumers.
-     * @param[in] event Physical-key backend event to consume.
-     * @return K_OK on delivery or routing/ingress status otherwise.
-     */
-    Status RouteUnifiedEtcdWatchEvent(CoordinationEvent &&event);
 
     /**
      * @brief Bind Coordinator ingress before role watches are established.
@@ -703,7 +671,6 @@ private:
 
     RuntimeOptions options_;
     std::unique_ptr<ICoordinationBackend> memberBackend_;
-    std::unique_ptr<ICoordinationBackend> controllerBackend_;
     std::unique_ptr<HashAlgorithm> algorithm_;
     ICoordinatorServiceProxy *coordinatorProxy_{ nullptr };  // Non-owning; outlives the Engine.
     CoordinatorWatchIngress coordinatorIngress_;
@@ -720,7 +687,6 @@ private:
     int64_t membershipWatchId_{ 0 };
     PlacementFacade placement_;
     TopologyTaskExecutor executor_;
-    std::unique_ptr<TopologyControllerRuntime> controllerRuntime_;
     std::unique_ptr<TopologyRecoveryReporter> recoveryReporter_;
     std::unique_ptr<WorkerLeaderReconciler> workerLeaderReconciler_;
     // Optional bounded pool for task-progress completion processing. Null keeps the legacy inline serial path in the

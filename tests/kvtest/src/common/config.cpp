@@ -160,8 +160,6 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
             cfg.instanceId = j["instance_id"];
         if (j.contains("listen_port"))
             cfg.listenPort = j["listen_port"];
-        if (j.contains("etcd_address"))
-            cfg.etcdAddress = j["etcd_address"];
         if (j.contains("coordinator_address"))
             cfg.coordinatorAddress = j["coordinator_address"];
         if (j.contains("jf_address"))
@@ -519,7 +517,7 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
 
         // Generate output directory: metrics_{ip}_{timestamp}
         if (cfg.outputDir.empty()) {
-            std::string ip = cfg.etcdAddress.empty() ? cfg.coordinatorAddress : cfg.etcdAddress;
+            std::string ip = cfg.coordinatorAddress;
             auto colonPos = ip.find(':');
             if (colonPos != std::string::npos)
                 ip = ip.substr(0, colonPos);
@@ -573,8 +571,8 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
         return false;
     }
 
-    if (cfg.etcdAddress.empty() && cfg.coordinatorAddress.empty() && cfg.jfAddress.empty()) {
-        SLOG_ERROR("either etcd_address or coordinator_address or jf_address is required");
+    if (cfg.coordinatorAddress.empty() && cfg.jfAddress.empty()) {
+        SLOG_ERROR("either coordinator_address or jf_address is required");
         return false;
     }
     if (cfg.listenPort <= 0 || cfg.listenPort > 65535) {
@@ -1012,7 +1010,7 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
     std::ostringstream log;
     const char *runModeNames[] = { "pipeline", "cache", "benchmark" };
     log << "Config loaded: mode=" << runModeNames[static_cast<int>(cfg.runMode)] << ", instance_id=" << cfg.instanceId
-        << ", port=" << cfg.listenPort << ", etcd=" << cfg.etcdAddress << ", coordinator=" << cfg.coordinatorAddress;
+        << ", port=" << cfg.listenPort << ", coordinator=" << cfg.coordinatorAddress;
     if (cfg.testMode != TestMode::NONE) {
         const char *modeNames[] = {
             "none",

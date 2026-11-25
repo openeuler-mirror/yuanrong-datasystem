@@ -40,7 +40,7 @@ class QueryStreamTopoTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 5;
         opts.vLogLevel = 2;
         SCClientCommon::SetClusterSetupOptions(opts);

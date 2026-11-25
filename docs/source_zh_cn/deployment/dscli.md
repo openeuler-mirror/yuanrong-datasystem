@@ -3,14 +3,12 @@
 <!-- TOC -->
 - [环境准备](#环境准备)
     - [安装Python](#安装python)
-    - [安装并部署ETCD](#安装并部署etcd)
     - [SSH互信配置](#ssh互信配置)
 - [dscli安装教程](#dscli安装教程)
     - [pip安装](#pip安装)
     - [安装自定义版本](#安装自定义版本)
     - [源码编译安装](#源码编译安装)
 - [dscli使用教程](#dscli使用教程)
-    - [openYuanrong datasystem集群使用ETCD部署](#openyuanrong-datasystem集群使用etcd部署)
     - [openYuanrong datasystem集群使用Coordinator部署](#openyuanrong-datasystem集群使用coordinator部署)
     - [生成Helm Chart模板](#生成helm-chart模板)
     - [生成Cpp样例代码](#生成cpp样例代码)
@@ -45,7 +43,6 @@ dscli 系统环境依赖如下：
 |-------|----|----|
 | openEuler | 22.03 | 运行openYuanrong datasystem的操作系统 |
 | [Python](#安装python) | 3.9-3.11 | openYuanrong datasystem dscli的使用依赖Python环境 |
-| [ETCD](#安装并部署etcd) | 3.5 | 使用 ETCD 集群管理方式时的依赖组件；使用 Coordinator 时无需部署 |
 | [SSH互信配置](#ssh互信配置) |- | 仅多机部署需要，配置SSH互信用于机器间互相访问 |
 
 下面给出以上依赖的安装方法。
@@ -78,74 +75,6 @@ conda activate py311
 ```bash
 python --version
 ```
-
-### 安装并部署ETCD
-
-本节仅适用于使用 ETCD 进行集群管理的场景。使用 Coordinator 进行集群管理时无需安装或部署 ETCD，可跳过本节。
-
-1. 下载 ETCD 二进制文件
-
-    从 [ETCD GitHub Releases](https://github.com/etcd-io/etcd/releases) 下载最新版本的二进制包：
-
-    ```bash
-    ETCD_VERSION="v3.5.12"
-    wget https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}/etcd-${ETCD_VERSION}-linux-amd64.tar.gz
-    ```
-
-2. 解压并安装
-
-    ```bash
-    tar -xvf etcd-${ETCD_VERSION}-linux-amd64.tar.gz
-    cd etcd-${ETCD_VERSION}-linux-amd64
-    # 复制可执行文件到系统路径
-    sudo cp etcd etcdctl /usr/local/bin/
-    ```
-3. 验证安装
-
-    ```bash
-    etcd --version
-    etcdctl version
-    ```
-
-    如果能输出版本号说明安装成功。
-
-4. 部署ETCD
-
-    > **注意事项：**
-    >
-    > 此章节仅给出了最简单的ETCD部署方式，更多ETCD部署方式请参考[ETCD官网部署教程](https://etcd.io/docs/current/op-guide/clustering/)
-
-    以部署一个端口号为 2379 的单节点ETCD为例，运行命令如下：
-
-    ```bash
-    etcd \
-    --name etcd-single \
-    --data-dir /tmp/etcd-data \
-    --listen-client-urls http://0.0.0.0:2379 \
-    --advertise-client-urls http://0.0.0.0:2379 \
-    --listen-peer-urls http://0.0.0.0:2380 \
-    --initial-advertise-peer-urls http://0.0.0.0:2380 \
-    --initial-cluster etcd-single=http://0.0.0.0:2380 &
-    ```
-
-    参数说明：
-
-    - --name：节点名称，单机可以随便命名。
-    - --data-dir：数据存储目录。
-    - --listen-client-urls：监听客户端请求的地址（0.0.0.0 允许所有 IP 访问）。
-    - --advertise-client-urls：对外暴露的客户端访问地址。
-    - --listen-peer-urls：监听其他 etcd 节点通信的 URL（集群内部端口）。
-    - --initial-advertise-peer-urls：向其他节点宣告的访问地址（集群内部通信地址）。
-    - --initial-cluster：初始集群成员列表（格式：节点名=节点peerURL）。
-
-    部署完成之后通过 `etcdctl` 命令访问 ETCD 集群验证：
-
-    ```bash
-    etcdctl --endpoints "127.0.0.1:2379" put key "value"
-    etcdctl --endpoints "127.0.0.1:2379" get key
-    ```
-
-    命令行操作能正常写入/读取数据说明部署ETCD成功。
 
 ### SSH互信配置
 
@@ -230,239 +159,9 @@ pip install https://ms-release.obs.cn-north-4.myhuaweicloud.com/${version}/yr_da
 
 本节包含 dscli 的使用场景与教程。
 
-### openYuanrong datasystem集群使用ETCD部署
-
-本节介绍使用 ETCD 进行集群管理时的单机和多机部署方式。部署 Worker 前请确保 ETCD 集群可用，具体操作参见[安装并部署ETCD](#安装并部署etcd)。
-
-#### 单机部署
-
-openYuanrong datasystem 单机部署依赖 [dscli start](#dscli-start) 命令。
-
-- 快速部署：
-
-    [dscli start --worker_args](#dscli-start) 命令可在后面添加 datasystem_worker 初始化启动参数。使用 ETCD 时至少需要指定以下两个参数：
-
-    | 命令行参数 | 类型 | 说明 |
-    |-----------|------|------|
-    | [--worker_address](#ipcrpc相关配置) | string | datasystem_worker IP 地址与监听端口号 |
-    | [--etcd_address](#etcd相关配置) | string | ETCD 服务端访问地址 |
-
-    ```bash
-    dscli start --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
-    # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-    ```
-
-    输出 OK 说明部署成功。默认情况下，datasystem_worker 最大可使用 1GB 共享内存空间用于缓存数据；如需调整，可以指定 `--shared_memory_size_mb`：
-
-    ```bash
-    dscli start --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379" --shared_memory_size_mb 4096
-    # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-    ```
-
-    更多 datasystem_worker 参数说明参见[命令行参数配置项](#命令行参数配置项)。
-
-- 通过配置项部署：
-
-    在当前目录生成配置模板：
-
-    ```bash
-    dscli generate_config -o ./
-    # [INFO] Configuration file cluster_config.json has been generated to /home/sn/cluster_config.json
-    # [INFO] Configuration file worker_config.json has been generated to /home/sn/worker_config.json
-    # [INFO] Configuration file coordinator_config.json has been generated to /home/sn/coordinator_config.json
-    # [INFO] Configuration generation completed successfully
-    ```
-
-    修改 `worker_config.json`，配置 ETCD 地址，并确保 `coordinator_address` 为空：
-
-    ```json
-    {
-      "worker_address": {
-          "value": "127.0.0.1:31501",
-          "description": "Address of worker in 'host:port' format (e.g., \"127.0.0.1:31501\"). The value cannot be empty."
-      },
-      "etcd_address": {
-          "value": "127.0.0.1:2379",
-          "description": "Address of ETCD server, (such as \"192.168.0.1:10001,192.168.0.2:10001,192.168.0.3:10001\")."
-      }
-    }
-    ```
-
-    启动 Worker：
-
-    ```bash
-    dscli start --worker_config_path ./worker_config.json
-    # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-    ```
-
-    输出 OK 说明部署成功。默认情况下，datasystem_worker 最大可使用 1GB 共享内存空间用于缓存数据；如需调整，可以修改 `shared_memory_size_mb`：
-
-    ```json
-    {
-        "shared_memory_size_mb": {
-            "value": "4096",
-            "description": "Upper limit of the shared memory, the unit is mb, must be greater than 0."
-        }
-    }
-    ```
-
-    更多 `worker_config.json` 配置说明参见[命令行参数配置项](#命令行参数配置项)。
-
-#### 单机卸载
-
-openYuanrong datasystem 单机卸载依赖 [dscli stop](#dscli-stop) 命令。
-
-- 卸载通过快速部署方式部署的 Worker：
-
-    此种方式需要通过 `--worker_address` 命令行参数指定 datasystem_worker 的 IP 地址。
-
-    ```bash
-    dscli stop --worker_address "127.0.0.1:31501"
-    # [INFO] [  OK  ] Stop worker service @ 127.0.0.1:31501 normally, PID: 38100
-    ```
-
-    输出OK说明卸载成功。
-
-- 卸载通过配置项部署方式部署的 Worker：
-
-    此种方式需要指定 `worker_config.json` 文件。
-
-    ```bash
-    dscli stop --worker_config_path ./worker_config.json
-    # [INFO] [  OK  ] Stop worker service @ 127.0.0.1:31501 normally, PID: 38100
-    ```
-
-输出 OK 说明卸载成功。
-
-#### 多机部署
-
-- 通过执行 [dscli up](#dscli-up) 命令部署：
-
-    1. 在当前目录生成配置模板：
-
-        ```bash
-        dscli generate_config -o ./
-        # [INFO] Configuration file cluster_config.json has been generated to /home/sn/cluster_config.json
-        # [INFO] Configuration file worker_config.json has been generated to /home/sn/worker_config.json
-        # [INFO] Configuration file coordinator_config.json has been generated to /home/sn/coordinator_config.json
-        # [INFO] Configuration generation completed successfully
-        ```
-
-    2. 编辑 `cluster_config.json`：
-
-        ```json
-        {
-            // ssh互信
-            "ssh_auth": {
-                "ssh_private_key": "~/.ssh/id_rsa",
-                "ssh_user_name": "sn"
-            },
-            // 配置datasystem_worker命令行参数配置项文件
-            "worker_config_path": "./worker_config.json",
-            "worker_nodes": [
-                "127.0.0.1",
-                "127.0.0.2"
-            ],
-            "worker_port": 31501
-        }
-        ```
-
-        `cluster_config.json` 用于配置 SSH 互信和 Worker 部署节点，更多说明参见[集群配置项](#集群配置项)。
-
-    3. 编辑 `worker_config.json`，配置所有 Worker 使用的 ETCD 地址，并确保 `coordinator_address` 为空：
-
-        ```json
-        {
-            "etcd_address": {
-                "value": "127.0.0.1:2379",
-                "description": "Address of ETCD server, (such as \"192.168.0.1:10001,192.168.0.2:10001,192.168.0.3:10001\")."
-            },
-            "shared_memory_size_mb": {
-                "value": "4096",
-                "description": "Upper limit of the shared memory, the unit is mb, must be greater than 0."
-            }
-        }
-        ```
-
-        `worker_config.json` 用于配置 datasystem_worker 启动参数，更多说明参见[命令行参数配置项](#命令行参数配置项)。
-
-        > **注意事项：**
-        >
-        > `cluster_config.json` 中的 `worker_nodes` 和 `worker_port` 会覆盖 `worker_config.json` 中的 `worker_address`。
-
-    4. 部署 Worker 集群：
-
-        ```bash
-        dscli up -f ./cluster_config.json
-        # [INFO] Start worker service @ 127.0.0.1:31501 success.
-        # [INFO] Start worker service @ 127.0.0.2:31501 success.
-        ```
-
-        当输出如上信息时，说明集群部署成功。
-
-    > **注意事项：**
-    >
-    > - 多机部署依赖节点间的 SSH 互信，具体操作参见[SSH互信配置](#ssh互信配置)。
-    > - 所有待部署节点都需要安装 dscli，安装方法参见[dscli安装教程](#dscli安装教程)。
-
-- 通过在多个节点执行 [dscli start](#dscli-start) 命令部署。以下示例在 127.0.0.1 和 127.0.0.2 部署两个 Worker：
-
-    1. 在 127.0.0.1 节点执行：
-
-        ```bash
-        dscli start --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
-        # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-        ```
-
-    2. 在 127.0.0.2 节点执行：
-
-        ```bash
-        dscli start --worker_args --worker_address "127.0.0.2:31501" --etcd_address "127.0.0.1:2379"
-        # [INFO] [  OK  ] Start worker service @ 127.0.0.2:31501 success, PID: 38101
-        ```
-
-    > **注意事项：**
-    >
-    > - 所有 Worker 必须连接同一个 ETCD，即 `--etcd_address` 的值必须一致。
-    > - 如果指定 `--cluster_name`，所有 Worker 的 `--cluster_name` 也必须一致。
-
-#### 多机卸载
-
-- 通过执行 [dscli down](#dscli-down) 命令卸载 Worker 集群：
-
-    ```bash
-    dscli down -f ./cluster_config.json
-    # [INFO] Stop worker service @ 127.0.0.1:31501 success.
-    # [INFO] Stop worker service @ 127.0.0.2:31501 success.
-    ```
-
-    当输出如上信息时说明集群卸载成功。
-
-- 通过执行 [dscli stop](#dscli-stop) 命令分别停止 Worker：
-
-    ```bash
-    dscli stop --worker_address "127.0.0.1:31501"
-    dscli stop --worker_address "127.0.0.2:31501"
-    ```
-
-当所有 Worker 均停止后，说明集群卸载成功。
-
-#### 部署问题汇总
-
-1. 默认路径过长导致 `dscli start` 执行失败
-
-    `dscli start` 默认使用当前目录作为 home 目录。如果当前目录路径过长，可能导致 datasystem_worker 启动失败。
-
-    使用 `--datasystem_home_dir`（短参数：`-d`）明确指定较短的 datasystem home 目录：
-
-    ```bash
-    dscli start --worker_config_path ~/worker_config.json --datasystem_home_dir /home/usr1/dscli
-    dscli start --datasystem_home_dir /home/usr1/dscli --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
-    ```
-
 ### openYuanrong datasystem集群使用Coordinator部署
 
-使用 Coordinator 进行集群管理时无需安装或部署 ETCD。部署 Worker 前，需要先启动一个所有 Worker 均可访问的 Coordinator。
+部署 Worker 前，需要先启动一个所有 Worker 均可访问的 Coordinator。
 
 #### Coordinator部署
 
@@ -624,7 +323,7 @@ Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令�
 
 - 通过配置项部署 Worker：
 
-    如果尚未生成配置模板，先执行 `dscli generate_config -o ./`。修改 `worker_config.json`，配置 Coordinator 地址，并确保 `etcd_address` 为空：
+    如果尚未生成配置模板，先执行 `dscli generate_config -o ./`。修改 `worker_config.json`，配置 Coordinator 地址：
 
     ```json
     {
@@ -634,7 +333,7 @@ Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令�
       },
       "coordinator_address": {
         "value": "127.0.0.1:31511",
-        "description": "Address of datasystem coordinator service. Empty means coordinator mode is disabled."
+        "description": "Address of datasystem coordinator service. Required for standalone Worker startup."
       },
       "shared_memory_size_mb": {
         "value": "4096",
@@ -678,7 +377,13 @@ Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令�
 
 #### 多机部署
 
-多机部署只批量启动 Worker。请先按照[Coordinator部署](#coordinator部署)启动一个所有 Worker 均可访问的 Coordinator。
+以下示例在 `192.0.2.10:31511` 启动 Coordinator，在 `192.0.2.11` 和 `192.0.2.12` 启动 Worker。请替换为实际节点地址，并确保所有 Worker 均可访问 Coordinator。
+
+在 `192.0.2.10` 上执行以下命令，确认启动成功后再部署 Worker。
+
+```bash
+dscli start --coordinator_args --coordinator_address "192.0.2.10:31511"
+```
 
 - 通过执行 [dscli up](#dscli-up) 命令部署：
 
@@ -702,20 +407,20 @@ Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令�
             },
             "worker_config_path": "./worker_config.json",
             "worker_nodes": [
-                "127.0.0.1",
-                "127.0.0.2"
+                "192.0.2.11",
+                "192.0.2.12"
             ],
             "worker_port": 31501
         }
         ```
 
-    3. 编辑 `worker_config.json`，配置所有 Worker 使用的 Coordinator 地址，并确保 `etcd_address` 为空：
+    3. 编辑 `worker_config.json`，配置所有 Worker 使用的 Coordinator 地址：
 
         ```json
         {
             "coordinator_address": {
-                "value": "127.0.0.1:31511",
-                "description": "Address of datasystem coordinator service. Empty means coordinator mode is disabled."
+                "value": "192.0.2.10:31511",
+                "description": "Address of datasystem coordinator service. Required for standalone Worker startup."
             }
         }
         ```
@@ -728,8 +433,8 @@ Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令�
 
         ```bash
         dscli up -f ./cluster_config.json
-        # [INFO] Start worker service @ 127.0.0.1:31501 success.
-        # [INFO] Start worker service @ 127.0.0.2:31501 success.
+        # [INFO] Start worker service @ 192.0.2.11:31501 success.
+        # [INFO] Start worker service @ 192.0.2.12:31501 success.
         ```
 
     > **注意事项：**
@@ -738,35 +443,35 @@ Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令�
     > - 多机部署依赖节点间的 SSH 互信，具体操作参见[SSH互信配置](#ssh互信配置)。
     > - 所有待部署节点都需要安装 dscli，安装方法参见[dscli安装教程](#dscli安装教程)。
 
-- 通过在多个节点执行 [dscli start](#dscli-start) 命令部署。以下示例在 127.0.0.1 和 127.0.0.2 部署两个 Worker：
+- 通过在多个节点执行 [dscli start](#dscli-start) 命令部署。以下示例在 192.0.2.11 和 192.0.2.12 部署两个 Worker：
 
     ```bash
-    # 在 127.0.0.1 节点执行
-    dscli start --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
+    # 在 192.0.2.11 节点执行
+    dscli start --worker_args --worker_address "192.0.2.11:31501" --coordinator_address "192.0.2.10:31511"
 
-    # 在 127.0.0.2 节点执行
-    dscli start --worker_args --worker_address "127.0.0.2:31501" --coordinator_address "127.0.0.1:31511"
+    # 在 192.0.2.12 节点执行
+    dscli start --worker_args --worker_address "192.0.2.12:31501" --coordinator_address "192.0.2.10:31511"
     ```
 
     所有 Worker 必须连接同一个 Coordinator。如果指定 `--cluster_name`，所有 Worker 的 `--cluster_name` 也必须一致。
 
 #### 多机卸载
 
-卸载时先停止所有 Worker，最后停止 Coordinator。
+卸载时先停止所有 Worker，再在 Coordinator 所在节点执行对应的停止命令。
 
 - 通过执行 [dscli down](#dscli-down) 命令停止 Worker，然后停止 Coordinator：
 
     ```bash
     dscli down -f ./cluster_config.json
-    dscli stop --coordinator_address "127.0.0.1:31511"
+    dscli stop --coordinator_address "192.0.2.10:31511"
     ```
 
 - 通过地址分别停止 Worker，然后停止 Coordinator：
 
     ```bash
-    dscli stop --worker_address "127.0.0.1:31501"
-    dscli stop --worker_address "127.0.0.2:31501"
-    dscli stop --coordinator_address "127.0.0.1:31511"
+    dscli stop --worker_address "192.0.2.11:31501"
+    dscli stop --worker_address "192.0.2.12:31501"
+    dscli stop --coordinator_address "192.0.2.10:31511"
     ```
 
 当所有 Worker 和 Coordinator 均停止后，说明集群卸载成功。
@@ -913,8 +618,8 @@ dscli collect_log --cluster_config_path ./cluster_config.json
 
 ```bash
 # 使用命令行参数启动 Worker
-dscli start -w --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
-dscli start --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+dscli start -w --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
+dscli start --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
 
 # 使用配置文件启动 Worker
 dscli start -W worker_config.json
@@ -945,10 +650,10 @@ dscli start --coordinator_config_path coordinator_config.json
 > 例子：
 > ```bash
 > # 绑定到 NUMA 节点 0 的 CPU，并优先在 NUMA 节点 1 分配内存
-> dscli start --cpunodebind 0 --preferred 1 --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+> dscli start --cpunodebind 0 --preferred 1 --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
 >
 > # 在 NUMA 节点 0-7 间交错分配内存（多 NUMA 节点、大共享内存场景，如 KV Pool）
-> dscli start --interleave 0-7 --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+> dscli start --interleave 0-7 --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
 > ```
 >
 > `--interleave` 的取值遵循 numactl 节点语法，支持单个节点（`0`）、列表（`0,1,2`）、范围（`0-7`）以及 `all`。跨全部 NUMA 节点交错分配可避免大块共享内存集中占用单个节点导致内存不均，建议在 Worker 共享内存较大（如 `shared_memory_size_mb` 取值较高）时使用。
@@ -966,7 +671,7 @@ dscli start --coordinator_config_path coordinator_config.json
 >
 > 例子：
 > ```bash
-> dscli start --enable_ums --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+> dscli start --enable_ums --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
 > ```
 
 > **jemalloc profiling 注意事项**：
@@ -1118,18 +823,17 @@ dscli stop --worker_address 127.0.0.1:31501 --timeout 10
 
 `dscli query` 通过只读接口查询协调后端，并在命令行进程本地完成拓扑解码、健康状态派生、
 哈希区间计算和 key 路由。命令不会读取 `worker_config.json`，也不会自动探测后端类型；
-用户必须显式传入 ETCD 或 Coordinator 地址。
+用户必须显式传入 Coordinator 地址。
 Coordinator 使用与服务部署相同的基础地址，查询客户端经 brpc 传输与 Coordinator 通信。
 `--coordinator_address` 支持逗号分隔的 `host:port` 列表，用于多实例 Coordinator 部署场景；查询客户端会经由
 Coordinator Discovery 解析全部地址并路由到当前 Leader，格式与 Worker 侧 `coordinator_address` 一致。
 整条命令使用固定 5 秒超时，stdout 只输出一个 JSON 对象。
-当前 ETCD 查询仅支持未启用认证和 TLS 的集群。
 
-查询 ETCD 集群节点：
+查询集群节点：
 
 ```bash
 dscli query cluster \
-  --etcd_address 192.0.2.10:2379,192.0.2.11:2379 \
+  --coordinator_address 192.0.2.10:31511,192.0.2.11:31511 \
   --cluster_name cluster-a
 ```
 
@@ -1224,18 +928,17 @@ metadata）。因此命令默认检查 membership key 是否仍然存在，只�
 对于仍在线的 address，必须显式传入 `--force` 才会执行清理；`--dry-run` 可预览将要清理的
 address 而不实际执行任何删除。
 
-与 `dscli query` 一样，命令不读取 `worker_config.json`，用户必须显式传入 ETCD 或 Coordinator 地址。
-当前 ETCD 清理仅支持未启用认证和 TLS 的集群。
+与 `dscli query` 一样，命令不读取 `worker_config.json`，用户必须显式传入 Coordinator 地址。
 
 topologyTable 的更新通过 CAS 完成，不会与 topology controller 的 CAS 写竞争。tasks 和
 scale-in-metadata-done 等派生记录不由 CLI 直接删除，而是由 controller 的 Janitor 在
 topologyTable version 推进后自动清理。
 
-清理 ETCD 后端的残留 worker：
+清理指定集群中的残留 worker：
 
 ```bash
 dscli delete cluster \
-  --etcd_address 192.0.2.10:2379 \
+  --coordinator_address 192.0.2.10:31511 \
   --worker_address 192.0.2.20:31501 \
   --worker_address 192.0.2.21:31501
 ```
@@ -1252,7 +955,7 @@ dscli delete cluster \
 
 ```bash
 dscli delete cluster \
-  --etcd_address 192.0.2.10:2379 \
+  --coordinator_address 192.0.2.10:31511 \
   --worker_address 192.0.2.20:31501 \
   --dry-run
 ```
@@ -1261,7 +964,7 @@ dscli delete cluster \
 
 ```bash
 dscli delete cluster \
-  --etcd_address 192.0.2.10:2379 \
+  --coordinator_address 192.0.2.10:31511 \
   --worker_address 192.0.2.20:31501 \
   --force
 ```
@@ -1406,7 +1109,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 按部署规划重新启动。
 
 `worker_config.json` 包含 datasystem_worker 的命令行参数相关配置项。启动 Worker 时，必须在
-`coordinator_address` 和 `etcd_address` 中配置且仅配置一个集群管理后端。
+`coordinator_address` 中填写已部署的 Coordinator 地址。
 
 > **注意事项：**
 >
@@ -1445,7 +1148,8 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 | shared_memory_worker_port | int | `0` | 否 | 指定用于共享内存 FD 传输的 SCMTCP 监听端口；当值为非 0 时，datasystem-worker 会在该端口监听连接 ，要求内核支持 SCMTCP 且端口未被占用，否则 worker 启动失败。客户端与 worker 在同一节点时，客户端会使用该通道传递共享内存描述符。 |
 | unix_domain_socket_dir | string | `"./datasystem/uds"` | 否 | 配置 Unix Domain Socket (UDS) 文件的存储目录。UDS 路径总长度受内核限制，建议目录路径不超过80个字符。该目录将挂载到宿主机同名目录，请确保容器具备宿主机同名目录的操作权限 |
 | worker_address | string | `"127.0.0.1:31501"` | 否 | datasystem_worker IP地址，格式为：ip:port, 例如：127.0.0.1:31501 |
-| coordinator_address | string | `""` | 否 | Coordinator 服务地址，格式为 `host:port`；使用 Coordinator 集群管理方式时必须配置 |
+| coordinator_address | string | `""` | 否 | 独立启动 Worker 时必填。多个 Coordinator 地址以逗号分隔，例如 `192.0.2.10:31511,192.0.2.11:31511` |
+| host_id_env_name | string | `""` | 否 | 用于读取当前节点 `host_id` 的环境变量名。配置后，Worker 向 Coordinator 注册时会同时上报 `host_id`，供客户端按同节点策略优先选择 worker。使用 `dscli up` 启动 worker 时，会自动以集群配置中对应节点的地址注入该环境变量，无需再在节点登录 shell 中另行导出 |
 | kv_events_config | string | `""` | 否 | KV event publisher JSON 配置。为空表示关闭该功能；非空时需要填写 JSON 对象字符串，字段说明参见[表1](#table_kv_events_config)。例如：`{"bind_endpoint":"tcp://0.0.0.0:5557","backend_id":"worker-0"}` |
 | oc_thread_num | int | `32` | 否 | 配置服务端用于处理对象/KV缓存的业务线程数 |
 | enable_sched_runtime | bool | `true` | 否 | 是否允许指定 worker 线程设置 Linux 调度 runtime。当前仅用于 URMA JFC poll 线程；设置为 `false` 时保留线程继承的调度参数且不调用 `sched_setattr`。 |
@@ -1472,21 +1176,6 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 | queue_capacity | uint32 | `65536` | 否 | 待发布事件队列的最大事件数，必须大于 `0`；队列满时新增事件会被丢弃。 |
 
 `kv_events_config` 为空时 KV event publisher 保持关闭。配置为非空 JSON 对象时，字段类型、必填字段和取值校验全部通过后自动启用；校验失败时保持关闭并记录错误日志。`enabled` 是内部派生状态，不是 JSON 配置字段。
-
-#### ETCD相关配置
-
-| 配置项 | 类型 | 默认值 | 是否支持动态修改 | 描述 |
-|-----|------|---------|-----|-------------|
-| etcd_address | string | `""` | 否 | ETCD 服务端访问地址，格式为：ip:port, 例如：127.0.0.1:23456 |
-| enable_etcd_auth | bool | `false` | 否 | 是否启用 ETCD 认证 |
-| etcd_ca | string | `""` | 否 | CA明文证书，使用Base64编码 |
-| etcd_cert | string | `""` | 否 | 客户端明文证书，使用Base64转码 |
-| etcd_key | string | `""` | 否 | 客户端私钥。需进行Base64转码，是否加密取决于是否设置了密码短语 |
-| etcd_username | string | `""` | 否 | ETCD鉴权用户名。仅在ETCD开启用户名/密码鉴权时需要配置 |
-| etcd_password | string | `""` | 否 | ETCD鉴权密码。仅在ETCD开启用户名/密码鉴权时需要配置 |
-| etcd_passphrase_path | string | `""` | 否 | 密码短语的值，需加密并进行Base64转码 |
-| etcd_target_name_override | string | `""` | 否 | 设置用于SSL主机名校验的ETCD目标名称覆盖。该配置值应与TLS证书的Subject Alternate Names（主题备用名称）中的DNS内容保持一致 |
-| host_id_env_name | string | `""` | 否 | 用于读取当前节点 `host_id` 的环境变量名。配置后，worker 在注册到 ETCD 时会同时上报 `host_id`，供客户端按同节点策略优先选择 worker。使用 `dscli up` 启动 worker 时，会自动以集群配置中对应节点的地址注入该环境变量，无需再在节点登录 shell 中另行导出 |
 
 #### Spill相关配置
 
@@ -1625,13 +1314,12 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 |-----|------|---------|-----|-------------|
 | client_reconnect_wait_s | int | `10` | 是 | 客户端断链重连最大等待时间（单位为秒） |
 | client_dead_timeout_s | int | `120` | 否 | 客户端存活检测最大时间间隔（单位为秒）, client_dead_timeout_s >= 3 |
-| node_timeout_s | int | `60` | 否 | 服务端节点超时（秒），并决定成员管理 keepalive 续约间隔（ETCD lease 续约与 coordinator 成员 keepalive 共用同一派生值）；有效下限为 3，不合法时进程启动失败 |
+| node_timeout_s | int | `60` | 否 | 服务端节点超时（秒），并决定成员管理 keepalive 续约间隔；有效下限为 3，不合法时进程启动失败 |
 | node_dead_timeout_s | int | `300` | 是 | 服务端节点存活检测最大时间间隔（单位为秒），当节点超过存活检测最大时间间隔后仍未恢复心跳，会被标记为死亡节点；该值必须大于 `node_timeout_s` 且不小于 3，不合法时进程启动失败，动态修改非法值时该次更新被整批拒绝（动态修改仅 worker 进程生效；coordinator 进程不支持该参数动态更新，需重启生效） |
 | enable_reconciliation | bool | `false` | 否 | 当节点重启时是否启用全局引用计数对账功能；仅使用 KVClient 的场景无需开启，使用 ObjectClient 全局引用计数时需显式设置为 `true` |
 
 `node_timeout_s` 与 `node_dead_timeout_s` 的有效下限均为 3，且 `node_dead_timeout_s` 必须大于
-`node_timeout_s`；参数不合法时进程**启动直接失败，不做自动调整**。节点成员管理 keepalive（ETCD lease
-续约与 coordinator 成员 keepalive）按 `clamp(node_timeout_s * 1000 / 3, 100, 5000)`（毫秒）自动计算。
+`node_timeout_s`；参数不合法时进程**启动直接失败，不做自动调整**。Coordinator 成员 keepalive 间隔按 `clamp(node_timeout_s * 1000 / 3, 100, 5000)`（毫秒）自动计算。
 新建集群的哈希环固定为每个 Worker 分配 32 个 token；已有集群继续使用 topology 中
 持久化的 token 数。
 死亡节点写保护、隔离和被动缩容始终启用，不再提供关闭开关。

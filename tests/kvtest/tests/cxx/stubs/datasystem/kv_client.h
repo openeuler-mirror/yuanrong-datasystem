@@ -230,11 +230,5 @@ private:
 };
 
 struct ConnectOptions {};
-struct ServiceDiscoveryOptions {};
-class ServiceDiscovery {
-public:
-    ServiceDiscovery(const ServiceDiscoveryOptions &) {}
-    Status Init() { return Status::OK(); }
-};
 
 }  // namespace datasystem

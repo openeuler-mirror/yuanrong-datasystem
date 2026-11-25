@@ -50,7 +50,7 @@ public:
         // AdmissionReject* tests (below) are skipped: the dispatch-path inject
         // they relied on has no brpc equivalent.
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = FormatString(" -shared_memory_size_mb=500 -v=2");
     }
 };

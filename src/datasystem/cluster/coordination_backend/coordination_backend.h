@@ -20,16 +20,36 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "datasystem/cluster/membership/membership_types.h"
-#include "datasystem/common/kvstore/etcd/etcd_watch.h"
-#include "datasystem/common/kvstore/etcd/grpc_session.h"
 #include "datasystem/common/kvstore/kv_store.h"
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/utils/status.h"
+
+namespace datasystem {
+
+inline constexpr int64_t WATCH_FROM_NOW = -1;
+inline constexpr int32_t SEND_RPC_TIMEOUT_MS_DEFAULT = 50'000;
+
+struct RangeSearchResult {
+    std::string key;
+    std::string value;
+    int64_t modRevision = 0;
+    int64_t version = 0;
+    std::string coordinatorId{};
+
+    std::string ToString() const
+    {
+        std::ostringstream s;
+        s << "key: " << key << ", mod_revision: " << modRevision << ", version: " << version;
+        return s.str();
+    }
+};
+}  // namespace datasystem
 
 namespace datasystem::cluster {
 
@@ -44,7 +64,7 @@ constexpr int DEFAULT_COORDINATION_DELETE_TIMEOUT_MS = 3'000;
 enum class CoordinationEventType : uint8_t { UNSPECIFIED = 0, PUT, DELETE, RESET };
 
 /**
- * @brief Backend watch event. Validated ETCD and identity-bound Coordinator exact PUT events carry authoritative
+ * @brief Backend watch event. Identity-bound Coordinator exact PUT events carry authoritative
  *        values; RESET and other backend events are doorbells.
  */
 struct CoordinationEvent {
@@ -53,7 +73,7 @@ struct CoordinationEvent {
     std::string value;
     int64_t version = 0;
     int64_t revision = 0;
-    std::string sourceAuthorityId;
+    std::string sourceAuthorityId{};
     int64_t sourceWatchId = 0;
 
     /**
@@ -147,7 +167,7 @@ public:
      * @param[in] tableName Logical table name.
      * @param[in] key Exact relative key.
      * @param[in] knownModRevision Exact-key revision already held by the caller.
-     * @param[in] knownCoordinatorId Coordinator that supplied the cached revision; empty for ETCD.
+     * @param[in] knownCoordinatorId Coordinator that supplied the cached revision.
      * @param[out] res Response authority; value and revision are valid when changed.
      * @param[out] unchanged Whether the key still has knownModRevision.
      * @param[in] timeoutMs Operation timeout in milliseconds.

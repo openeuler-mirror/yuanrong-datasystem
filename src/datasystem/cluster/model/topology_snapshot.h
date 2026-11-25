@@ -60,7 +60,7 @@ public:
      * @param[in] canonicalDigest Digest of canonical topology bytes.
      * @param[in] hostIds Worker-address to host-id map carried from the membership table; empty when unknown.
      * @param[in] hostIdsKnown Whether the hostId map is known, including a successfully read empty map.
-     * @param[in] coordinatorId Coordinator that supplied authorityRevision; empty for ETCD.
+     * @param[in] coordinatorId Coordinator that supplied authorityRevision.
      * @param[out] snapshot New snapshot; unchanged on failure.
      * @return K_OK on success; K_INVALID for illegal state or evidence.
      */

@@ -18,7 +18,6 @@ GLM-5 单实例部署所需的软硬件环境依赖如下：
 | [vllm-ascend Docker 镜像](#获取与运行基础环境) | "vllm-ascend:0.18.0rc1" | 提供包含 vLLM、CANN 等预配置的容器运行环境 |
 | [GLM-5 模型](#获取与运行基础环境) | - | 智能体应用设计的高效推理模型权重 |
 | [openYuanrong datasystem](#安装-openyuanrong-datasystem) | - | 提供 KV Cache 外部存储与复用的核心组件 |
-| etcd | 3.5 | Datasystem 集群与节点管理依赖组件 |
 :::
 :::{tab-item} 配置方案二：Atlas A2
 | 软硬件名称 | 版本/规格 | 作用 |
@@ -27,7 +26,6 @@ GLM-5 单实例部署所需的软硬件环境依赖如下：
 | [vllm-ascend Docker 镜像](#获取与运行基础环境) | "vllm-ascend:0.18.0rc1" | 提供包含 vLLM、CANN 等预配置的容器运行环境 |
 | [GLM-5 模型](#获取与运行基础环境) | - | 智能体应用设计的高效推理模型权重 |
 | [openYuanrong datasystem](#安装-openyuanrong-datasystem) | - | 提供 KV Cache 外部存储与复用的核心组件 |
-| etcd | 3.5 | Datasystem 集群与节点管理依赖组件 |
 :::
 ::::
 
@@ -166,10 +164,10 @@ pip install openyuanrong-datasystem
 python -c "import yr.datasystem; print('Yuanrong Datasystem 安装成功')"
 ```
 ## 部署openYuanrong datasystem
-本教程为单实例部署方式，etcd 和 Datasystem Worker 均在 vLLM-Ascend 容器内启动。
+本教程为单实例部署方式，Coordinator 和 Datasystem Worker 均在 vLLM-Ascend 容器内启动。
 ### 启动 Yuanrong 服务
 
-在每个节点上部署都需要启动 etcd 和 Datasystem Worker，如果是双机部署需要连接同一个etcd。
+先在 Coordinator 节点运行脚本，确认启动成功后再在其余节点运行。所有节点的 `COORDINATOR_IP` 和 `COORDINATOR_PORT` 必须相同。
 
 创建启动脚本 `run_yr.sh`：
 
@@ -178,63 +176,40 @@ python -c "import yr.datasystem; print('Yuanrong Datasystem 安装成功')"
 
 # 配置参数
 export HOST_IP="<您的节点IP地址>"
-export ETCD_IP="${HOST_IP}"
+export COORDINATOR_IP="<Coordinator节点IPv4>"
 export WORKER_PORT=18481
-export ETCD_PORT="${ETCD_PORT}"
+export COORDINATOR_PORT=31511
 export SHM_SIZE=512000
 export NODE_TIMEOUT=30
 export NODE_DEAD_TIMEOUT=60
 export WORKER_PROBE_PATH=/workspace/worker
 
-# 启动 etcd（单实例模式）
-etcd \
-  --name etcd-single \
-  --data-dir /tmp/etcd-data \
-  --listen-client-urls http://0.0.0.0:${ETCD_PORT} \
-  --advertise-client-urls http://${ETCD_IP}:${ETCD_PORT} \
-  --listen-peer-urls http://0.0.0.0:2380 \
-  --initial-advertise-peer-urls http://${ETCD_IP}:2380 \
-  --initial-cluster etcd-single=http://${ETCD_IP}:2380 \
-  > /tmp/etcd.log 2>&1 &
-
-# 等待 etcd 启动
-sleep 3
-
-# 验证 etcd 是否正常运行
-etcdctl --endpoints "${ETCD_IP}:${ETCD_PORT}" put key "value"
-etcdctl --endpoints "${ETCD_IP}:${ETCD_PORT}" get key
+if [ "$HOST_IP" = "$COORDINATOR_IP" ]; then
+    dscli start -c --coordinator_address "$COORDINATOR_IP:$COORDINATOR_PORT" || exit 1
+fi
 
 # 启动 Datasystem Worker
 dscli start -w \
   --worker_address ${HOST_IP}:${WORKER_PORT} \
-  --etcd_address ${ETCD_IP}:${ETCD_PORT} \
+  --coordinator_address ${COORDINATOR_IP}:${COORDINATOR_PORT} \
   --shared_memory_size_mb ${SHM_SIZE} \
   --node_timeout_s ${NODE_TIMEOUT} \
   --node_dead_timeout_s ${NODE_DEAD_TIMEOUT} \
   --health_check_path ${WORKER_PROBE_PATH}
 
 echo "Yuanrong 服务启动完成"
-echo "etcd 日志: /tmp/etcd.log"
 ```
-如果想要使用多副本模式启动etcd：
-- [官方集群指南（Clustering Guide）](https://etcd.io/docs/v3.6/dev-guide/)
-- [Github 运维指南（Operation Guide）](https://github.com/etcd-io/etcd/blob/main/README.md)
-
 运行脚本：
 
 ```bash
 bash run_yr.sh
 ```
 
-> **参考文档**：[etcd 官方文档](https://etcd.io/docs/)，了解更多参数配置。
->
-> **生产环境建议**：上述示例为单实例部署，适用于测试和开发环境。对于可靠性要求较高的生产环境，建议部署 etcd 集群（通常 3 或 5 个节点）。集群部署请参考 [etcd 集群部署指南](https://etcd.io/docs/latest/op-guide/clustering/)。
-
 #### Datasystem Worker 参数说明
 | 参数                  | 值                            | 说明                     |
 | --------------------- | ----------------------------- | ------------------------ |
 | worker_address        | \${HOST_IP}\:${WORKER_PORT}     | Worker 服务地址和端口    |
-| etcd_address          | \${ETCD_IP}\:${ETCD_PORT}       | etcd 服务发现地址        |
+| coordinator_address          | \${COORDINATOR_IP}\:${COORDINATOR_PORT}       | Coordinator 服务发现地址        |
 | shared_memory_size_mb | ${SHM_SIZE} (512000)          | 共享内存大小（500 GB）   |
 | node_timeout_s        | ${NODE_TIMEOUT} (600)         | 节点超时时间（秒）       |
 | node_dead_timeout_s   | ${NODE_DEAD_TIMEOUT} (600000) | 节点死亡超时时间（毫秒） |
@@ -781,12 +756,12 @@ ais_bench --models vllm_api_stream_chat \
 
 ### 常见问题
 
-1. **etcd 连接失败**
+1. **Coordinator 连接失败**
 
-   确保 etcd 正在运行且可访问：
+   确保 Coordinator 正在运行且可访问：
 
    ```bash
-   etcdctl --endpoints "${ETCD_IP}:2379" endpoint health
+   dscli query cluster --coordinator_address "${COORDINATOR_IP}:${COORDINATOR_PORT}"
    ```
 
 2. **Worker 注册失败**
@@ -866,7 +841,7 @@ tail -f glm-5_yuanrong.log
 ## 参考资料
 
 - [Yuanrong Datasystem 代码仓](https://atomgit.com/openeuler/yuanrong-datasystem)
-- [etcd 文档](https://etcd.io/docs/)
+- [Coordinator 部署指南](../deployment/dscli.md#coordinator-多节点部署)
 - [vLLM Ascend 文档](https://docs.vllm.ai/projects/ascend/)
 - [GLM-5 教程](https://modelscope.cn/models/Eco-Tech/GLM-5-w4a8)
 

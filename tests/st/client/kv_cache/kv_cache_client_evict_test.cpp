@@ -49,7 +49,6 @@
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_bool(log_monitor);
 
 namespace datasystem {
@@ -65,7 +64,7 @@ public:
         opts.enableSpill = true;
         opts.workerGflagParams =
             "-shared_memory_size_mb=8 -log_monitor=true  -v=1 -spill_size_limit=" + std::to_string(maxSize_);
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 1;
         opts.numOBS = 1;
         opts.injectActions = "worker.Spill.Sync:return()";

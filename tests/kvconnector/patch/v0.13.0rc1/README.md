@@ -77,27 +77,10 @@ vLLM 可直接使用镜像自带版本，或按官方方式自行编译安装。
 pip install openyuanrong-datasystem
 ```
 
-### 2. 启动 etcd
+### 2. 启动 Coordinator
 
 ```bash
-ETCD_VERSION="v3.5.12"
-ETCD_ARCH="linux-arm64"
-wget https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}/etcd-${ETCD_VERSION}-${ETCD_ARCH}.tar.gz
-tar -xvf etcd-${ETCD_VERSION}-${ETCD_ARCH}.tar.gz
-cd etcd-${ETCD_VERSION}-${ETCD_ARCH}
-sudo cp etcd etcdctl /usr/local/bin/
-
-etcd \
-  --name etcd-single \
-  --data-dir /tmp/etcd-data \
-  --listen-client-urls http://0.0.0.0:2379 \
-  --advertise-client-urls http://0.0.0.0:2379 \
-  --listen-peer-urls http://0.0.0.0:2380 \
-  --initial-advertise-peer-urls http://0.0.0.0:2380 \
-  --initial-cluster etcd-single=http://0.0.0.0:2380 &
-
-etcdctl --endpoints "127.0.0.1:2379" put key "value"
-etcdctl --endpoints "127.0.0.1:2379" get key
+dscli start -c --coordinator_address "${COORDINATOR_IP}:31511"
 ```
 
 ### 3. 启动 Datasystem Worker
@@ -105,7 +88,7 @@ etcdctl --endpoints "127.0.0.1:2379" get key
 ```bash
 dscli start -w \
   --worker_address "${WORKER_IP}:31501" \
-  --etcd_address "${ETCD_IP}:2379" \
+  --coordinator_address "${COORDINATOR_IP}:31511" \
   --shared_memory_size_mb 20480
 ```
 

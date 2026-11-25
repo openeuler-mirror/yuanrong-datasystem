@@ -30,7 +30,6 @@
 #include "common/stream_cache/stream_common.h"
 #include "sc_client_common.h"
 #include "datasystem/common/flags/common_flags.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/metrics/res_metric_collector.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/status_helper.h"
@@ -54,7 +53,7 @@ class StreamDfxTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = WORKER_COUNT;
         opts.vLogLevel = logLevel;
         opts.workerGflagParams += FormatString(
@@ -65,6 +64,13 @@ public:
     }
 
 protected:
+    Status DelayWorkerRenewal(uint32_t index)
+    {
+        constexpr char renewal[] = "CoordinationBackend.KeepAlive.returnError";
+        RETURN_IF_NOT_OK(cluster_->SetInjectAction(WORKER, index, renewal, "1*sleep(10000)"));
+        return WaitForWorkerInjectHit(index, renewal);
+    }
+
     Status InitClient(int index, std::shared_ptr<StreamClient> &client, uint32_t timeoutMs = CONNECT_TIMEOUT_MS)
     {
         HostPort workerAddress;
@@ -170,19 +176,11 @@ protected:
         constexpr int failureProbeTimeoutSec = 2;
         const int timeoutSec =
             (2 * nodeTimeout) + failureProbeTimeoutSec + failureBatchWindowSec + waitNodeTimeout;
-        std::pair<HostPort, HostPort> etcdAddrs;
-        RETURN_IF_NOT_OK(cluster_->GetEtcdAddrs(0, etcdAddrs));
-        EtcdStore topologyDb(etcdAddrs.first.ToString());
-        RETURN_IF_NOT_OK(topologyDb.Init());
-        RETURN_IF_NOT_OK(RegisterTopologyTables(topologyDb));
         HostPort failedWorkerAddress;
         RETURN_IF_NOT_OK(cluster_->GetWorkerAddr(failedWorkerIndex, failedWorkerAddress));
-        auto waitFailureFinalized = [&topologyDb, &failedWorkerAddress]() {
-            std::string topologyBytes;
-            RETURN_IF_NOT_OK(topologyDb.Get(GetTopologyTableName(), "", topologyBytes));
+        auto waitFailureFinalized = [this, &failedWorkerAddress]() {
             ClusterTopologyPb topology;
-            CHECK_FAIL_RETURN_STATUS(topology.ParseFromString(topologyBytes), K_RUNTIME_ERROR,
-                                     "Failed to parse cluster topology");
+            RETURN_IF_NOT_OK(cluster_->ReadClusterTopology(topology));
             CHECK_FAIL_RETURN_STATUS(
                 topology.members().count(failedWorkerAddress.ToString()) == 0 && !topology.has_active_batch(),
                 K_NOT_READY, "Failure topology batch has not finalized");
@@ -215,10 +213,10 @@ protected:
         std::getline(ifs, line);
         const auto fields = Split(line, " | ");
         const size_t ignoreCount = 7;
-        // This fixture enables ETCD and stream cache, with no Spill/OBS and the default clock strategy.
+        // This fixture enables stream cache, with no Spill/OBS and the default clock strategy.
         const std::vector<ResMetricName> metricOrder = {
             ResMetricName::SHARED_MEMORY, ResMetricName::ACTIVE_CLIENT_COUNT, ResMetricName::OBJECT_COUNT,
-            ResMetricName::OBJECT_SIZE, ResMetricName::ETCD_REQUEST_SUCCESS_RATE,
+            ResMetricName::OBJECT_SIZE,
             ResMetricName::MASTER_ASYNC_TASKS_THREAD_POOL, ResMetricName::STREAM_COUNT,
             ResMetricName::STREAM_REMOTE_SEND_SUCCESS_RATE, ResMetricName::SC_LOCAL_CACHE, ResMetricName::OC_HIT_NUM,
             ResMetricName::BRPC_STREAM_LEAK_COUNT, ResMetricName::DEFERRED_CLEANUP_QUEUE_SIZE,
@@ -1383,6 +1381,7 @@ public:
         StreamDfxTest::SetClusterSetupOptions(opts);
         const uint32_t workerCount = 3;
         opts.numWorkers = workerCount;
+        opts.coordinatorGflagParams = FormatString(" -node_timeout_s=%d -node_dead_timeout_s=%d", nodeTimeout, nodeDead);
         opts.disableRocksDB = false;
     }
 };
@@ -1486,7 +1485,7 @@ TEST_F(StreamDfxHeartbeatTest, DISABLED_LEVEL1_TestWorkerToMasterTimeout)
     CheckCount(client1, streamName, 2, 2);
 
     // heartbeat timeout and node dead.
-    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "heartbeat.sleep", "1*sleep(10000)"));
+    DS_ASSERT_OK(DelayWorkerRenewal(0));
     std::this_thread::sleep_for(std::chrono::seconds(waitNodeDead));
     CheckCount(client1, streamName, 1, 1);
 
@@ -1510,6 +1509,7 @@ public:
         opts.numWorkers = workerCount;
         // Topology confirms a crashed member after node_dead_timeout_s, so keep it bounded for crash tests.
         opts.workerGflagParams = "-node_timeout_s=3 -node_dead_timeout_s=6";
+        opts.coordinatorGflagParams = opts.workerGflagParams;
         opts.disableRocksDB = false;
     }
 
@@ -1602,8 +1602,7 @@ TEST_F(StreamDfxTopoTest, DISABLED_LEVEL1_TestTopoChangeWhenWorkerTimeout)
     std::shared_ptr<Consumer> c1w1;
     DS_ASSERT_OK(CreateConsumer(client1_, streamName, "sub-w1", c1w1));
 
-    // Sleep 10s when worker 0 send heartbeat message.
-    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "heartbeat.sleep", "1*sleep(10000)"));
+    DS_ASSERT_OK(DelayWorkerRenewal(0));
     const uint32_t sleepTime = 18 * 1000;  // 18s
     auto heartBeartRecoverTime = std::chrono::system_clock::now() + std::chrono::milliseconds(sleepTime);
     std::shared_ptr<Consumer> c1w2;
@@ -1660,7 +1659,7 @@ TEST_F(StreamDfxTopoTest, DISABLED_LEVEL1_TestNotAllowDeleteStreamIfExistPending
 
     DS_ASSERT_OK(
         cluster_->SetInjectAction(ClusterNodeType::WORKER, 3, "master.SendPendingNotification", "1*sleep(10000)"));
-    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 1, "heartbeat.sleep", "1*sleep(10000)"));
+    DS_ASSERT_OK(DelayWorkerRenewal(1));
     const uint32_t sleepTime = 20 * 1000;  // 20s
     auto heartBeartRecoverTime = std::chrono::system_clock::now() + std::chrono::milliseconds(sleepTime);
 
@@ -1687,8 +1686,7 @@ TEST_F(StreamDfxTopoTest, DISABLED_TestContinueSendNotifyAfterMasterRestart)
     std::shared_ptr<Consumer> c1w1;
     DS_ASSERT_OK(CreateConsumer(client1_, "test-stream", "sub-w1", c1w1));
 
-    // Sleep 10s when worker 0 send heartbeat message.
-    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "heartbeat.sleep", "1*sleep(10000)"));
+    DS_ASSERT_OK(DelayWorkerRenewal(0));
     const uint32_t sleepTime = 20 * 1000;  // 20s
     auto heartBeartRecoverTime = std::chrono::system_clock::now() + std::chrono::milliseconds(sleepTime);
 
@@ -2040,11 +2038,14 @@ TEST_F(StreamDistDfxTopoTest, DISABLED_LEVEL1_TestWorkerExistsMetaAndStart)
     std::shared_ptr<Consumer> c1w2;
     DS_ASSERT_OK(CreateConsumer(client2_, "test-stream", "sub-w2-1", c1w2));
 
-    // Sleep 10s when worker 0 send heartbeat message.
-    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "heartbeat.sleep", "1*sleep(10000)"));
-    cluster_->ShutdownNode(ClusterNodeType::WORKER, 0);
-    DS_ASSERT_OK(cluster_->StartNode(ClusterNodeType::WORKER, 0, "-inject_actions=worker.InitRing:call()"));
-    DS_ASSERT_OK(cluster_->WaitNodeReady(ClusterNodeType::WORKER, 0));
+    DS_ASSERT_OK(DelayWorkerRenewal(0));
+    // Graceful shutdown removes the member, so the next startup would be a join instead of a restart.
+    DS_ASSERT_OK(cluster_->KillWorker(0));
+    constexpr char markReady[] = "TopologyEngine.MarkReady.beforeUpdateNodeState";
+    DS_ASSERT_OK(cluster_->StartNode(WORKER, 0, FormatString("-inject_actions=%s:1*return(K_DATA_INCONSISTENCY)",
+                                                            markReady)));
+    DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, 0));
+    DS_ASSERT_OK(WaitForWorkerInjectHit(0, markReady));
 
     std::shared_ptr<Consumer> c2w2;
     DS_ASSERT_OK(CreateConsumer(client2_, "test-stream", "sub-w2-2", c2w2));
@@ -2458,7 +2459,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = numWorkers_;
-        opts.numEtcd = numEtcd_;
+        opts.numCoordinators = numCoordinators_;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
 
@@ -2491,7 +2492,7 @@ protected:
 
     // Cluster config
     int numWorkers_ = 3;
-    int numEtcd_ = 1;
+    int numCoordinators_ = 1;
 };
 
 TEST_F(StreamDfxWorkerCrashMPSC, CrossNodeProducerWorkerCrash)

@@ -57,6 +57,7 @@ ds_cc_library(
         "worker_worker_oc_api.h",
     ],
     deps = [
+        "//src/datasystem/common/signal",
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/metrics:common_metrics",
         "//src/datasystem/common/rpc:mem_view",
@@ -282,8 +283,6 @@ ds_cc_library(
         "//src/datasystem/common/iam:common_iam",
         "//src/datasystem/common/immutable_string",
         "//src/datasystem/common/inject:common_inject",
-        "//src/datasystem/common/kvstore/etcd:etcd_constants",
-        "//src/datasystem/common/kvstore/etcd:etcd_store",
         "//src/datasystem/common/l2cache:l2_storage",
         "//src/datasystem/common/l2cache:persistence_api_header",
         "//src/datasystem/common/log:common_log",
@@ -433,6 +432,7 @@ ds_cc_library(
     ],
     deps = [
         "//src/datasystem/common/rpc:api_deadline",
+        "//src/datasystem/common/signal",
         "//src/datasystem/common/util:raii",
         "//src/datasystem/common/util:request_context",
         "//src/datasystem/worker:metadata_route_resolver",
@@ -490,6 +490,7 @@ ds_cc_library(
         "worker_master_oc_api.h",
     ],
     deps = [
+        "//src/datasystem/common/signal",
         ":worker_master_oc_api_header",
         "//src/datasystem/common/rpc:brpc_status_util",
         "//src/datasystem/common/ak_sk:ak_sk_manager",

@@ -216,6 +216,8 @@ public:
 
 class RpcStubCacheMgr {
 public:
+    RpcStubCacheMgr() = default;
+
     /**
      * @brief Singleton mode, obtaining instance.
      * @return Instance of RpcStubCacheMgr.
@@ -287,8 +289,6 @@ protected:
     using RpcStubCacheCreateFunc = std::function<Status(const HostPort &hostPort, std::shared_ptr<RpcStubBase> &)>;
 
     using RpcStubCreators = std::unordered_map<StubType, RpcStubCacheCreateFunc>;
-
-    RpcStubCacheMgr() = default;
 
     /**
      * @brief Init stub creators.

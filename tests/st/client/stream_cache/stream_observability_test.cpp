@@ -84,7 +84,7 @@ std::string StreamObservabilityTest::streamName_ = "stream";
 
 void StreamObservabilityTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = NUM_WORKER;
     opts.workerGflagParams = " -page_size=" + std::to_string(PAGE_SIZE)
                              + " -log_monitor=true -log_monitor_interval_ms=2000 -shared_memory_size_mb=64";
@@ -132,10 +132,10 @@ void StreamObservabilityTest::GetResMonitorLogInfo(int index, const std::string 
     std::getline(ifs, line);
     const auto fields = Split(line, " | ");
     const size_t ignoreCount = 7;
-    // This fixture enables ETCD and stream cache, with no Spill/OBS and the default clock strategy.
+    // This fixture enables stream cache, with no Spill/OBS and the default clock strategy.
     const std::vector<ResMetricName> metricOrder = {
         ResMetricName::SHARED_MEMORY, ResMetricName::ACTIVE_CLIENT_COUNT, ResMetricName::OBJECT_COUNT,
-        ResMetricName::OBJECT_SIZE, ResMetricName::ETCD_REQUEST_SUCCESS_RATE,
+        ResMetricName::OBJECT_SIZE,
         ResMetricName::MASTER_ASYNC_TASKS_THREAD_POOL, ResMetricName::STREAM_COUNT,
         ResMetricName::STREAM_REMOTE_SEND_SUCCESS_RATE, ResMetricName::SC_LOCAL_CACHE, ResMetricName::OC_HIT_NUM,
         ResMetricName::BRPC_STREAM_LEAK_COUNT, ResMetricName::DEFERRED_CLEANUP_QUEUE_SIZE,
@@ -320,7 +320,7 @@ public:
 
 void StreamYrObservabilityTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = NUM_WORKER;
     opts.workerGflagParams = " -page_size=" + std::to_string(PAGE_SIZE)
                              + " -log_monitor=true -log_monitor_interval_ms=100 -log_monitor_exporter=yr_file_exporter";

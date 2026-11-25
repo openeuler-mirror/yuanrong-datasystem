@@ -4,7 +4,6 @@ METRIC_DESCRIPTION(SPILL_HARD_DISK,{"SPACE_USAGE":{"description": "The total siz
 METRIC_DESCRIPTION(ACTIVE_CLIENT_COUNT, {"ACTIVE_CLIENT_COUNT":{"description":"The size of client", "unit": "pcs"}})
 METRIC_DESCRIPTION(OBJECT_COUNT,{"OBJECT_COUNT":{"description":"The num of object", "unit" : "pcs"}})
 METRIC_DESCRIPTION(OBJECT_SIZE,{"OBJECT_SIZE":{"description": "Total size of all object", "unit":"Byte"}})
-METRIC_DESCRIPTION(ETCD_REQUEST_SUCCESS_RATE,{"SUCCESS_RATE":{"description" : "Success rate of etcd request", "unit":"rate"}})
 METRIC_DESCRIPTION(OBS_REQUEST_SUCCESS_RATE,{"SUCCESS_RATE":{"description" : "Success rate of obs request", "unit":"rate"}})
 METRIC_DESCRIPTION(MASTER_ASYNC_TASKS_THREAD_POOL,{"IDLE_NUM":{"description" : "Number of master service asynchronous idle threads", "unit": "pcs"},"CURRENT_TOTAL_NUM":{"description" : "Number of master service asynchronous threads running tasks", "unit":"pcs"},"MAX_THREAD_NUM":{"description" : "Max master service asynchronous thread size", "unit":"pcs"}, "WAITING_TASK_NUM":{"description" : "Num of master service asynchronous waiting threads", "unit": "pcs"}, "THREAD_POOL_USAGE":{"description" : "master service asynchronous threads utilization. Calculation formula currentTotalNum/MaxThreadNum", "unit":"%"}})
 METRIC_DESCRIPTION(STREAM_COUNT,{"STREAM_COUNT":{"description" : "The num of Stream", "unit":"pcs"}})

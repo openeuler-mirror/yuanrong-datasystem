@@ -27,7 +27,6 @@ namespace datasystem::client::cluster_query {
 
 struct ClusterQueryOptions {
     std::string clusterName;
-    std::string etcdAddress;
     std::string coordinatorAddress;
 };
 

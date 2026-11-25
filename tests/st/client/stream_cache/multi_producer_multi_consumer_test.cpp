@@ -89,7 +89,7 @@ public:
     // Called by Base class SetUp
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         if (inputParas_.pageSize > 0) {
             opts.workerGflagParams = " -page_size=" + std::to_string(inputParas_.pageSize);
         }
@@ -367,7 +367,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = numWorkers;
-        opts.numEtcd = numEtcd;
+        opts.numCoordinators = numCoordinators;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
 
@@ -642,7 +642,7 @@ protected:
 
     // cluster config
     int numWorkers = 3;
-    int numEtcd = 1;
+    int numCoordinators = 1;
 };
 
 // these testsuites test all scenarios in one testcase, 1 worker, 2 worker and 3 worker

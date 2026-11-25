@@ -40,7 +40,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.workerGflagParams = " -authorization_enable=true ";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
 

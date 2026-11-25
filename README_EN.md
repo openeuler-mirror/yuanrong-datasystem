@@ -68,14 +68,14 @@ openYuanrong DataSystem consists of three components:
 
 - **worker**: Core component of openYuanrong DataSystem, responsible for allocating and managing DRAM/SSD resources and metadata, providing distributed multi-level caching capabilities.
 
-- **Cluster management**: Relies on ETCD for node discovery/health detection, supporting fault recovery and online scaling.
+- **Cluster management**: Relies on Coordinator for node discovery/health detection, supporting fault recovery and online scaling.
 
 ![](./docs/source_zh_cn/images/deployment_en.png)
 
 Deployment view of openYuanrong DataSystem is shown in the figure above:
 
-- ETCD must be deployed for cluster management.
-- A worker process must be deployed on each node and registered with ETCD.
+- Coordinator must be deployed for cluster management.
+- A worker process must be deployed on each node and registered with Coordinator.
 - SDK is integrated into user processes and communicates with the local node's worker.
 
 Data transmission protocols between components:
@@ -139,13 +139,12 @@ To install openYuanrong DataSystem via source code compilation, please refer to 
 
 #### Process Deployment
 
-- Prepare ETCD
+- Prepare Coordinator
 
-  The cluster management of openYuanrong DataSystem relies on ETCD. Please start a single-node ETCD instance in the background first (example port 2379):
+  The cluster management of openYuanrong DataSystem relies on Coordinator. Please start a single-node Coordinator instance in the background first (example port 31511):
 
   ```bash
-  etcd --listen-client-urls http://0.0.0.0:2379 \
-       --advertise-client-urls http://localhost:2379 &
+  dscli start -c --coordinator_address "127.0.0.1:31511"
   ```
 
 - One-click Deployment
@@ -153,20 +152,21 @@ To install openYuanrong DataSystem via source code compilation, please refer to 
   After installing the full openYuanrong DataSystem distribution, you can use the bundled `dscli` command-line tool to complete the cluster deployment with one command. Start a server process listening on port 31501:
 
   ```bash
-  dscli start -w --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+  dscli start -w --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
   ```
 
 - One-click Uninstall
 
   ```bash
   dscli stop --worker_address "127.0.0.1:31501"
+  dscli stop --coordinator_address "127.0.0.1:31511"
   ```
 
 For more deployment parameters and methods, please refer to the documentation: [openYuanrong DataSystem Process Deployment](./docs/source_zh_cn/deployment/deploy.md#process-deployment)
 
 #### Kubernetes Deployment
 
-openYuanrong DataSystem also provides a containerized deployment method based on Kubernetes. Before deployment, ensure the Kubernetes cluster, Helm, and an accessible ETCD cluster are ready.
+openYuanrong DataSystem also provides a containerized deployment method based on Kubernetes. Before deployment, ensure the Kubernetes cluster, Helm, and an accessible Coordinator cluster are ready.
 
 - Obtain the Helm Chart Package
 
@@ -190,9 +190,9 @@ openYuanrong DataSystem also provides a containerized deployment method based on
     images:
       datasystem: "openyuanrong-datasystem:0.5.0"
       
-    etcd:
-      # ETCD cluster address
-      etcdAddress: "127.0.0.1:2379"
+    coordinator:
+      # Coordinator cluster address
+      coordinatorAddress: "127.0.0.1:31511"
   ```
 
 - Cluster Deployment

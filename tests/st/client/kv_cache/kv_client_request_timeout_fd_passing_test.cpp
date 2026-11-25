@@ -81,7 +81,7 @@ public:
         // enableLocalCache stays at its ConnectOptions default (true), so a Get takes the legacy
         // SHM fd-passing path: MmapManager::ReceiveAndMmapClientFds -> GetClientFd -> RecvFdAfterNotify.
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=256";
     }
 };

@@ -177,9 +177,9 @@ Python 反例测试还构造仅提供 mallctl、不接管 malloc/free 的 DSO，
 
 ```bash
 # 启动依赖
-etcd &
+dscli start -c --coordinator_address 127.0.0.1:31511
 mkdir -p /tmp/ds_worker && cd /tmp/ds_worker
-dscli start -w --worker_address 127.0.0.1:31501 --etcd_address 127.0.0.1:2379
+dscli start -w --worker_address 127.0.0.1:31501 --coordinator_address 127.0.0.1:31511
 
 # 运行
 cd tests/kvtest/output
@@ -201,7 +201,7 @@ curl -X POST http://127.0.0.1:9000/stop
 # 本地 Set 吞吐基线（8线程，5轮）
 cat > config/bench.json << 'EOF'
 {
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9000,
   "test_mode": "set_local",
   "worker_memory_mb": 4096,

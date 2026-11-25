@@ -24,7 +24,6 @@
   - `src/datasystem/common/shared_memory/CMakeLists.txt`
   - `src/datasystem/common/memory/CMakeLists.txt`
   - `src/datasystem/common/kvstore/CMakeLists.txt`
-  - `src/datasystem/common/kvstore/etcd/CMakeLists.txt`
   - `src/datasystem/common/kvstore/rocksdb/CMakeLists.txt`
   - `src/datasystem/common/log/CMakeLists.txt`
   - `src/datasystem/common/metrics/CMakeLists.txt`
@@ -57,7 +56,7 @@
 | `flags`                 | flag registration, validators, dynamic update                     | `common_flag_define.cpp` + `common_flags_validate.cpp` own definitions/validators (incl. strict `ValidateNodeTimeoutFlags`: `node_timeout_s >= 3`, `node_dead_timeout_s >= 3` and `> node_timeout_s`, enforced at worker/coordinator startup; these strict helpers live in `common_flags_strict.cpp`, a TU free of `DS_DEFINE_validator` registrations — never reference non-registration symbols of `common_flags_validate.cpp` from code linked into another shared library: static archives are pulled per object file and would drag all flag-validator static initializers (e.g. `encrypt_kit`) into that .so, crashing during early static init before logging is ready; `common_flags_strict.cpp` also hosts validator implementations shared by registrations and explicit checks (`ValidateSampleRateRange`, `ValidateOptionalLogName`) plus `ValidateCommonStartupFlags()`, which entries that cannot rely on registrar linkage (embedded `libdatasystem_coordinator.so` hosts) call at startup instead — such entries also re-register these validators before parsing config so rejection is atomic (same-function re-registration is a silent no-op where the registrar ran); extend it whenever a shared-runtime-consumed flag gains a validation rule); `DynamicFlagConfig::UpdateFlagParameter` is all-or-nothing (dry-run pre-validation of the whole batch, then commit; per-batch updated/skipped/failed summary log; batch rejection rolls nothing forward); the dynamically-modifiable inventory comes from `DS_DEFINE_*_dynamic` registrations, queryable via `FlagManager::GetModifiableFlagNames()` (guarded by a UT snapshot), mirrored in the k8s `datasystem.config` template (`configmap.yaml`) and the dscli dynamic-parameter doc table |
 | `shared_memory`         | shared-memory allocator, arena, mmap abstractions         | builds `common_shared_memory` and `common_shm_unit_info`                             |
 | `memory`                | reusable process-memory diagnostics                                               | builds `jemalloc_stats_bvar`; roles link and own it explicitly                       |
-| `kvstore`               | metadata/backend storage families                                                | split into `etcd`, `rocksdb`                                            |
+| `kvstore`               | metadata/backend storage families                                                | local RocksDB storage                                                  |
 | `log`                   | logging, access recording, tracing, failure handling                             | builds `common_log`                                                                  |
 | `metrics`               | resource metrics and exporters                                                   | builds `common_metrics` and exporter base                                            |
 | `rdma`                  | fast transport wrappers and optional URMA/RDMA support                           | conditional build based on feature flags                                             |
@@ -112,10 +111,7 @@ Detailed follow-up docs now exist for:
 ## Storage And Metadata Backends
 
 - Verified:
-  - `kvstore` has two current backend families:
-    - `etcd`
-    - `rocksdb`
-  - ETCD layer provides store, keep-alive, watch, health, and gRPC session pieces.
+  - `cluster/coordination_backend` handles membership leases and watches through Coordinator.
   - RocksDB layer provides local persistent store and replica-related components.
 
 ## Transport And Memory Notes
@@ -432,7 +428,7 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
   - backend changes in `kvstore` can influence cluster coordination, metadata, and recovery behavior.
 - Useful debugging orientation:
   - if a problem spans modules, check whether the common layer is the real coupling point before blaming business logic;
-  - if a bug touches ETCD or RocksDB persistence, keep `common-infra` and `cluster-management` docs open together.
+  - if a bug touches Coordinator or RocksDB persistence, keep `common-infra` and `cluster-management` docs open together.
 
 ## Recommended Next Split
 

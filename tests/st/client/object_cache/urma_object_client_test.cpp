@@ -34,7 +34,6 @@
 #include "datasystem/cluster/repository/topology_key_helper.h"
 #include "datasystem/common/immutable_string/immutable_string_pool.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/log_manager.h"
 #include "datasystem/common/log/logging.h"
 #include "datasystem/common/object_cache/ub_health_summary_codec.h"
@@ -146,7 +145,7 @@ public:
         std::string caseName;
         GetCurTestName(suiteName, caseName);
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         const bool routedWarmup = caseName == "ClientInitWarmsRoutedMetaOwnerSetGet";
         opts.workerConfigs.emplace_back(HOST_IP, GetFreePort());
         opts.workerConfigs.emplace_back(HOST_IP, GetFreePort());
@@ -1458,7 +1457,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerConfigs.emplace_back(HOST_IP, GetFreePort());
         opts.workerConfigs.emplace_back(HOST_IP, GetFreePort());
         for (const auto &addr : opts.workerConfigs) {
@@ -2300,7 +2299,6 @@ protected:
         std::shared_ptr<KVClient> source;
         std::shared_ptr<KVClient> localRequester;
         std::shared_ptr<KVClient> globalRequester;
-        std::unique_ptr<EtcdStore> store;
         HostPort sourceWorker;
         UbHealthSummary failedSummary;
         std::string table;
@@ -2309,14 +2307,14 @@ protected:
         uint64_t providerRequests = 0;
     };
 
-    void WaitForLeaseSummary(EtcdStore &store, const std::string &table, const HostPort &worker, bool writable,
+    void WaitForLeaseSummary(const std::string &table, const HostPort &worker, bool writable,
                              UbHealthSummary &summary)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         Status lastStatus(K_NOT_FOUND, "UB health summary was not read");
         while (std::chrono::steady_clock::now() < deadline) {
             std::string bytes;
-            lastStatus = store.Get(table, worker.ToString(), bytes);
+            lastStatus = cluster_->ReadCoordinatorValue(table + "/" + worker.ToString(), bytes);
             UbHealthSummaryPb pb;
             UbHealthSummary candidate;
             if (lastStatus.IsOk() && pb.ParseFromString(bytes)) {
@@ -2332,13 +2330,13 @@ protected:
                << ", writable=" << writable << ", lastStatus=" << lastStatus.ToString();
     }
 
-    void WaitForLeaseRemoval(EtcdStore &store, const std::string &table, const HostPort &worker)
+    void WaitForLeaseRemoval(const std::string &table, const HostPort &worker)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         Status lastStatus;
         while (std::chrono::steady_clock::now() < deadline) {
             std::string bytes;
-            lastStatus = store.Get(table, worker.ToString(), bytes);
+            lastStatus = cluster_->ReadCoordinatorValue(table + "/" + worker.ToString(), bytes);
             if (lastStatus.GetCode() == K_NOT_FOUND) {
                 return;
             }
@@ -2362,13 +2360,9 @@ protected:
         InitTestKVClient(1, scenario.localRequester);
         InitTestKVClient(2, scenario.globalRequester);
         DS_ASSERT_OK(cluster_->GetWorkerAddr(0, scenario.sourceWorker));
-        scenario.store = InitTestEtcdInstance();
-        ASSERT_NE(scenario.store, nullptr);
         std::unique_ptr<cluster::TopologyKeyHelper> keys;
         DS_ASSERT_OK(cluster::TopologyKeyHelper::Create(FLAGS_cluster_name, keys));
         scenario.table = keys->UbHealthTable();
-        const auto createRc = scenario.store->CreateTableWithExactPrefix(scenario.table, scenario.table);
-        ASSERT_TRUE(createRc.IsOk() || createRc.GetCode() == K_DUPLICATED) << createRc.ToString();
         scenario.key = NewObjectKey();
         scenario.value = GenRandomString(256 * 1024);
         DS_ASSERT_OK(scenario.source->Set(scenario.key, scenario.value));
@@ -2382,7 +2376,7 @@ protected:
         DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(
             WORKER, 0, PROVIDER_BATCH_GET_ENTER_INJECT, scenario.providerRequests));
         ASSERT_EQ(scenario.providerRequests, 1u);
-        WaitForLeaseSummary(*scenario.store, scenario.table, scenario.sourceWorker, false, scenario.failedSummary);
+        WaitForLeaseSummary(scenario.table, scenario.sourceWorker, false, scenario.failedSummary);
     }
 
     void VerifyCrossWorkerGlobalFact(Scenario &scenario)
@@ -2402,8 +2396,8 @@ protected:
         DS_ASSERT_OK(
             cluster_->SetInjectAction(WORKER, 0, UB_HEALTH_BEFORE_PUBLISH_INJECT, "return(K_RUNTIME_ERROR)"));
         WaitForWorkerInjectExecuteCount(0, UB_HEALTH_BEFORE_PUBLISH_INJECT, 1, 5000);
-        DS_ASSERT_OK(scenario.store->Delete(scenario.table, scenario.sourceWorker.ToString()));
-        WaitForLeaseRemoval(*scenario.store, scenario.table, scenario.sourceWorker);
+        DS_ASSERT_OK(cluster_->DeleteCoordinatorValue(scenario.table + "/" + scenario.sourceWorker.ToString()));
+        WaitForLeaseRemoval(scenario.table, scenario.sourceWorker);
         WaitForGlobalSummaryRefresh(1);
 
         std::string output;
@@ -2424,7 +2418,7 @@ protected:
         DS_ASSERT_OK(externalCluster->StartWorkerAndWaitReady({ 0 }, 20));
 
         UbHealthSummary restartedSummary;
-        WaitForLeaseSummary(*scenario.store, scenario.table, scenario.sourceWorker, true, restartedSummary);
+        WaitForLeaseSummary(scenario.table, scenario.sourceWorker, true, restartedSummary);
         ASSERT_NE(restartedSummary.incarnation, scenario.failedSummary.incarnation);
         WaitForGlobalSummaryRefresh(1);
         InitTestKVClient(0, scenario.source);

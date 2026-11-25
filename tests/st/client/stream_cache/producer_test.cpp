@@ -76,7 +76,7 @@ class ProducerTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = NUM_WORKERS;
         opts.vLogLevel = 2;
         SCClientCommon::SetClusterSetupOptions(opts);
@@ -267,7 +267,7 @@ class BigShmTest : public ProducerTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = NUM_WORKERS;
         opts.workerGflagParams = "-shared_memory_size_mb=512";
         SCClientCommon::SetClusterSetupOptions(opts);
@@ -2297,7 +2297,7 @@ class ProducerLocalMemTest : public ProducerTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         // This will cause local cache to send OOMs
         opts.workerGflagParams = " -sc_local_cache_memory_size_mb=10 -v=1";
         opts.numWorkers = NUM_WORKERS;

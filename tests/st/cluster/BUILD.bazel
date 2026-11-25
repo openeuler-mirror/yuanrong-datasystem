@@ -59,7 +59,6 @@ cc_library(
         "//src/datasystem/common/coordinator:coordinator_store",
         "//src/datasystem/common/coordinator:static_coordinator_discovery",
         "//src/datasystem/common/flags:ds_flags",
-        "//src/datasystem/common/kvstore/etcd:etcd_store",
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/rpc:brpc_factory",
         "//src/datasystem/common/rpc:rpc_channel",

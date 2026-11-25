@@ -41,7 +41,7 @@ class SCMetricsTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = WORKER_NUM;
         opts.vLogLevel = VLOG_LEVEL;
         std::string workerGflags = "-sc_local_cache_memory_size_mb=20 -log_monitor=true -sc_metrics_log_interval_s="

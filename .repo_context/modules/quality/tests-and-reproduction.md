@@ -41,6 +41,10 @@
 
 ## Test Layout
 
+- Worker 故障注入通过 `ExternalClusterTest::WaitForWorkerInjectHit` 核对执行次数。
+  需要模拟续租中断并恢复时，用短超时夹具调用 `ExpireAndRecoverWorkerMembership`，
+  观察 Coordinator 中目标成员从 READY 到过期再到 READY，随后保留业务侧断言。
+
 - Trace 离线分析工具的 Python 回归位于 `tests/scripts/ds_trace_analysis/`，按
   `ingest/`、`evidence/`、`analysis/`、`pipeline/`、`rendering/`、`delivery/` 分组；
   `browser/` 放离线页面检查脚本，`fixtures/` 与 `support/` 放共享输入和路径装载。
@@ -253,7 +257,7 @@ python3 -m unittest
 - Verified from `tests/st/CMakeLists.txt`:
   - `ds_st`: default ST bucket after excluding cluster, stream, object, KV, device, and helper files.
   - `ds_st_stream_cache`: ST files under `**/stream_cache`.
-  - `ds_st_object_cache`: default CTest-registered ST files under `**/object_cache`, excluding the manual Coordinator backend cluster suite; the remaining topology ST coverage uses the ETCD backend.
+  - `ds_st_object_cache`: default CTest-registered ST files under `**/object_cache`, excluding the manual Coordinator backend cluster suite; topology STs use Coordinator.
   - `ds_st_urma_numa_inflight_balance` and `ds_st_urma_numa_inflight_balance_round_robin`: separate URMA-Mock-only
     object-cache ST processes for round-robin-with-affinity and pure round-robin source-chip policies with inflight
     feedback. Process isolation is required because the first registered Worker freezes the Client policy. Each target
@@ -591,8 +595,8 @@ python -m unittest test_multi_key_prefetch.TestDeviceOcClientMethods.test_device
     32,768 missing keys each and logs the aggregate wall-clock latency.
 - Stream behavior:
   - check `ds_ut_stream`, `ds_st_stream_cache`, and ST paths under `tests/st/client/stream_cache`.
-- Topology, scale, failover, or ETCD behavior:
-  - start with `tests/ut/cluster`, `tests/st/client/*_scale*`, `tests/st/client/kv_cache/kv_client_etcd_dfx_test.cpp`,
+- Topology, scale, failover, or Coordinator behavior:
+  - start with `tests/ut/cluster`, `tests/st/client/*_scale*`, `tests/st/client/kv_cache/kv_client_coordinator_dfx_test.cpp`,
     `tests/st/cluster`, and `.repo_context/modules/runtime/topology/README.md`.
   - cluster-backed ST fixtures use an 80-second watchdog by default. Hardware-bound fixtures can override
     `ClusterTest::GetTestCaseTimeoutSecs()` locally when their startup, shutdown, or recovery lifecycle requires a

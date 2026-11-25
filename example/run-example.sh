@@ -53,7 +53,6 @@ function run_go_example()
     BUILD_GO_DIR="$(realpath "${curr_dir}/../build/package-go")"
     export WORKER_ADDR=$1
     export WORKER_PORT=$2
-    export WORKER_ETCD_ADDRESS=$3
 
     # Run the golang tests
     # We do this here during the example run because we lack an infrastructure for starting
@@ -61,7 +60,7 @@ function run_go_example()
     # In the future we should move this "go test" logic into the unit test paths
     export LD_LIBRARY_PATH=${BUILD_GO_DIR}/lib:${LD_LIBRARY_PATH}
     echo "Set LD_LIBRARY_PATH=${LD_LIBRARY_PATH} before go example test."
-    echo "Running golang tests. Using worker ${WORKER_ADDR} on port ${WORKER_PORT}, etcd address: ${WORKER_ETCD_ADDRESS}"
+    echo "Running golang tests. Using worker ${WORKER_ADDR} on port ${WORKER_PORT}"
     cd ${BUILD_GO_DIR}/common
     go test
 
@@ -162,5 +161,5 @@ if [ "x$run_java" == "xon" ] ; then
 fi
 
 if [[ "x$run_go" = "xon" ]] ; then
-  run_go_example "127.0.0.1" ${worker_port} ${WORKER_ETCD_ADDRESS}
+  run_go_example "127.0.0.1" ${worker_port}
 fi

@@ -129,7 +129,7 @@ void SetClusterSetupOptions(ExternalClusterOptions &opts)
        << "-sfs_path=" << sfsPath_ << " "
        << "-v=1";
     opts.workerGflagParams = ss.str();
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
 }
 
 void TearDown()
@@ -178,7 +178,7 @@ void SetClusterSetupOptions(ExternalClusterOptions &opts)
        << "-sfs_path=" << sfsPath_ << " "
        << "-v=1";
     opts.workerGflagParams = ss.str();
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
 }
 
 void TearDown()

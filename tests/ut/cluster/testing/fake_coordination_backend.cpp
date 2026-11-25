@@ -68,7 +68,6 @@ Status FakeCoordinationBackend::GetAll(const std::string &table,
                                        std::vector<std::pair<std::string, std::string>> &values)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    ++getAllAttemptsByTable_[table];
     if (failNextGetAll_) {
         failNextGetAll_ = false;
         return Status(K_RPC_UNAVAILABLE, "injected exact-read membership failure");
@@ -87,27 +86,20 @@ Status FakeCoordinationBackend::GetAll(const std::string &table,
                                        std::vector<std::pair<std::string, std::string>> &values,
                                        int64_t &responseRevision)
 {
-    std::function<void()> afterRead;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++revisionGetAllAttemptsByTable_[table];
-        if (failNextGetAll_) {
-            failNextGetAll_ = false;
-            return Status(K_RPC_UNAVAILABLE, "injected exact-read membership failure");
-        }
-        values.clear();
-        const std::string prefix = table + "/";
-        for (const auto &[key, value] : values_) {
-            if (key.rfind(prefix, 0) == 0) {
-                values.emplace_back(key.substr(prefix.size()), value.first);
-            }
-        }
-        responseRevision = revision_;
-        afterRead = std::move(afterRevisionGetAllHandler_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++revisionGetAllAttemptsByTable_[table];
+    if (failNextGetAll_) {
+        failNextGetAll_ = false;
+        return Status(K_RPC_UNAVAILABLE, "injected exact-read membership failure");
     }
-    if (afterRead != nullptr) {
-        afterRead();
+    values.clear();
+    const std::string prefix = table + "/";
+    for (const auto &[key, value] : values_) {
+        if (key.rfind(prefix, 0) == 0) {
+            values.emplace_back(key.substr(prefix.size()), value.first);
+        }
     }
+    responseRevision = revision_;
     return Status::OK();
 }
 
@@ -272,9 +264,7 @@ Status FakeCoordinationBackend::UpdateNodeState(MemberLifecycleState)
 
 Status FakeCoordinationBackend::GetStorePrefix(const std::string &table, std::string &prefix)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto found = storePrefixes_.find(table);
-    prefix = found == storePrefixes_.end() ? table : found->second;
+    prefix = table;
     return Status::OK();
 }
 
@@ -431,7 +421,6 @@ void FakeCoordinationBackend::ResetReadCounts()
     std::lock_guard<std::mutex> lock(mutex_);
     getAttempts_ = 0;
     getAttemptsByKey_.clear();
-    getAllAttemptsByTable_.clear();
     revisionGetAllAttemptsByTable_.clear();
 }
 
@@ -440,13 +429,6 @@ size_t FakeCoordinationBackend::ExactGetCount(const std::string &table, const st
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = getAttemptsByKey_.find(FullKey(table, key));
     return found == getAttemptsByKey_.end() ? 0 : found->second;
-}
-
-size_t FakeCoordinationBackend::GetAllCount(const std::string &table) const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto found = getAllAttemptsByTable_.find(table);
-    return found == getAllAttemptsByTable_.end() ? 0 : found->second;
 }
 
 size_t FakeCoordinationBackend::RevisionGetAllCount(const std::string &table) const
@@ -460,18 +442,6 @@ int64_t FakeCoordinationBackend::CurrentRevision() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return revision_;
-}
-
-void FakeCoordinationBackend::SetStorePrefix(std::string table, std::string prefix)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    storePrefixes_[std::move(table)] = std::move(prefix);
-}
-
-void FakeCoordinationBackend::SetAfterRevisionGetAllHandler(std::function<void()> handler)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    afterRevisionGetAllHandler_ = std::move(handler);
 }
 
 void FakeCoordinationBackend::SetBeforeCasHandler(std::function<void()> handler)

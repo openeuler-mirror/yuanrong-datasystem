@@ -31,7 +31,7 @@
 
 #include "common.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
+#include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/memory.h"
 #include "datasystem/common/util/net_util.h"
@@ -45,7 +45,6 @@
 #include "datasystem/kv_client.h"
 #include "datasystem/utils/status.h"
 
-DS_DECLARE_string(etcd_address);
 namespace datasystem {
 namespace st {
 
@@ -56,7 +55,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.waitWorkerReady = false;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = DEFAULT_WORKER_NUM;
         opts.workerGflagParams = "-shared_memory_size_mb=3000 -v=2 ";
@@ -83,7 +82,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartOBS());
         DS_ASSERT_OK(cluster_->StartWorkers());
         for (size_t i = 0; i < DEFAULT_WORKER_NUM; i++) {
@@ -112,7 +111,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.waitWorkerReady = false;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = DEFAULT_WORKER_NUM;
         opts.workerGflagParams = "-shared_memory_size_mb=3000 -v=0";
@@ -123,7 +122,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartOBS());
         DS_ASSERT_OK(cluster_->StartWorkers());
         for (size_t i = 0; i < DEFAULT_WORKER_NUM; i++) {

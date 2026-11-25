@@ -37,7 +37,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         for (auto addr : opts.workerConfigs) {
@@ -46,7 +46,7 @@ public:
         opts.workerGflagParams =
             " -authorization_enable=true "
             "-yuanrong_iam_url=https://www.example.com";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
     void InitAkSkTestKVClient(std::shared_ptr<KVClient> &client)

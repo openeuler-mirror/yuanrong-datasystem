@@ -92,7 +92,7 @@ public:
         auto evictionManager = std::make_shared<WorkerOcEvictionManager>(
             objectTable_, SELF, SELF, ::datasystem::ut::GetTestMetadataRoute(), nullptr);
         service_ = std::make_shared<WorkerOCServiceImpl>(
-            SELF, SELF, objectTable_, nullptr, evictionManager, nullptr, nullptr, nullptr,
+            SELF, SELF, objectTable_, nullptr, evictionManager, nullptr, nullptr,
             nullptr, ::datasystem::ut::GetTestMetadataRoute(), membership_, &exitRequested_, false, false);
         provider_ = std::make_shared<FakeUbPortStatusProvider>(
             std::vector<UbPortStatus>{ { 0, UbPortState::GOOD }, { 1, UbPortState::BAD },
@@ -113,11 +113,20 @@ public:
     {
         ASSERT_TRUE(TimerQueue::GetInstance()->Initialize());
         WorkerOcServiceCrudParam param{
+            .workerMasterApiManager = nullptr,
             .workerRequestManager = service_->workerRequestManager_,
+            .memoryRefTable = nullptr,
             .objectTable = objectTable_,
+            .evictionManager = nullptr,
+            .workerDevOcManager = nullptr,
+            .asyncPersistenceDelManager = nullptr,
+            .asyncSendManager = nullptr,
+            .metadataSize = 0,
+            .persistenceApi = nullptr,
             .metadataRouteResolver = &::datasystem::ut::GetTestMetadataRoute(),
             .endpointPolicy = &service_->endpointPolicy_,
-            .exitRequested = &exitRequested_
+            .exitRequested = &exitRequested_,
+            .allowDirectoryLag = false
         };
         service_->threadPool_ = std::make_shared<ThreadPool>(0, 1, "test-ub-driver");
         service_->getProc_ = std::make_shared<WorkerOcServiceGetImpl>(

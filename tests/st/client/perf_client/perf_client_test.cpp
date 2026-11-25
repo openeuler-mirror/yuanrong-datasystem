@@ -29,11 +29,11 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         int32_t port = GetFreePort();
         opts.workerConfigs.emplace_back(hostIp, port);
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         workerAddr_ = HostPort(hostIp, port);
     }
 

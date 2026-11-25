@@ -10,7 +10,7 @@
   * **角色驱动**：清晰地定义了 `merged`, `primary`, `secondary` 三种节点角色，自动执行匹配该角色的任务。
   * **配置与逻辑分离**：将所有环境配置集中在 `deploy_env.sh` 文件中，主脚本 `vllm_yuanrong_cli.sh` 负责执行逻辑，使配置更清晰，脚本更稳定。
   * **生命周期管理**：提供 `start`, `stop`, `restart`, `clean`, `status` 等完整的服务生命周期管理命令。
-  * **一键式操作**：简化了多服务（etcd, ds-worker, vLLM, proxy-server）的启动和停止顺序，避免手动操作的复杂性和易错性。
+  * **一键式操作**：简化了多服务（Coordinator, ds-worker, vLLM, proxy-server）的启动和停止顺序，避免手动操作的复杂性和易错性。
 
 ## 3\. 文件结构
 
@@ -51,7 +51,7 @@
 **关键配置项：**
 
   * **`*_HOST_IP`**:  指定该角色所在节点的IP地址。
-  * **`SECONDARY_ETCD_IP_FOR_CLIENT`**: **[极其重要]** 从节点连接etcd所用的IP，**必须设置为Primary节点的IP地址**。
+  * **`SECONDARY_COORDINATOR_IP_FOR_CLIENT`**: **[极其重要]** 从节点连接Coordinator所用的IP，**必须设置为Primary节点的IP地址**。
   * **`*_KV_CONFIG`**: 为不同角色的vLLM实例指定 `kv_transfer_config`。
       * `merged` -\> `"kv_both"`
       * `primary` -\> `"kv_producer"`
@@ -82,8 +82,8 @@
 
 | Role | 描述 | 启动的服务 |
 | :--- | :--- | :--- |
-| `merged` | **PD合并模式**。单节点部署，同时处理prefill和decode。| `etcd`, `ds-worker`, `vLLM(kv_both)` |
-| `primary` | **PD分离模式下的主节点**。负责prefill、服务发现和请求代理。| `etcd`, `ds-worker`, `vLLM(kv_prefill)`, `proxy-server` |
+| `merged` | **PD合并模式**。单节点部署，同时处理prefill和decode。| `Coordinator`, `ds-worker`, `vLLM(kv_both)` |
+| `primary` | **PD分离模式下的主节点**。负责prefill、服务发现和请求代理。| `Coordinator`, `ds-worker`, `vLLM(kv_prefill)`, `proxy-server` |
 | `secondary` | **PD分离模式下的从节点**。负责decode。 | `ds-worker`, `vLLM(kv_decode)` |
 
 ## 7\. 部署场景示例
@@ -137,11 +137,11 @@
 
 #### 步骤 2: 在从节点 (Secondary) 上操作
 
-1.  **配置**：打开 `deploy_env.sh`，确保 `SECONDARY_*` 相关IP配置正确，**尤其是`SECONDARY_ETCD_IP_FOR_CLIENT`必须指向主节点**。
+1.  **配置**：打开 `deploy_env.sh`，确保 `SECONDARY_*` 相关IP配置正确，**尤其是`SECONDARY_COORDINATOR_IP_FOR_CLIENT`必须指向主节点**。
     ```bash
     # deploy_env.sh on Secondary Node
     export SECONDARY_HOST_IP="10.170.27.144"
-    export SECONDARY_ETCD_IP_FOR_CLIENT="10.170.27.24" # 指向主节点
+    export SECONDARY_COORDINATOR_IP_FOR_CLIENT="10.170.27.24" # 指向主节点
     ```
 2.  **执行**：启动从节点服务。
     ```bash
@@ -158,4 +158,4 @@
   * **Proxy Server 日志**：代理服务日志默认输出到 `proxy_server_log.txt`。
   * **YuanRong 客户端日志**：日志目录由 `DATASYSTEM_CLIENT_LOG_DIR` 变量定义，默认为 `./client_logs`。
   * **权限问题**：如果执行时提示 "Permission denied"，请确保已使用 `chmod +x vllm_yuanrong_cli.sh` 命令授予脚本执行权限。
-  * **命令未找到**：确保 `dscli`, `etcd`, `vllm` 等依赖的程序已正确安装并在系统的 `PATH` 环境变量中。
+  * **命令未找到**：确保 `dscli`, `Coordinator`, `vllm` 等依赖的程序已正确安装并在系统的 `PATH` 环境变量中。

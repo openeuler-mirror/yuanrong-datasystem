@@ -44,7 +44,7 @@ public:
         FLAGS_v = 1;
         opts.numOBS = 1;
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams =
             "-node_timeout_s=5 -node_dead_timeout_s=10 -shared_memory_size_mb=2048 -v=2";
     }

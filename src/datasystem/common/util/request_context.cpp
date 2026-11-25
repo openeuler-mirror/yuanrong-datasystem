@@ -224,7 +224,7 @@ RequestContext* GetRequestContext(const char* file, int line)
         }
         // bthread_getspecific returned nullptr — no active ScopedRequestContext on this bthread.
         // This is expected on background std::thread / client SDK / async thread pool paths
-        // (EvictionTask, AsyncSendManager::Sender, EtcdWatch, RocksStore::asyncThreadPool_,
+        // (EvictionTask, AsyncSendManager::Sender, RocksStore::asyncThreadPool_,
         // client application pthreads, etc.) that never enter a brpc handler. Such paths
         // correctly fall through to the per-pthread fallback below.
         // Only log when it might actually indicate a missing ScopedRequestContext in a

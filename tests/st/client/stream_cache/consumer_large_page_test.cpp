@@ -39,7 +39,7 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -page_size=" + std::to_string(pageSize_);
         SCClientCommon::SetClusterSetupOptions(opts);
     }

@@ -146,6 +146,7 @@ ds_cc_library(
         "oc_notify_worker_manager.h",
     ],
     deps = [
+        "//src/datasystem/common/signal",
         ":delete_object_mediator",
         ":master_master_oc_api",
         ":master_worker_oc_api_header",

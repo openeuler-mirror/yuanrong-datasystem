@@ -18,34 +18,10 @@
 #define DATASYSTEM_TEST_ST_CLIENT_KV_CACHE_KV_CLIENT_COMMON_H
 
 #include "client/object_cache/oc_client_common.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 
 namespace datasystem {
 namespace st {
 class KVClientCommon : virtual public OCClientCommon {
-public:
-    void InitTestEtcdInstance()
-    {
-        if (db_ != nullptr) {
-            return;
-        }
-        std::string etcdAddress;
-        for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            cluster_->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-        FLAGS_etcd_address = etcdAddress;
-        db_ = std::make_unique<EtcdStore>(etcdAddress);
-        DS_ASSERT_OK(db_->Init());
-        (void)RegisterTopologyTables(*db_);
-    }
-protected:
-    std::unique_ptr<EtcdStore> db_;
 };
 }  // namespace st
 }  // namespace datasystem

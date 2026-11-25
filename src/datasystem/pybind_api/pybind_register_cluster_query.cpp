@@ -154,7 +154,6 @@ PybindDefineRegisterer g_pybind_define_f_ClusterQueryOptions(
         py::class_<query::ClusterQueryOptions>(*module, "ClusterQueryOptions")
             .def(py::init<>())
             .def_readwrite("cluster_name", &query::ClusterQueryOptions::clusterName)
-            .def_readwrite("etcd_address", &query::ClusterQueryOptions::etcdAddress)
             .def_readwrite("coordinator_address", &query::ClusterQueryOptions::coordinatorAddress);
     });
 

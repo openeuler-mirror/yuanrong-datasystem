@@ -68,7 +68,6 @@ using namespace datasystem::master;
 
 DS_DECLARE_string(spill_directory);
 DS_DECLARE_uint64(spill_size_limit);
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_double(eviction_high_watermark_ratio);
 DS_DECLARE_double(eviction_low_watermark_ratio);
 DS_DECLARE_uint32(eviction_reserve_mem_threshold_mb);
@@ -408,7 +407,7 @@ public:
                                                                 .released = released });
         auto trace = std::make_unique<WorkerOcEvictionManager::EvictionTrace>(key);
         trace->objectSize = objectSize;
-        return WorkerOcEvictionManager::SpillTask{ promise.get_future(), std::move(trace), {} };
+        return WorkerOcEvictionManager::SpillTask{ promise.get_future(), std::move(trace), {}, nullptr };
     }
 
     // Fixture method (not TEST_F body) so the friend declaration covers private-member access.

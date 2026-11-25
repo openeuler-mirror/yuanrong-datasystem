@@ -11,7 +11,7 @@
 - Primary code paths:
   - `src/datasystem/worker/object_cache/worker_oc_eviction_manager.*`
   - `src/datasystem/worker/object_cache/eviction_list.*`
-  - `src/datasystem/worker/object_cache/worker_oc_spill.*`
+  - `src/datasystem/worker/object_cache/spill/worker_oc_spill.*`
   - `src/datasystem/worker/object_cache/obj_cache_shm_unit.cpp`
   - `src/datasystem/worker/stream_cache/worker_sc_allocate_memory.cpp`
   - `src/datasystem/worker/object_cache/worker_master_oc_api.*`

@@ -43,7 +43,7 @@ openYuanrong datasystem 由三个部分组成：
 
 - **worker**：openYuanrong datasystem 的核心组件，用于分配管理 DRAM/SSD 资源以及元数据，提供分布式多级缓存能力。
 
-- **集群管理**：依赖 ETCD，实现节点发现/健康检测，支持故障恢复及在线扩缩容。
+- **集群管理**：由 Coordinator 提供，支持节点发现/健康检测，支持故障恢复及在线扩缩容。
 
 .. figure:: ./images/deployment.png
    :alt: 部署架构图
@@ -54,8 +54,8 @@ openYuanrong datasystem 由三个部分组成：
 
 openYuanrong datasystem 的部署视图如上图所示：
 
-- 需部署 ETCD 用于集群管理。
-- 每个节点需部署 worker 进程并注册到 ETCD。
+- 需部署 Coordinator 用于集群管理。
+- 每个节点需部署 worker 进程并注册到 Coordinator。
 - SDK 集成到用户进程中并与同节点的 worker 通信。
 
 各组件间的数据传输协议如下：

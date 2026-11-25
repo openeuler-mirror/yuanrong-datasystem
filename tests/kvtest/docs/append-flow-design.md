@@ -247,7 +247,7 @@ message NotifyReq {
 ```json
 {
   "mode": "pipeline",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "",
   "instance_id": 0,
   "listen_port": 9000,
@@ -359,7 +359,7 @@ hybrid 限制：不写 `--writer-count`（全员即 writer）；`--notify-count`
   "notify_count": 9,
   "target_qps": 100,
   "data_sizes": ["1MB"],
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "connect_options": {
     "connect_timeout_ms": 1000,
     "request_timeout_ms": 20,

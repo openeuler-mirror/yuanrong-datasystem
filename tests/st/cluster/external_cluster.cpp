@@ -39,7 +39,7 @@
 #include "datasystem/common/coordinator/coordinator_service_proxy.h"
 #include "datasystem/common/coordinator/key_value_entry.h"
 #include "datasystem/common/coordinator/static_coordinator_discovery.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
+#include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/strings_util.h"
 #include "datasystem/common/util/net_util.h"
@@ -49,14 +49,12 @@
 #include "cluster/test_port_allocator.h"
 
 DS_DECLARE_string(unix_domain_socket_dir);
-DS_DECLARE_bool(enable_etcd_auth);
 DS_DECLARE_string(cluster_name);
 
 namespace datasystem {
 namespace st {
 namespace {
 constexpr int PORT_LISTEN_POLL_INTERVAL_MS = 10;
-constexpr int TOPOLOGY_READER_RPC_STUB_CACHE_SIZE = 100;
 constexpr int COORDINATOR_ELECTION_READY_TIMEOUT_SEC = 10;
 constexpr int COORDINATOR_ELECTION_PROBE_TIMEOUT_MS = 500;
 constexpr int COORDINATOR_ELECTION_POLL_INTERVAL_MS = 50;
@@ -74,14 +72,12 @@ std::string BuildCoordinatorAddressList(const std::vector<HostPort> &coordinator
     return addresses;
 }
 
-Status InitTopologyReaderRpcCache()
+std::unique_ptr<ICoordinatorServiceProxy> MakeClusterCoordinatorProxy(const std::string &addresses)
 {
-    static std::once_flag initialize;
-    static Status status;
-    std::call_once(initialize, [] {
-        status = RpcStubCacheMgr::Instance().Init(TOPOLOGY_READER_RPC_STUB_CACHE_SIZE);
-    });
-    return status;
+    // Harness probes must not select credentials for the worker RPCs exercised by the test.
+    static RpcStubCacheMgr probeCache;
+    auto discovery = std::make_shared<StaticCoordinatorDiscovery>(addresses);
+    return std::make_unique<CoordinatorServiceProxyBrpcImpl>(std::move(discovery), probeCache);
 }
 
 constexpr char WORKER_BIN_ENV[] = "DATASYSTEM_WORKER_BIN";
@@ -98,14 +94,11 @@ std::string ResolveWorkerBinPath()
 Status FindReadyCoordinatorLeader(const std::vector<HostPort> &coordinatorConfigs, size_t coordinatorCount,
                                   size_t &leaderIndex)
 {
-    RETURN_IF_NOT_OK(InitTopologyReaderRpcCache());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(COORDINATOR_ELECTION_READY_TIMEOUT_SEC);
     Status lastRc = Status::OK();
     while (std::chrono::steady_clock::now() < deadline) {
         for (size_t i = 0; i < coordinatorCount; ++i) {
-            auto discovery = std::make_shared<StaticCoordinatorDiscovery>(coordinatorConfigs[i].ToString());
-            std::unique_ptr<ICoordinatorServiceProxy> proxy;
-            proxy = std::make_unique<CoordinatorServiceProxyBrpcImpl>(std::move(discovery));
+            auto proxy = MakeClusterCoordinatorProxy(coordinatorConfigs[i].ToString());
             lastRc = proxy->Init();
             if (lastRc.IsError()) {
                 continue;
@@ -186,10 +179,9 @@ ExternalCluster::ExternalCluster(const ExternalClusterOptions &opt) : opts_(opt)
         opts_.socketDir = "/tmp/" + randomData_.GetRandomString(randomLen);
         FLAGS_unix_domain_socket_dir = opts_.socketDir;
     }
-    // Add random prefixes to tables in etcd to prevent conflicts when multiple cases are running at the same time.
-    const int etcdPrefixLen = 6;
-    opts_.etcdPrefix = randomData_.GetRandomString(etcdPrefixLen);
-    FLAGS_cluster_name = opts_.etcdPrefix;
+    const int clusterNameLen = 6;
+    opts_.clusterName = randomData_.GetRandomString(clusterNameLen);
+    FLAGS_cluster_name = opts_.clusterName;
     if (opts_.numWorkers > 0) {
         for (uint32_t i = 0; i < opts_.numWorkers; ++i) {
             workerProcesses_.emplace_back(nullptr);
@@ -207,10 +199,6 @@ Status ExternalCluster::ShutdownNodes(ClusterNodeType nodeType)
     /* 4th shutdown coordinator. */
     if (ClusterNodeType::ALL == nodeType || ClusterNodeType::COORDINATOR == nodeType) {
         ASSIGN_IF_NOT_OK(rc, ShutdownCoordinators());
-    }
-    /* 5th shutdown etcd. */
-    if (ClusterNodeType::ALL == nodeType || ClusterNodeType::ETCD == nodeType) {
-        ASSIGN_IF_NOT_OK(rc, ShutdownEtcds());
     }
     /* 6th shutdown obs. */
     if (ClusterNodeType::ALL == nodeType || ClusterNodeType::OBS == nodeType) {
@@ -297,22 +285,6 @@ Status ExternalCluster::ShutdownOBSs()
     return rc;
 }
 
-Status ExternalCluster::ShutdownEtcds()
-{
-    Status rc = Status::OK();
-    for (auto &etcdProcess : etcdProcesses_) {
-        if (etcdProcess->IsProcessAlive()) {
-            auto addrs = etcdProcess->GetAddrs();
-            ASSIGN_IF_NOT_OK_PRINT_ERROR_MSG(rc, etcdProcess->Shutdown(),
-                                             FormatString("Etcd process: %s -> %s shutdown failed.",
-                                                          addrs.first.ToString(), addrs.second.ToString()));
-            etcdProcess->Shutdown();
-        }
-    }
-    etcdProcesses_.clear();
-    return rc;
-}
-
 bool ExternalCluster::CheckWorkerProcess(uint32_t idx)
 {
     auto workerProcess = workerProcesses_[idx].get();
@@ -365,14 +337,6 @@ Status ExternalCluster::ShutdownNode(ClusterNodeType nodeType, uint32_t idx)
         }
     }
 
-    /* Shutdown etcd. */
-    if (ClusterNodeType::ETCD == nodeType) {
-        auto etcdProcess = etcdProcesses_[idx].get();
-        if (etcdProcess->IsProcessAlive()) {
-            ASSIGN_IF_NOT_OK(rc, etcdProcess->Shutdown());
-        }
-    }
-
     if (ClusterNodeType::COORDINATOR == nodeType) {
         auto coordinatorProcess = coordinatorProcesses_[idx].get();
         if (coordinatorProcess->IsProcessAlive()) {
@@ -403,14 +367,6 @@ Status ExternalCluster::GetProcess(ClusterNodeType nodeType, uint32_t idx, Subpr
         case ClusterNodeType::WORKER: {
             CHECK_FAIL_RETURN_STATUS(idx < workerProcesses_.size(), K_INVALID, "Invalid index.");
             process = workerProcesses_[idx].get();
-            if (process->IsProcessAlive()) {
-                process->Shutdown();
-            }
-            break;
-        }
-        case ClusterNodeType::ETCD: {
-            CHECK_FAIL_RETURN_STATUS(idx < etcdProcesses_.size(), K_INVALID, "Invalid index.");
-            process = etcdProcesses_[idx].get();
             if (process->IsProcessAlive()) {
                 process->Shutdown();
             }
@@ -468,11 +424,6 @@ Status ExternalCluster::GetInjectActionExecuteCount(ClusterNodeType nodeType, ui
     return process->GetInjectActionExecuteCount(name, executCount);
 }
 
-size_t ExternalCluster::GetEtcdNum() const
-{
-    return etcdProcesses_.size();
-}
-
 size_t ExternalCluster::GetGCSNum() const
 {
     if (opts_.isObjectCache) {
@@ -486,55 +437,44 @@ size_t ExternalCluster::GetWorkerNum() const
     return workerProcesses_.size();
 }
 
-Status ExternalCluster::GetEtcdAddrs(uint32_t idx, std::pair<HostPort, HostPort> &addrs) const
+std::string ExternalCluster::GetCoordinatorAddrs() const
 {
-    CHECK_FAIL_RETURN_STATUS(idx < etcdProcesses_.size(), StatusCode::K_INVALID, "Invalid idx.");
-    addrs = etcdProcesses_[idx]->GetAddrs();
+    return BuildCoordinatorAddressList(opts_.coordinatorConfigs);
+}
+
+Status ExternalCluster::CreateCoordinatorProxy(std::unique_ptr<ICoordinatorServiceProxy> &proxy) const
+{
+    proxy = MakeClusterCoordinatorProxy(GetCoordinatorAddrs());
+    return proxy->Init();
+}
+
+Status ExternalCluster::DeleteCoordinatorValue(const std::string &key) const
+{
+    std::unique_ptr<ICoordinatorServiceProxy> proxy;
+    RETURN_IF_NOT_OK(CreateCoordinatorProxy(proxy));
+    int64_t deleted = 0;
+    int64_t revision = 0;
+    return proxy->DeleteRange(key, "", deleted, revision);
+}
+
+Status ExternalCluster::ReadCoordinatorValue(const std::string &key, std::string &value) const
+{
+    std::unique_ptr<ICoordinatorServiceProxy> proxy;
+    RETURN_IF_NOT_OK(CreateCoordinatorProxy(proxy));
+    std::vector<KeyValueEntry> entries;
+    int64_t revision = 0;
+    RETURN_IF_NOT_OK(proxy->Range(key, "", entries, revision, DEFAULT_COORDINATOR_RPC_TIMEOUT_MS, nullptr));
+    CHECK_FAIL_RETURN_STATUS(entries.size() == 1, K_NOT_FOUND, "Expected one Coordinator value for " + key);
+    value = std::move(entries.front().value);
     return Status::OK();
 }
 
-std::string ExternalCluster::GetEtcdAddrs() const
+Status ExternalCluster::ReadClusterTopology(ClusterTopologyPb &topology, const std::string &clusterName) const
 {
-    std::string etcdAddress;
-    for (size_t i = 0; i < GetEtcdNum(); ++i) {
-        std::pair<HostPort, HostPort> addrs;
-        GetEtcdAddrs(i, addrs);
-        if (!etcdAddress.empty()) {
-            etcdAddress += ",";
-        }
-        etcdAddress += addrs.first.ToString();
-    }
-    return etcdAddress;
-}
-
-Status ExternalCluster::ReadClusterTopology(ClusterTopologyPb &topology) const
-{
-    CHECK_FAIL_RETURN_STATUS(opts_.numEtcd == 0 || opts_.numCoordinators == 0, K_INVALID,
-                             "ETCD and Coordinator backends are mutually exclusive");
     std::unique_ptr<cluster::TopologyKeyHelper> keys;
-    RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create(opts_.etcdPrefix, keys));
+    RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create(clusterName.empty() ? opts_.clusterName : clusterName, keys));
     std::string bytes;
-    if (opts_.numCoordinators > 0) {
-        HostPort coordinatorAddress;
-        RETURN_IF_NOT_OK(GetCoordinatorAddr(0, coordinatorAddress));
-        RETURN_IF_NOT_OK(InitTopologyReaderRpcCache());
-        auto discovery = std::make_shared<StaticCoordinatorDiscovery>(coordinatorAddress.ToString());
-        std::unique_ptr<ICoordinatorServiceProxy> proxy;
-        proxy = std::make_unique<CoordinatorServiceProxyBrpcImpl>(std::move(discovery));
-        RETURN_IF_NOT_OK(proxy->Init());
-        std::vector<KeyValueEntry> entries;
-        int64_t revision = 0;
-        RETURN_IF_NOT_OK(proxy->Range(keys->TopologyTable() + "/", "", entries, revision,
-                                      DEFAULT_COORDINATOR_RPC_TIMEOUT_MS, nullptr));
-        CHECK_FAIL_RETURN_STATUS(entries.size() == 1, K_NOT_FOUND, "Expected one Coordinator topology value");
-        bytes = std::move(entries.front().value);
-    } else {
-        CHECK_FAIL_RETURN_STATUS(opts_.numEtcd > 0, K_NOT_READY, "No coordination backend is configured");
-        EtcdStore store(GetEtcdAddrs());
-        RETURN_IF_NOT_OK(store.Init());
-        RETURN_IF_NOT_OK(RegisterTopologyTables(store, opts_.etcdPrefix));
-        RETURN_IF_NOT_OK(store.Get(keys->TopologyTable(), cluster::TopologyKeyHelper::TopologyKey(), bytes));
-    }
+    RETURN_IF_NOT_OK(ReadCoordinatorValue(keys->TopologyTable() + "/", bytes));
     ClusterTopologyPb candidate;
     CHECK_FAIL_RETURN_STATUS(candidate.ParseFromString(bytes), K_RUNTIME_ERROR, "Failed to parse ClusterTopologyPb");
     topology = std::move(candidate);
@@ -579,15 +519,6 @@ Status ExternalCluster::GetMetaServerAddr(HostPort &addr) const
     return Status::OK();
 }
 
-pid_t ExternalCluster::GetEtcdPid(uint32_t idx) const
-{
-    if (idx < etcdProcesses_.size()) {
-        return etcdProcesses_[idx]->Pid();
-    } else {
-        return static_cast<pid_t>(-1);
-    }
-}
-
 pid_t ExternalCluster::GetGCSPid(uint32_t idx) const
 {
     if (!opts_.isObjectCache && idx < gcsProcesses_.size()) {
@@ -626,128 +557,6 @@ Status ExternalCluster::WaitForExpectedResult(std::function<Status()> function, 
         std::this_thread::sleep_for(std::chrono::milliseconds(intervals));
     }
     return Status::OK();
-}
-
-Status ExternalCluster::KillLeaderEtcd()
-{
-    std::string clusterUrl;
-    for (size_t i = 0; i < opts_.etcdIpAddrs.size(); ++i) {
-        if (!clusterUrl.empty()) {
-            clusterUrl += ",";
-        }
-        clusterUrl = clusterUrl + "http://" + opts_.etcdIpAddrs[i].first.ToString();
-    }
-
-    std::string cmd = "etcdctl --endpoints " + clusterUrl + " endpoint status";
-    std::string result;
-    std::string leaderAddr;
-    RETURN_IF_NOT_OK(ExecuteCmd(cmd, result));
-    if (!result.empty()) {
-        auto vecResult = Split(result, "\n");
-        for (auto &r : vecResult) {
-            auto vecRow = Split(r, ", ");
-            // Example result: http://xxx:xx, 6c5e3c4cd93d8e, 3.5.1, 29 kB, false, false, 2, 24, 24,
-            // We need to obtain the fifth parameter.
-            if (vecRow.size() > 4 && vecRow[4] == "true") {
-                leaderAddr = vecRow[0];
-                break;
-            }
-        }
-    }
-    if (leaderAddr.empty()) {
-        RETURN_STATUS_LOG_ERROR(K_UNKNOWN_ERROR, "The etcd cluster does not have a leader.");
-    }
-    for (size_t i = 0; i < opts_.etcdIpAddrs.size(); ++i) {
-        if (leaderAddr.find(opts_.etcdIpAddrs[i].first.ToString()) != std::string::npos) {
-            ShutdownNode(ClusterNodeType::ETCD, i);
-            LOG(INFO) << "Shutdown the etcd leader node: " << leaderAddr;
-            break;
-        }
-    }
-    return Status::OK();
-}
-
-std::string ExternalCluster::ConstructEtcdCheckHealthCmd() const
-{
-    std::string clusterUrl;
-    for (size_t i = 0; i < opts_.etcdIpAddrs.size(); ++i) {
-        if (!clusterUrl.empty()) {
-            clusterUrl += ",";
-        }
-        if (FLAGS_enable_etcd_auth == true) {
-            clusterUrl = clusterUrl + "https://" + opts_.etcdIpAddrs[i].first.ToString();
-        } else {
-            clusterUrl = clusterUrl + "http://" + opts_.etcdIpAddrs[i].first.ToString();
-        }
-    }
-
-    // Check whether the RPC service is started based on whether the process listens to the IP port.
-    std::string cmd = "etcdctl --endpoints " + clusterUrl + " endpoint health";
-    if (FLAGS_enable_etcd_auth == true) {
-        cmd = "etcdctl --endpoints " + clusterUrl + " --cert=./certs/etcd-server.crt" + " --key=./certs/etcd-server.key"
-              + " --cacert=./certs/ca.crt" + " endpoint health";
-    }
-    cmd += " 2>&1";
-    return cmd;
-}
-
-Status ExternalCluster::WaitEtcdReadyOrTimeout(int timeoutSecs)
-{
-    timeval now;
-    gettimeofday(&now, nullptr);
-    time_t deadLine = now.tv_sec + timeoutSecs;
-    std::string cmd = ConstructEtcdCheckHealthCmd();
-
-    while (true) {
-        for (size_t i = 0; i < opts_.etcdIpAddrs.size(); ++i) {
-            // process does not exist
-            if (kill(GetEtcdPid(i), 0) != 0) {
-                return Status(K_NOT_READY, "Etcd not exist.");
-            }
-            // process is defunct
-            int status;
-            if (waitpid(GetEtcdPid(i), &status, WNOHANG) != 0) {
-                return Status(K_NOT_READY, "Etcd is abnormal.");
-            }
-        }
-        std::string result;
-        RETURN_IF_NOT_OK(ExecuteCmd(cmd, result));
-        if (!result.empty()) {
-            auto vecResult = Split(result, "\n");
-            size_t successNum = 0;
-            for (auto &r : vecResult) {
-                if (r.find("is healthy") != std::string::npos) {
-                    successNum++;
-                }
-            }
-            if (opts_.etcdIpAddrs.size() == successNum) {
-                break;
-            }
-        }
-        timeval curr;
-        gettimeofday(&curr, nullptr);
-        CHECK_FAIL_RETURN_STATUS(curr.tv_sec < deadLine, StatusCode::K_RUNTIME_ERROR,
-                                 "Process startup etcd cluster timed out.");
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-
-    LOG(INFO) << "Etcd cluster started successfully.";
-    return Status::OK();
-}
-
-Status ExternalCluster::StartEtcdCluster()
-{
-    CHECK_FAIL_RETURN_STATUS(opts_.numEtcd == 0 || opts_.numCoordinators == 0, K_INVALID,
-                             "ETCD and Coordinator backends are mutually exclusive");
-    RETURN_OK_IF_TRUE(opts_.numEtcd == 0);
-
-    CHECK_FAIL_RETURN_STATUS(opts_.numEtcd <= opts_.etcdIpAddrs.size(), StatusCode::K_RUNTIME_ERROR,
-                             "The number of etcdIpAddrs is less than numEtcd.");
-
-    for (size_t i = 0; i < opts_.numEtcd; ++i) {
-        RETURN_IF_NOT_OK(StartEtcdNode(i));
-    }
-    return WaitEtcdReadyOrTimeout(WAIT_TIMEOUT_SECS);
 }
 
 Status ExternalCluster::StartCoordinatorCluster()
@@ -874,8 +683,6 @@ Status ExternalCluster::WaitNodeReady(ClusterNodeType nodeType, uint32_t index, 
             healthCheckPath << opts_.rootDir << "/worker" << index << "/health";
             return CheckProbeFile(healthCheckPath.str(), timeoutSecs, GetWorkerPid(index));
         }
-        case ClusterNodeType::ETCD:
-            return WaitEtcdReadyOrTimeout(timeoutSecs);
         default:
             RETURN_STATUS(StatusCode::K_INVALID, "Invalid nodeType:" + std::to_string(nodeType));
     }
@@ -934,54 +741,6 @@ std::vector<std::string> ExternalCluster::GetGCSFragmentStoreDirs(uint32_t idx)
 std::string ExternalCluster::GetNASDir()
 {
     return opts_.nasDir;
-}
-
-std::string SearchPath(const std::string &exec)
-{
-    const auto paths = Split(std::getenv("PATH"), ":");
-    std::string fullPath;
-    for (auto &path : paths) {
-        fullPath = path + "/" + exec;
-        if (access(fullPath.c_str(), X_OK) == 0) {
-            return fullPath;
-        }
-    }
-    return "";
-}
-
-Status ExternalCluster::StartEtcdNode(int index)
-{
-    std::string dataDir = opts_.rootDir + "/etcd_cluster/etcd" + std::to_string(index);
-    if (!FileExist(dataDir)) {
-        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CreateDir(dataDir, true), "Failed to create etcd data dir! " + dataDir);
-    }
-    std::string clientUrl = "http://" + opts_.etcdIpAddrs[index].first.ToString();
-    if (FLAGS_enable_etcd_auth == true) {
-        clientUrl = "https://" + opts_.etcdIpAddrs[index].first.ToString();
-    }
-    std::string serverUrl = "http://" + opts_.etcdIpAddrs[index].second.ToString();
-    std::string clusterUrl;
-    for (size_t i = 0; i < opts_.etcdIpAddrs.size(); ++i) {
-        if (!clusterUrl.empty()) {
-            clusterUrl += ",";
-        }
-        clusterUrl = clusterUrl + "etcd" + std::to_string(i) + "=http://" + opts_.etcdIpAddrs[i].second.ToString();
-    }
-    std::string etcdCmd = SearchPath("etcd") + " -name etcd" + std::to_string(index) + " --data-dir " + dataDir
-                          + " --log-level error" + " --listen-client-urls " + clientUrl + " --advertise-client-urls "
-                          + clientUrl + " --listen-peer-urls " + serverUrl + " --initial-advertise-peer-urls "
-                          + serverUrl + " --initial-cluster " + clusterUrl + " --initial-cluster-token etcd-cluster";
-    if (FLAGS_enable_etcd_auth == true) {
-        etcdCmd += " --cert-file ./certs/etcd-server.crt  --key-file ./certs/etcd-server.key";
-        etcdCmd += " --client-cert-auth --trusted-ca-file ./certs/ca.crt";
-    }
-    LOG(INFO) << "Launch etcd [" << index << "] command: " << etcdCmd;
-    auto etcdProcess = std::make_unique<EtcdProcess>(etcdCmd, opts_.etcdIpAddrs[index]);
-    RETURN_IF_NOT_OK(etcdProcess->Start());
-    TestPortAllocator::Instance().RegisterChildPid(opts_.etcdIpAddrs[index].first.Port(), etcdProcess->Pid());
-    TestPortAllocator::Instance().RegisterChildPid(opts_.etcdIpAddrs[index].second.Port(), etcdProcess->Pid());
-    etcdProcesses_.emplace_back(std::move(etcdProcess));
-    return Status::OK();
 }
 
 Status ExternalCluster::StartCoordinatorNode(int index)
@@ -1186,19 +945,10 @@ Status ExternalCluster::AppendWorkerBackendFlags(std::string &cmd)
         cmd += " -coordinator_address=" + BuildCoordinatorAddressList(opts_.coordinatorConfigs, coordinatorIndex);
     }
 
-    if (opts_.numEtcd > 0) {
-        std::string etcdUrl;
-        for (const auto &etcdIpAddr : opts_.etcdIpAddrs) {
-            if (!etcdUrl.empty()) {
-                etcdUrl += ",";
-            }
-            etcdUrl += etcdIpAddr.first.ToString();
-        }
-        cmd += " -etcd_address=" + etcdUrl;
-    }
+
 
     // Every Worker launch must carry the isolated test cluster name.
-    cmd += " -cluster_name=" + opts_.etcdPrefix;
+    cmd += " -cluster_name=" + opts_.clusterName;
 
     if (opts_.numOBS > 0) {
         cmd += FormatString(

@@ -50,7 +50,7 @@ public class KVClientTest {
     public static void beforeClass() throws IOException {
         cluster = new Cluster(workerNums, redisNums);
         cluster.init(KVClientTest.class.getSimpleName());
-        String paras = " -authorization_enable=true -system_access_key=" + systemAccessKey + " -system_secret_key="
+        String paras = " -authorization_enable=true -yuanrong_iam_url=http://127.0.0.1 -system_access_key=" + systemAccessKey + " -system_secret_key="
                 + systemSecretKey;
         cluster.setWorkerGflagParams(paras);
         cluster.startAll();

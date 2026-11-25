@@ -323,24 +323,19 @@ bazel test //... --config=test --config=release --test_timeout=120
 | `--config=py39`~`py313` | Python 版本 | rules_python 版本选择 |
 
 > UBSan 说明：`build:ubsan` 在 `-fsanitize=undefined` 基础上额外排除 `alignment` 子检查，并通过
-> `--per_file_copt=external/.*@-fno-sanitize=undefined` 把 UBSan 对所有外部依赖（absl/grpc/rocksdb 等）
+> `--per_file_copt=external/.*@-fno-sanitize=undefined` 把 UBSan 对所有外部依赖（absl/rocksdb 等）
 > 整体关闭，仅保留对 `datasystem::*` 自有代码的检查。原因是 GCC 14 + absl `raw_hash_set` 存在已知
 > 兼容问题（`get_hash_slot_fn<Hash>() == nullptr` 在 `constexpr` 上下文中报 "is not a constant expression"）；
 > 之前的 `-fno-sanitize=function` 方案在系统 GCC（不识别 `function` 子检查名）下会报
 > `unrecognized argument to '-fno-sanitize=' option: 'function'`。`--per_file_copt` 方案与 GCC 版本无关，
 > 同时兼容 gcc-toolset-14 与系统 GCC。CMake 构建路径（`USE_SANITIZER=undefined`）则用
 > `check_cxx_compiler_flag` 检测后条件加 `-fno-sanitize=function`。
->
-> 此外，`build:ubsan` 还通过 `--per_file_copt=third_party/protos/etcd/.*@-fno-sanitize=undefined`
-> 关闭 etcd proto 生成的 grpc stub 代码（`rpc.grpc.pb.cc` 等）的 UBSan 插桩。原因是这些 stub 引用了
-> `grpc::internal::ClientReactor` 的 typeinfo（其析构为 `= default`，无关键函数），在 stub 被插桩而 grpc
-> 库本身不插桩时，链接会报 `undefined reference to 'typeinfo for grpc::internal::ClientReactor'`。
 
 > ASan + UBSan 组合说明：`build:asan_ubsan` 用单一 `-fsanitize=address,undefined` 编译/链接标志启用
 > 两个 sanitizer。GCC 与 Clang 都显式支持这种组合：ASan 运行时（`libasan`）已经把 `libubsan` 作为
 > 依赖一并加载，二者共享 shadow-memory 拦截器基础设施。TSan 与 ASan/UBSAN 运行时互斥，**不能**
 > 与二者组合。`build:asan_ubsan` 复用 `build:ubsan` 的全部 UBSAN 子检查调优（`-fno-sanitize=alignment`、
-> `-fsanitize=float-cast-overflow`、`-fno-sanitize-recover=all`、`-O0`、外部依赖与 etcd stub 的
+> `-fsanitize=float-cast-overflow`、`-fno-sanitize-recover=all`、`-O0`、外部依赖的
 > `--per_file_copt` 关闭），并叠加 ASan 的 `-fno-omit-frame-pointer`、`-g3`、`--define=asan=1`（使根
 > `BUILD.bazel` 的 `config_setting(name = "is_asan")` 命中，所有 ASan 专属 `select()` 分支激活）以及
 > `test:asan_ubsan` 运行时环境（`ASAN_OPTIONS=detect_leaks=0:detect_odr_violation=0`、
@@ -411,10 +406,6 @@ common --enable_bzlmod=false   # 关闭 bzlmod
 build --cxxopt=-std=c++17    # 使用 c++17编译
 # 关闭 RDMA 支持
 build --cxxopt=-DDISABLE_RDMA
-# 去掉grpc部分功能和依赖
-build --define=grpc_no_xds=true
-build --define=grpc_no_binder=true
-build --define=grpc_no_ares=true
 # urma 支持
 build:urma --define=enable_urma=true
 build:urma --copt=-DUSE_URMA
@@ -434,29 +425,9 @@ build:tsan --linkopt=-fsanitize=thread
 ### 2. WORKSPACE 配置
 
 ```python
-load("@yuanrong-datasystem//bazel:ds_deps.bzl", "ds_deps", "setup_grpc")
+load("@yuanrong-datasystem//bazel:ds_deps.bzl", "ds_deps")
 
 ds_deps()    # 加载 datasystem 默认依赖
-
-load("@com_google_googleapis//:repository_rules.bzl", "switched_rules_by_language")
-
-# 关闭 grpc 对部分语言支持
-switched_rules_by_language(
-    name = "com_google_googleapis_imports",
-    cc = True,
-    go = False,
-    grpc = True,
-    java = False,
-    python = False,
-)
-
-# 加载 grpc 依赖
-setup_grpc()
-
-# 配置 python 构建环境
-load("@com_github_grpc_grpc//third_party/py:python_configure.bzl", "python_configure")
-
-python_configure(name = "local_config_python")
 
 load("@rules_python//python:repositories.bzl", "py_repositories")
 
@@ -496,10 +467,6 @@ common --enable_bzlmod=false   # 关闭 bzlmod
 build --cxxopt=-std=c++17    # 使用 c++17编译
 # 关闭 RDMA 支持
 build --cxxopt=-DDISABLE_RDMA
-# 去掉grpc部分功能和依赖
-build --define=grpc_no_xds=true
-build --define=grpc_no_binder=true
-build --define=grpc_no_ares=true
 # urma 支持
 build:urma --define=enable_urma=true
 build:urma --copt=-DUSE_URMA
@@ -515,26 +482,11 @@ local_repository(
     path = "/path/to/yuanrong-datasystem",
 )
 
-load("@yuanrong-datasystem//bazel:ds_deps.bzl", "ds_deps", "setup_grpc")
+load("@yuanrong-datasystem//bazel:ds_deps.bzl", "ds_deps")
 load("@yuanrong-datasystem//bazel:ascend_configure.bzl", "ascend_configure")
 
 ds_deps()
 ascend_configure(name = "local_ascend")
-
-load("@com_google_googleapis//:repository_rules.bzl", "switched_rules_by_language")
-switched_rules_by_language(
-    name = "com_google_googleapis_imports",
-    cc = True,
-    go = False,
-    grpc = True,
-    java = False,
-    python = False,
-)
-
-setup_grpc()
-
-load("@com_github_grpc_grpc//third_party/py:python_configure.bzl", "python_configure")
-python_configure(name = "local_config_python")
 
 load("@rules_python//python:repositories.bzl", "py_repositories")
 py_repositories()
@@ -591,7 +543,7 @@ int main() {
 
 `coordinatorDiscovery`在带参数启动时必须非空，带参数入口始终使用它选择并访问Coordinator后端，
 无需在配置中设置`coordinator_address`。命令行静态启动入口才通过`coordinator_address`选择
-Coordinator或ETCD。`onStart`和`onStop`为可选回调，但必须同时配置或同时留空。
+Coordinator。`onStart`和`onStop`为可选回调，但必须同时配置或同时留空。
 
 ### 5. 编译命令
 ```bash
@@ -609,10 +561,6 @@ common --enable_bzlmod=false   # 关闭 bzlmod
 build --cxxopt=-std=c++17    # 使用 c++17编译
 # 关闭 RDMA 支持
 build --cxxopt=-DDISABLE_RDMA
-# 去掉grpc部分功能和依赖
-build --define=grpc_no_xds=true
-build --define=grpc_no_binder=true
-build --define=grpc_no_ares=true
 # urma 支持
 build:urma --define=enable_urma=true
 build:urma --copt=-DUSE_URMA
@@ -629,26 +577,11 @@ local_repository(
     path = "/path/to/yuanrong-datasystem",
 )
 
-load("@yuanrong-datasystem//bazel:ds_deps.bzl", "ds_deps", "setup_grpc")
+load("@yuanrong-datasystem//bazel:ds_deps.bzl", "ds_deps")
 load("@yuanrong-datasystem//bazel:ascend_configure.bzl", "ascend_configure")
 
 ds_deps()
 ascend_configure(name = "local_ascend")
-
-load("@com_google_googleapis//:repository_rules.bzl", "switched_rules_by_language")
-switched_rules_by_language(
-    name = "com_google_googleapis_imports",
-    cc = True,
-    go = False,
-    grpc = True,
-    java = False,
-    python = False,
-)
-
-setup_grpc()
-
-load("@com_github_grpc_grpc//third_party/py:python_configure.bzl", "python_configure")
-python_configure(name = "local_config_python")
 
 load("@rules_python//python:repositories.bzl", "py_repositories")
 py_repositories()

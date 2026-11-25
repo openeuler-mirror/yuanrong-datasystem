@@ -3,7 +3,7 @@ if(POLICY CMP0144)
 endif()
 include(FindThreads)
 set(_libraries absl re2 zlib libzmq jemalloc rocksdb securec tbb nlohmann_json openssl libcurl
-    protobuf grpc etcdapi spdlog gflags leveldb brpc braft)
+    protobuf spdlog gflags leveldb brpc braft)
 if (DS_BUILD_STATIC_SDK)
     list(REMOVE_ITEM _libraries rocksdb braft)
 endif()

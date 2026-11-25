@@ -989,7 +989,7 @@ def _write_html(path, D):
 <tr><td><b>Server Queue Wait</b></td><td>Worker 线程池排队: proxy 收到 &rarr; 线程取出 (server_req_queue_us)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Worker 线程池饱和</td></tr>
 <tr><td><b>Queue Wait</b></td><td>Worker 接收请求 &rarr; 线程池开始执行的排队等待</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: 线程池严重积压</td></tr>
 <tr><td><b>QMeta Net</b></td><td>Worker&rarr;Master QueryMeta RPC 网络耗时 (= query_meta_ms - master_proc_ms)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: 见下方详细诊断</td></tr>
-<tr><td><b>Master Proc</b></td><td>Master 处理 QueryMeta 耗时 (req_queue+exec+rsp_queue)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 3ms: Master 瓶颈 (锁竞争/etcd 慢/内存压力)</td></tr>
+<tr><td><b>Master Proc</b></td><td>Master 处理 QueryMeta 耗时 (req_queue+exec+rsp_queue)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 3ms: Master 瓶颈 (锁竞争/内存压力)</td></tr>
 <tr><td><b>Remote Net</b></td><td>Worker&rarr;远端 Worker 获取数据的 RPC 网络</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 3ms: 跨节点网络问题</td></tr>
 <tr><td><b>Remote Self</b></td><td>远端 Worker 本地处理 (不含 URMA)</td><td class="good">&lt; 3ms</td><td class="warn">&gt; 10ms: 远端负载高 / OC Miss</td></tr>
 <tr><td><b>URMA</b></td><td>URMA 远程写耗时 (RDMA/UB)</td><td class="good">&lt; 2ms</td><td class="warn">&gt; 5ms: RDMA/UB 链路异常</td></tr>
@@ -1037,7 +1037,7 @@ def _write_html(path, D):
 <li>仅 Req Delay 高 &rarr; <b>Worker 线程池饱和</b> (检查 resource report 的线程池利用率)</li>
 <li>QMeta Net 高 + Master Proc 低 &rarr; <b>网络延迟或 ZMQ 日志缺失</b> (见上方 QMeta Net 详细诊断)</li>
 <li>QMeta Net 高 + Master Proc 高 &rarr; <b>Master 锁竞争</b> (grep "QueryMeta get lock" 检查非零值)</li>
-<li>Master Proc 高 + QMeta Net 低 &rarr; <b>Master 处理瓶颈</b> (检查 etcd 延迟 / Master 内存)</li>
+<li>Master Proc 高 + QMeta Net 低 &rarr; <b>Master 处理瓶颈</b> (检查锁等待和 Master 内存)</li>
 <li>Remote Self 高 &rarr; <b>远端 Worker 负载高</b> (检查远端 Worker 资源指标)</li>
 <li>Other Worker 高 &rarr; <b>RPC 不稳定</b> (hover 看具体重试原因)</li>
 <li>所有阶段都很低但 SDK 总延迟高 &rarr; <b>SDK 侧问题</b> (检查 async_release_buffer 线程池)</li>
@@ -1093,7 +1093,7 @@ def _write_html(path, D):
 <tr><td><b>Server Queue Wait</b></td><td>Worker 线程池排队 (server_req_queue_us)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Worker 线程池饱和</td></tr>
 <tr><td><b>Worker Create</b></td><td>Worker 在本地 Object Cache 中创建对象</td><td class="good">&lt; 0.1ms</td><td class="warn">&gt; 1ms: OC 写入慢 (内存不足/锁竞争)</td></tr>
 <tr><td><b>CMeta Net</b></td><td>Worker&rarr;Master CreateMeta RPC 网络耗时 (= create_meta_ms - master_proc_ms)</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 3ms: 参见 GET 的 QMeta Net 诊断方法</td></tr>
-<tr><td><b>Master Proc</b></td><td>Master 处理 CreateMeta 耗时 (含 metaTableMutex_ 锁等待)</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 5ms: Master 瓶颈 (锁竞争/etcd 慢)</td></tr>
+<tr><td><b>Master Proc</b></td><td>Master 处理 CreateMeta 耗时 (含 metaTableMutex_ 锁等待)</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 5ms: Master 瓶颈 (锁竞争/元数据处理慢)</td></tr>
 <tr><td><b>Other Publish</b></td><td>Publish 中除 CreateMeta 外的时间: 重试/失败/多次 attempt</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 5ms: Publish 失败重试 (hover 看详情)</td></tr>
 <tr><td><b>Rsp Delay</b></td><td>残差 = SDK 总时间 - Req Delay - Worker 处理时间, 可能含 SDK 等待 Publish 确认</td><td class="good">&lt; 2ms</td><td class="warn">&gt; 5ms: SDK 超时或 Publish 等待</td></tr>
 </table>
@@ -1108,7 +1108,7 @@ def _write_html(path, D):
 <li>Create 高 &rarr; <b>Worker 本地 OC 问题</b> (检查内存 / resource report)</li>
 <li>CMeta Net 高 + Master Proc 低 &rarr; <b>网络延迟或 ZMQ 日志缺失</b> (诊断方法同 GET QMeta Net)</li>
 <li>CMeta Net 高 + Master Proc 高 &rarr; <b>Master 锁竞争</b> (CreateMeta 写 metaTableMutex_ 占写锁)</li>
-<li>Master Proc 高 + CMeta Net 低 &rarr; <b>Master 处理瓶颈</b> (检查 etcd / Master 内存)</li>
+<li>Master Proc 高 + CMeta Net 低 &rarr; <b>Master 处理瓶颈</b> (检查锁等待和 Master 内存)</li>
 <li>Other Publish 高 &rarr; <b>Publish 失败重试</b> (hover 看详情)</li>
 <li>Rsp Delay 高 &rarr; <b>SDK 等待</b> (可能 Master 响应慢或 SDK 超时)</li>
 </ul>

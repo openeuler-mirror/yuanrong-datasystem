@@ -12,7 +12,7 @@
  */
 
 /**
- * Description: Validated cluster topology keyspace and ETCD watch-key classifier.
+ * Description: Validated cluster topology keyspace and watch-key classifier.
  */
 #ifndef DATASYSTEM_CLUSTER_REPOSITORY_TOPOLOGY_KEY_HELPER_H
 #define DATASYSTEM_CLUSTER_REPOSITORY_TOPOLOGY_KEY_HELPER_H
@@ -26,7 +26,7 @@
 namespace datasystem::cluster {
 
 /**
- * @brief Schema kind for one raw Coordinator or ETCD topology physical key.
+ * @brief Schema kind for one raw Coordinator topology physical key.
  */
 enum class TopologyPhysicalKeyKind : uint8_t {
     UNKNOWN = 0,
@@ -39,7 +39,7 @@ enum class TopologyPhysicalKeyKind : uint8_t {
 };
 
 /**
- * @brief Validated topology logical keyspace and ETCD compatibility layout.
+ * @brief Validated topology logical keyspace.
  */
 class TopologyKeyHelper final {
 public:
@@ -105,13 +105,7 @@ public:
     const std::string &UbHealthTable() const noexcept;
 
     /**
-     * @brief Return the legacy-compatible physical ETCD membership table prefix.
-     * @return Stable physical prefix without a trailing slash or member address.
-     */
-    const std::string &EtcdMembershipTablePrefix() const noexcept;
-
-    /**
-     * @brief Classify one raw physical key from a Coordinator or ETCD watch.
+     * @brief Classify one raw physical key from a Coordinator watch.
      * @param[in] physicalKey Physical coordination key including its table prefix.
      * @param[in] localAddress Canonical local Worker address used for exact notify and probe matches.
      * @return Backend-schema key kind, or UNKNOWN for a key outside the registered topology keyspace.
@@ -212,7 +206,6 @@ private:
     std::string probeTable_;
     std::string membershipTable_;
     std::string ubHealthTable_;
-    std::string etcdMembershipTablePrefix_;
     std::string scaleInMetadataDoneTable_;
     std::string rolloutTable_;
 };

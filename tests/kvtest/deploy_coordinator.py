@@ -6,7 +6,7 @@ Role-specific layer over deploy_common.py: knows that coordinators listen on
 do not support NUMA binding (dscli's numactl path applies to workers only),
 and default to port 31511 / /tmp/coordinator.config.
 
-Coordinator topology is etcd-like: a cluster runs 1, 3, or 5 coordinators.
+A cluster runs 1, 3, or 5 coordinators.
 This script is built on the same parallel batch framework as the worker
 deployer so multi-replica deployments work without code changes, but the
 typical case is a single coordinator pod.

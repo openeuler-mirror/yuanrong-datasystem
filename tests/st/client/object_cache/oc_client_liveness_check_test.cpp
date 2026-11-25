@@ -33,7 +33,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const int workerCount = 5;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = workerCount;
         opts.livenessProbeTimeoutS = livenessProbeTimeoutS_;
         opts.workerGflagParams =
@@ -44,7 +44,7 @@ public:
     {
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     }
 
@@ -141,7 +141,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const int workerCount = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = workerCount;
         opts.livenessProbeTimeoutS = livenessProbeTimeoutS_;
         opts.workerGflagParams = FormatString(

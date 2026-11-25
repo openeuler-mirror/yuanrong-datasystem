@@ -22,7 +22,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -36,6 +38,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 
 /**
@@ -58,34 +61,28 @@ public class Cluster {
 
     private List<Process> workerProcesses = new ArrayList<Process>();
     private List<Process> redisProcesses = new ArrayList<Process>();
-    private List<Process> etcdsProcesses = new ArrayList<Process>();
+    private Process coordinatorProcess;
 
     private List<String> workerIpAddrs = new ArrayList<String>();
     private List<String> redisIpAddrs = new ArrayList<String>();
-    private List<List<String>> etcdIpAddrs = new ArrayList<List<String>>();
+    private int coordinatorPort;
 
     private List<String> healthCheckFileList = new ArrayList<String>();
 
     private int numWorkers;
     private int numRedis;
-    private int numEtcds;
 
     public Cluster() {
-        this(1, 0, 1);
+        this(1, 0);
     }
 
     public Cluster(int numWorkers, int numRedis) {
-        this(numWorkers, numRedis, 1);
-    }
-
-    public Cluster(int numWorkers, int numRedis, int numEtcds) {
         this.numWorkers = numWorkers;
         this.numRedis = numRedis;
-        this.numEtcds = numEtcds;
     }
 
     enum ClusterNodeType {
-        ALL, MASTER, GCS, WORKER, ETCD, REDIS
+        ALL, MASTER, GCS, WORKER, REDIS
     }
 
     /**
@@ -130,28 +127,24 @@ public class Cluster {
             redisIpAddrs.add(localhost + ":" + getFreePort());
         }
 
-        for (int i = 0; i < numEtcds; i++) {
-            List<String> etcdAddr = new ArrayList<String>();
-            etcdAddr.add(localhost + ":" + getFreePort());
-            etcdAddr.add(localhost + ":" + getFreePort());
-            etcdIpAddrs.add(etcdAddr);
-        }
+        coordinatorPort = getFreePort();
     }
 
     /**
      * Start the worker.
      */
     public void startAll() {
-        for (int i = 0; i < numEtcds; i++) {
-            startEtcds(i);
-        }
-
-        for (int i = 0; i < numRedis; i++) {
-            startRedis(i);
-        }
-
-        for (int i = 0; i < numWorkers; i++) {
-            startWorker(i);
+        try {
+            startCoordinator();
+            for (int i = 0; i < numRedis; i++) {
+                startRedis(i);
+            }
+            for (int i = 0; i < numWorkers; i++) {
+                startWorker(i);
+            }
+        } catch (RuntimeException e) {
+            stopAll();
+            throw e;
         }
     }
 
@@ -159,34 +152,18 @@ public class Cluster {
      * Stop the worker.
      */
     public void stopAll() {
-        // If the master exits too quickly, the worker may not receive the first
-        // heartbeat from the master and waits.
-        try {
-            Thread.sleep(500L);
-        } catch (InterruptedException e) {
-            e.printStackTrace();
-        }
-
-        for (Process process : redisProcesses) {
-            process.destroy();
-        }
-        redisProcesses.clear();
-
         for (Process process : workerProcesses) {
-            process.destroyForcibly();
+            stopProcess(process);
         }
         workerProcesses.clear();
-
-        try {
-            Thread.sleep(5000L);
-        } catch (InterruptedException e) {
-            e.printStackTrace();
+        for (Process process : redisProcesses) {
+            stopProcess(process);
         }
-
-        for (Process process : etcdsProcesses) {
-            process.destroy();
+        redisProcesses.clear();
+        if (coordinatorProcess != null) {
+            stopProcess(coordinatorProcess);
+            coordinatorProcess = null;
         }
-        etcdsProcesses.clear();
 
         File dir = Paths.get(socketDir).toFile();
         if (dir.exists()) {
@@ -222,16 +199,7 @@ public class Cluster {
                 + " -rocksdb_store_dir=" + workDir + fileSeparator + "rocksdb" + " -unix_domain_socket_dir="
                 + socketDir + " -log_dir=" + workDir + fileSeparator + "log" + " -v=" + vLogLevel
                 + " -health_check_path=" + healthFile + " " + workerGflagParams;
-        if (etcdIpAddrs.size() > 0) {
-            StringBuilder etcdUrl = new StringBuilder();
-            for (int i = 0; i < numEtcds; ++i) {
-                if (etcdUrl.length() > 0) {
-                    etcdUrl.append(',');
-                }
-                etcdUrl.append(etcdIpAddrs.get(i).get(0));
-            }
-            workerCmd += " -etcd_address=" + etcdUrl;
-        }
+        workerCmd += " -coordinator_address=127.0.0.1:" + coordinatorPort;
         if (numRedis > 0) {
             // current only support one redis server
             workerCmd += " -l2_cache_type=redis -redis_address=" + redisIpAddrs.get(0);
@@ -244,38 +212,42 @@ public class Cluster {
         log.info(() -> "Launch worker [" + index + "] success");
     }
 
-    /**
-     * Start etcds
-     *
-     * @param index The etcd index.
-     */
-    private void startEtcds(int index) {
-        String etcdsDir = rootDir + File.separator + "etcdclusters/etcd" + index;
-        File dir = new File(etcdsDir);
-        if (!dir.exists()) {
-            if (!dir.mkdirs()) {
-                log.info(() -> "Failed to create the folder, which is : " + dir.toString().replaceAll(newLine, ""));
+    private static void stopProcess(Process process) {
+        process.destroy();
+        try {
+            if (!process.waitFor(WAIT_TIMEOUT_SECS, TimeUnit.SECONDS)) {
+                process.destroyForcibly().waitFor();
             }
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
         }
-        String clientUrl = "http://" + etcdIpAddrs.get(index).get(0);
-        String serverUrl = "http://" + etcdIpAddrs.get(index).get(1);
-        StringBuilder clusterUrl = new StringBuilder();
-        for (int i = 0; i < etcdIpAddrs.size(); i++) {
-            if (clusterUrl.length() > 0) {
-                clusterUrl.append(',');
+    }
+
+    private void startCoordinator() {
+        Path dir = Paths.get(rootDir, "coordinator");
+        try {
+            Files.createDirectories(dir);
+            coordinatorProcess = new ProcessBuilder(resolvePath(System.getProperty("coordinator.bin")),
+                    "-coordinator_address=127.0.0.1:" + coordinatorPort, "-log_dir=" + dir.resolve("log"),
+                    "-coordinator_raft_data_dir=" + dir.resolve("raft")).redirectErrorStream(true)
+                    .redirectOutput(dir.resolve("startup.log").toFile()).start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_TIMEOUT_SECS);
+            while (coordinatorProcess.isAlive() && System.nanoTime() < deadline) {
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress("127.0.0.1", coordinatorPort), 250);
+                    return;
+                } catch (IOException e) {
+                    Thread.sleep(50);
+                }
             }
-            clusterUrl.append("etcd").append(i).append("=http://").append(etcdIpAddrs.get(i).get(1));
+        } catch (IOException e) {
+            throw new DataSystemException(5, e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new DataSystemException(5, e.getMessage(), e);
         }
-        String etcdCmd = searchPath("etcd") + " -name etcd" + index + " --data-dir " + etcdsDir
-                + " --log-level info" + " --listen-client-urls " + clientUrl + " --advertise-client-urls "
-                + clientUrl + " --listen-peer-urls " + serverUrl + " --initial-advertise-peer-urls "
-                + serverUrl + " --initial-cluster " + clusterUrl + " --initial-cluster-token etcd-cluster";
-        String message = "Launch etcd [" + index + "] command: " + etcdCmd;
-        log.info(message.replaceAll(newLine, ""));
-        Process process = startNode(etcdCmd);
-        etcdsProcesses.add(process);
-        waitNodeReady(ClusterNodeType.ETCD, index, WAIT_TIMEOUT_SECS);
-        log.info(() -> "Launch etcd [" + index + "] success");
+        throw new DataSystemException("Coordinator failed to start on port " + coordinatorPort);
     }
 
     /**
@@ -397,13 +369,6 @@ public class Cluster {
                 healthCheckFileList.add(healthCheckPath);
                 checkHealthFile(healthCheckPath, timeoutSecs);
                 break;
-            case ETCD:
-                try {
-                    waitEtcdReadyOrTimeout(timeoutSecs);
-                } catch (IOException e) {
-                    throw new DataSystemException(5, e.getMessage(), e.getCause());
-                }
-                break;
             case REDIS:
                 try {
                     waitRedisReadyOrTimeout(timeoutSecs);
@@ -524,26 +489,6 @@ public class Cluster {
                 }
             }
         }
-    }
-
-    /**
-     * Waiting for Etcd cluster Startup
-     *
-     * @param timeoutSecs Waiting time. If the node is not ready after the timeoutSecs time, an exception is thrown.
-     * @throws IOException If an I/O error occurs.
-     */
-    private void waitEtcdReadyOrTimeout(int timeoutSecs) throws IOException {
-        List<String> cmds = new ArrayList<String>();
-        String clusterUrls = "";
-        for (List<String> etcdIpAddr : etcdIpAddrs) {
-            if (clusterUrls.length() != 0) {
-                clusterUrls = clusterUrls.concat(",");
-            }
-            clusterUrls = clusterUrls.concat(etcdIpAddr.get(0));
-        }
-        String cmd = "etcdctl --endpoints " + clusterUrls + " endpoint health";
-        cmds.add(cmd);
-        waitComponentReadyOrTimeout(timeoutSecs, "etcd", "is healthy", cmds);
     }
 
     /**

@@ -44,7 +44,6 @@ ds_cc_library(
         "//src/datasystem/common/util:timer",
         "//src/datasystem/common/util:uri",
         "//src/datasystem/common/util:validator",
-        "//third_party/protos/etcd:rpc_cc_proto",
         "@rocksdb",
     ],
 )

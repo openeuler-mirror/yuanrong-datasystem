@@ -182,16 +182,6 @@ private:
 
 constexpr size_t STALE_TOPOLOGY_MEMBER_COUNT = 4;
 
-enum class CoordinationBackendType : uint8_t {
-    ETCD,
-    COORDINATOR,
-};
-
-std::string CoordinationBackendName(const testing::TestParamInfo<CoordinationBackendType> &info)
-{
-    return info.param == CoordinationBackendType::ETCD ? "Etcd" : "Coordinator";
-}
-
 std::string WorkerStateToString(MembershipPb::StatePb state)
 {
     switch (state) {
@@ -233,7 +223,6 @@ class CoordinatorBackendClusterTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numWorkers = 2;
         opts.isObjectCache = true;
@@ -1126,19 +1115,13 @@ TEST_F(CoordinatorBackendFaultIsolationTest, HealthyWorkersPublishAndConsumeUbHe
     }, WAIT_TOPOLOGY_TIMEOUT_SEC, K_OK));
 }
 #endif
-class StaleTopologyBootstrapTest : public CoordinatorBackendClusterTest,
-                                   public testing::WithParamInterface<CoordinationBackendType> {
+class StaleTopologyBootstrapTest : public CoordinatorBackendClusterTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         CoordinatorBackendClusterTest::SetClusterSetupOptions(opts);
         opts.numWorkers = STALE_TOPOLOGY_MEMBER_COUNT;
         opts.waitWorkerReady = false;
-        if (GetParam() == CoordinationBackendType::ETCD) {
-            opts.numEtcd = 1;
-            opts.numCoordinators = 0;
-            opts.coordinatorGflagParams.clear();
-        }
     }
 
 protected:
@@ -1196,7 +1179,7 @@ protected:
     }
 };
 
-TEST_P(StaleTopologyBootstrapTest, SingleCommittedWorkerFailureIsRemoved)
+TEST_F(StaleTopologyBootstrapTest, SingleCommittedWorkerFailureIsRemoved)
 {
     auto *externalCluster = dynamic_cast<ExternalCluster *>(cluster_.get());
     ASSERT_NE(externalCluster, nullptr);
@@ -1218,7 +1201,7 @@ TEST_P(StaleTopologyBootstrapTest, SingleCommittedWorkerFailureIsRemoved)
     DS_ASSERT_OK(WaitForExactActiveWorkers(expectedWorkers));
 }
 
-TEST_P(StaleTopologyBootstrapTest, EntireCommittedRingCanBootstrapFromReadyReplacementWorkers)
+TEST_F(StaleTopologyBootstrapTest, EntireCommittedRingCanBootstrapFromReadyReplacementWorkers)
 {
     auto *externalCluster = dynamic_cast<ExternalCluster *>(cluster_.get());
     ASSERT_NE(externalCluster, nullptr);
@@ -1258,10 +1241,6 @@ TEST_P(StaleTopologyBootstrapTest, EntireCommittedRingCanBootstrapFromReadyRepla
     DS_ASSERT_OK(client->Get(key, observedValue));
     EXPECT_EQ(observedValue, expectedValue);
 }
-
-INSTANTIATE_TEST_SUITE_P(CoordinationBackends, StaleTopologyBootstrapTest,
-                         testing::Values(CoordinationBackendType::ETCD, CoordinationBackendType::COORDINATOR),
-                         CoordinationBackendName);
 
 class CoordinatorBackendElectionClusterTest : public CoordinatorBackendClusterTest {
 public:

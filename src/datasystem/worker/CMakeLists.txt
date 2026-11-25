@@ -45,7 +45,6 @@ set(WORKER_DEPEND_LIBS
         common_ak_sk
         static_coordinator_discovery
         common_encrypt
-        common_etcd
         common_event_loop
         common_iam
         jemalloc_stats_bvar

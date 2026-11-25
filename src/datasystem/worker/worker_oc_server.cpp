@@ -51,9 +51,6 @@
 #include "datasystem/common/immutable_string/immutable_string_pool.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
-#include "datasystem/common/kvstore/etcd/etcd_health.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/log/log_helper.h"
 #include "datasystem/common/memory/jemalloc_stats_bvar.h"
@@ -81,6 +78,7 @@
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/rpc/unix_sock_fd.h"
 #include "datasystem/common/shared_memory/allocator.h"
+#include "datasystem/common/signal/signal.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/util/raii.h"
@@ -153,7 +151,6 @@ DS_DEFINE_validator(shared_memory_size_mb, +[](const char *flag, uint64_t size) 
 DS_DEFINE_validator(sc_local_cache_memory_size_mb, &Validator::ValidateLocalCacheMemSize);
 DS_DEFINE_validator(page_size, &Validator::ValidatePageSize);
 DS_DECLARE_string(unix_domain_socket_dir);
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_string(monitor_config_file);
 DS_DECLARE_string(worker_address);
 DS_DECLARE_string(health_check_path);
@@ -174,9 +171,6 @@ DS_DECLARE_string(sfs_path);
 DS_DECLARE_string(cluster_name);
 DS_DECLARE_string(log_dir);
 
-DS_DECLARE_string(etcd_username);
-DS_DECLARE_string(etcd_password);
-DS_DECLARE_uint32(etcd_token_refresh_interval_s);
 
 namespace datasystem {
 namespace worker {
@@ -1021,7 +1015,7 @@ void WorkerOCServer::CreateObjectCacheWorkerServices(
 {
     // create WorkerOCServices
     objCacheClientWorkerSvc_ = std::make_shared<datasystem::object_cache::WorkerOCServiceImpl>(
-        hostPort_, hostPort_, objectTable, requestAuthenticator_, evictionManager, persistenceApi_, etcdStore_.get(),
+        hostPort_, hostPort_, objectTable, requestAuthenticator_, evictionManager, persistenceApi_,
         objCacheMasterSvc_.get(), topologyEngine_.get(), *metadataRouteResolver_, topologyEngine_->Membership(),
         &topologyExitRequested_, topologyEngine_->IsRestart(), true);
     objCacheClientWorkerSvc_->RegisterLocalMetadataCleanupForRejoin([this] {
@@ -1443,21 +1437,9 @@ Status WorkerOCServer::InitializeAllServices()
 
 Status WorkerOCServer::InitCoordinationBackend()
 {
-    if (coordinatorDiscovery_ != nullptr) {
-        coordinatorServiceProxy_ = std::make_unique<CoordinatorServiceProxyBrpcImpl>(coordinatorDiscovery_);
-        RETURN_IF_NOT_OK(coordinatorServiceProxy_->Init());
-        LOG(INFO) << "Using DataSystem Coordinator as cluster coordination backend, source=discovery";
-        return Status::OK();
-    }
-
-    CHECK_FAIL_RETURN_STATUS(!FLAGS_etcd_address.empty(), K_INVALID, "etcd_address must be specified");
-    FLAGS_etcd_address = ShuffleStringWithDelimiter(FLAGS_etcd_address, ETCD_ADDR_PATTREN);
-    etcdAddress_ = FLAGS_etcd_address;
-    etcdStore_ = std::make_unique<EtcdStore>(etcdAddress_);
-    RETURN_IF_NOT_OK(etcdStore_->Init());
-    RETURN_IF_NOT_OK(
-        etcdStore_->Authenticate(FLAGS_etcd_username, FLAGS_etcd_password, FLAGS_etcd_token_refresh_interval_s));
-    return Status::OK();
+    CHECK_FAIL_RETURN_STATUS(coordinatorDiscovery_ != nullptr, K_INVALID, "Coordinator discovery is required");
+    coordinatorServiceProxy_ = std::make_unique<CoordinatorServiceProxyBrpcImpl>(coordinatorDiscovery_);
+    return coordinatorServiceProxy_->Init();
 }
 
 Status WorkerOCServer::InitEvictionPolicyRolloutStore()
@@ -1466,18 +1448,6 @@ Status WorkerOCServer::InitEvictionPolicyRolloutStore()
     std::unique_ptr<cluster::TopologyKeyHelper> keys;
     RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create(FLAGS_cluster_name, keys));
     const std::string &table = keys->RolloutTable();
-    if (coordinatorServiceProxy_ == nullptr) {
-        CHECK_FAIL_RETURN_STATUS(etcdStore_ != nullptr, K_NOT_READY, "ETCD Store is not initialized");
-        RETURN_IF_NOT_OK_EXCEPT(etcdStore_->CreateTableWithExactPrefix(table, table), K_DUPLICATED);
-        auto loader = [this, table](std::string &value) {
-            return etcdStore_->Get(table, EVICTION_POLICY_ROLLOUT_KEY, value);
-        };
-        auto cas = [this, table](const master::ResourceManager::StoreProcessFunction &process) {
-            return etcdStore_->CAS(table, EVICTION_POLICY_ROLLOUT_KEY, process);
-        };
-        return resourceManager_->InitEvictionPolicyRolloutStore(std::move(loader), std::move(cas));
-    }
-
     const std::string physicalKey = table + "/" + EVICTION_POLICY_ROLLOUT_KEY;
     auto loader = [this, physicalKey](std::string &value) -> Status {
         std::vector<KeyValueEntry> entries;
@@ -1719,19 +1689,17 @@ bool WorkerOCServer::ReportWorkerProbeResult(const cluster::WorkerProbeRequest &
 Status WorkerOCServer::ConstructTopologyRuntime()
 {
     RETURN_IF_NOT_OK(ConstructTopologyCallbacks());
-    if (coordinatorDiscovery_ != nullptr) {
-        coordinatorWatchSvc_ = std::make_unique<coordinator::CoordinatorWatchServiceImpl>(hostPort_);
-        {
-            std::lock_guard<std::mutex> lock(workerProbeMutex_);
-            workerProbeStopping_ = false;
-            pendingWorkerProbes_.clear();
-            inFlightWorkerProbeCount_ = 0;
-        }
-        RETURN_IF_EXCEPTION_OCCURS(workerProbeThreadPool_ = std::make_shared<ThreadPool>(
-                                       WORKER_PROBE_THREAD_COUNT, WORKER_PROBE_THREAD_COUNT, "WorkerProbe"));
-        for (size_t index = 0; index < WORKER_PROBE_THREAD_COUNT; ++index) {
-            workerProbeThreadPool_->Execute([this] { RunWorkerProbeLoop(); });
-        }
+    coordinatorWatchSvc_ = std::make_unique<coordinator::CoordinatorWatchServiceImpl>(hostPort_);
+    {
+        std::lock_guard<std::mutex> lock(workerProbeMutex_);
+        workerProbeStopping_ = false;
+        pendingWorkerProbes_.clear();
+        inFlightWorkerProbeCount_ = 0;
+    }
+    RETURN_IF_EXCEPTION_OCCURS(workerProbeThreadPool_ = std::make_shared<ThreadPool>(
+                                   WORKER_PROBE_THREAD_COUNT, WORKER_PROBE_THREAD_COUNT, "WorkerProbe"));
+    for (size_t index = 0; index < WORKER_PROBE_THREAD_COUNT; ++index) {
+        workerProbeThreadPool_->Execute([this] { RunWorkerProbeLoop(); });
     }
     cluster::TopologyEngine::Builder builder;
     // Membership lease TTL already equals FLAGS_node_timeout_s. Classifier waits only the remaining
@@ -1758,7 +1726,6 @@ Status WorkerOCServer::ConstructTopologyRuntime()
         .SetCoordinatorReadyTimeout(std::chrono::seconds(FLAGS_node_dead_timeout_s))
         // Local backend isolation starts at the first positive peer observation, so it owns the full dead timeout.
         .SetLocalIsolationTimeout(std::chrono::seconds(FLAGS_node_dead_timeout_s))
-        .SetScaleInCollectWindow(std::chrono::milliseconds(cluster::DEFAULT_SCALE_IN_COLLECT_WINDOW_MS))
         .SetMembershipRestartHandler(membershipRestartHandler)
         .SetSnapshotPublishedHandler([this](std::shared_ptr<const cluster::TopologySnapshot> snapshot) {
             if (objCacheClientWorkerSvc_ != nullptr) {
@@ -1798,16 +1765,12 @@ Status WorkerOCServer::ConstructTopologyRuntime()
             }
             objCacheClientWorkerSvc_->NotifyTopologyAvailability(allowBusiness);
         });
-    if (coordinatorServiceProxy_ != nullptr) {
-        builder
-            .SetWorkerProbeHandler(
-                [this](cluster::WorkerProbeRequest request) { return EnqueueWorkerProbe(std::move(request)); })
-            .UseCoordinator(*coordinatorServiceProxy_, BuildCoordinatorWatchIngress());
-    } else {
-        builder.UseEtcd(*etcdStore_);
-    }
+    builder
+        .SetWorkerProbeHandler(
+            [this](cluster::WorkerProbeRequest request) { return EnqueueWorkerProbe(std::move(request)); })
+        .UseCoordinator(*coordinatorServiceProxy_, BuildCoordinatorWatchIngress());
     RETURN_IF_NOT_OK(builder.Build(topologyEngine_));
-    RETURN_IF_NOT_OK(InitUbHealthSidecar());
+    ubHealthTable_ = topologyEngine_->GetUbHealthTableName();
     const bool isRestart = topologyEngine_->IsRestart();
     metadataRouteResolver_ = std::make_unique<MetadataRouteResolver>(&topologyEngine_->Placement());
     objectEndpointPolicy_ =
@@ -1827,16 +1790,6 @@ Status WorkerOCServer::HandleMembershipRestarts(const std::map<std::string, int6
         RETURN_IF_NOT_OK(ClearWorkerMeta::GetInstance().NotifyAll(restartedMember));
     }
     return NodeRestartEvent::GetInstance().NotifyAll(restartFacts, sync);
-}
-
-Status WorkerOCServer::InitUbHealthSidecar()
-{
-    ubHealthTable_ = topologyEngine_->GetUbHealthTableName();
-    if (etcdStore_ == nullptr) {
-        return Status::OK();
-    }
-    RETURN_IF_NOT_OK_EXCEPT(etcdStore_->CreateTableWithExactPrefix(ubHealthTable_, ubHealthTable_), K_DUPLICATED);
-    return Status::OK();
 }
 
 Status WorkerOCServer::StartTopologyRuntime()
@@ -2274,7 +2227,6 @@ Status WorkerOCServer::InitClusterRuntimeAndServices()
 
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(InitMetadataManagerHolder(), "metadata manager holder init failed");
 
-    // after setting ETCD cluster manager, it time to initialize all services
     RETURN_IF_NOT_OK(InitializeAllServices());
     // Start task execution only after every callback target is fully initialized.
     RETURN_IF_NOT_OK(StartTopologyRuntime());
@@ -2448,10 +2400,6 @@ void WorkerOCServer::RegisteringMasterCallbackFunc()
 void WorkerOCServer::RegisteringThirdComponentCallbackFunc()
 {
     auto &instance = ResMetricCollector::Instance();
-    instance.RegisterCollectHandler(
-        ResMetricName::ETCD_REQUEST_SUCCESS_RATE,
-        [this]() { return etcdStore_ == nullptr ? "-1" : etcdStore_->GetEtcdRequestSuccessRate(); },
-        !FLAGS_etcd_address.empty());
     if (TESTFLAG(GetCurrentStorageType(), L2StorageType::OBS)) {
         // The success rate of obs request
         instance.RegisterCollectHandler(ResMetricName::OBS_REQUEST_SUCCESS_RATE,

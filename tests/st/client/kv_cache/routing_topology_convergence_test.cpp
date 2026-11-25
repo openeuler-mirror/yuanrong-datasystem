@@ -30,6 +30,8 @@
 
 #include "client/object_cache/oc_client_common.h"
 #include "common_distributed_ext.h"
+#include "datasystem/common/util/raii.h"
+#include "datasystem/common/coordinator/coordinator_service_proxy.h"
 #include "datasystem/client/object_cache/routing/routing.h"
 #include "datasystem/client/object_cache/transport/transport_advisor.h"
 #include "datasystem/client/object_cache/transport/worker_snapshot.h"
@@ -64,7 +66,7 @@ class RoutingTopologyConvergenceTest : public OCClientCommon, public CommonDistr
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = WORKER_COUNT;
         opts.workerGflagParams =
             " -shared_memory_size_mb=512 -ipc_through_shared_memory=true"
@@ -79,7 +81,6 @@ public:
         ExternalClusterTest::SetUp();
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
         ASSERT_NE(externalCluster_, nullptr);
-        CommonDistributedExt::InitTestEtcdInstance();
 
         InitRouting();
         InitLeavingWorkerClients();
@@ -96,7 +97,6 @@ public:
             routing_->Shutdown();
             routing_.reset();
         }
-        etcd_.reset();
         ExternalClusterTest::TearDown();
         EXPECT_EQ(unsetenv(HOST_ID_ENV_NAME), 0);
     }
@@ -130,15 +130,27 @@ protected:
 
     Status RewriteMemberHostId(const HostPort &worker, const std::string &hostId)
     {
-        return etcd_->CAS(GetMembershipTableName(), worker.ToString(),
-                          [&hostId](const std::string &old, std::unique_ptr<std::string> &updated, bool &retry) {
-            cluster::MembershipValue value;
-            RETURN_IF_NOT_OK(cluster::MembershipValueCodec::Decode(old, value));
-            value.hostId = hostId;
-            updated = std::make_unique<std::string>();
-            retry = false;
-            return cluster::MembershipValueCodec::Encode(value, *updated);
-        });
+        std::unique_ptr<ICoordinatorServiceProxy> proxy;
+        RETURN_IF_NOT_OK(cluster_->CreateCoordinatorProxy(proxy));
+        const auto key = GetMembershipTableName() + "/" + worker.ToString();
+        std::vector<KeyValueEntry> entries;
+        int64_t revision = 0;
+        std::string coordinatorId;
+        RETURN_IF_NOT_OK(proxy->Range(key, "", entries, revision, CONTROL_RPC_TIMEOUT_MS, &coordinatorId));
+        CHECK_FAIL_RETURN_STATUS(entries.size() == 1, K_NOT_FOUND, "Missing worker membership");
+        const auto &member = entries.front();
+        cluster::MembershipValue value;
+        RETURN_IF_NOT_OK(cluster::MembershipValueCodec::Decode(member.value, value));
+        value.hostId = hostId;
+        std::string updated;
+        RETURN_IF_NOT_OK(cluster::MembershipValueCodec::Encode(value, updated));
+        int64_t ttl = 0;
+        int64_t remaining = 0;
+        RETURN_IF_NOT_OK(proxy->KeepAlive(key, ttl, remaining, CONTROL_RPC_TIMEOUT_MS, nullptr, coordinatorId,
+                                          member.modRevision));
+        int64_t version = 0;
+        return proxy->Put(key, updated, ttl, member.version, version, revision, CONTROL_RPC_TIMEOUT_MS, nullptr,
+                          coordinatorId, member.modRevision);
     }
 
     bool WaitForLocality(client::Routing &routing, const client::TransportAdvisor &advisor,
@@ -326,6 +338,17 @@ TEST_F(RoutingTopologyConvergenceTest, HostIdOnlyUpdatesRestoreExistingClientLoc
     DS_ASSERT_OK(routing.Init(HOST_ID_VALUE, worker, true));
     ASSERT_TRUE(WaitForLocality(routing, advisor, worker, true));
     const auto version = publishedVersion.load();
+    // The test owns the two fenced writes. A live renewal would detect their new revision
+    // and republish the Worker's real host ID before the client observes the injected value.
+    constexpr char renewal[] = "CoordinationBackend.KeepAlive.returnError";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, INITIAL_WORKER_INDEX, renewal, "pause()"));
+    Raii resume([&] { (void)cluster_->ClearInjectAction(WORKER, INITIAL_WORKER_INDEX, renewal); });
+    DS_ASSERT_OK(cluster_->WaitForExpectedResult([&]() {
+        uint64_t count = 0;
+        RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, INITIAL_WORKER_INDEX, renewal, count));
+        CHECK_FAIL_RETURN_STATUS(count > 0, K_TRY_AGAIN, "Waiting for the membership renewal barrier");
+        return Status::OK();
+    }, ROUTING_CONVERGENCE_TIMEOUT_MS / 1000, K_OK));
     DS_ASSERT_OK(RewriteMemberHostId(worker, ""));
     ASSERT_TRUE(WaitForLocality(routing, advisor, worker, false));
     EXPECT_EQ(publishedVersion.load(), version);

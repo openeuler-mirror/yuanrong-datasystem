@@ -99,7 +99,7 @@ std::once_flag RemoteMemCtrlTest::onceFlag_;
 
 void RemoteMemCtrlTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = 3;
     opts.workerGflagParams = " -page_size=" + std::to_string(pageSize_);
     opts.vLogLevel = 2;

@@ -144,7 +144,6 @@ ds_cc_library(
         "//src/datasystem/common/flags:dynamic_flag_config",
         "//src/datasystem/common/inject:common_inject",
         "//src/datasystem/common/kvstore:kv_store",
-        "//src/datasystem/common/kvstore/etcd:etcd_store",
         "//src/datasystem/common/log:common_log_header",
         "//src/datasystem/common/object_cache:ub_health",
         "//src/datasystem/common/util:hash_algorithm",

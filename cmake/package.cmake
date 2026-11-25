@@ -112,7 +112,6 @@ if (ASCEND_HIXL_HCCS_SUPPORTED)
             PERMISSIONS OWNER_READ GROUP_READ)
 endif()
 
-set(etcdapi_proto_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_LIBPATH})
 if (BUILD_HETERO AND BUILD_HETERO_GPU)
     # Set the permission of cuda_plugin to 440
     install(TARGETS cuda_plugin
@@ -124,7 +123,6 @@ if (BUILD_HETERO AND BUILD_HETERO_GPU)
 endif()
 
 set(ds_router_client_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_LIBPATH})
-install_datasystem_target(etcdapi_proto EXPORT_NAME DatasystemTargets)
 install_datasystem_target(ds_router_client EXPORT_NAME DatasystemTargets)
 
 set(SDK_SPDLOG_LIB
@@ -154,12 +152,6 @@ set(SDK_USER_LIB_PATTERNS
         ${SDK_SPDLOG_LIB}
        "${SecureC_LIB_PATH}/libsecurec.so"
        "${TBB_LIB_PATH}/libtbb.so*"
-       "${gRPC_LIB_PATH}/libgrpc.so*"
-       "${gRPC_LIB_PATH}/libgrpc++.so*"
-       "${gRPC_LIB_PATH}/libgpr.so*"
-       "${gRPC_LIB_PATH}/libupb*"
-       "${gRPC_LIB_PATH}/libutf8*"
-       "${gRPC_LIB_PATH}/libaddress_sorting.so*"
        "${OpenSSL_LIB_PATH}/libssl.so*"
        "${OpenSSL_LIB_PATH}/libcrypto.so*"
        ${RPC_LIB_PATH}
@@ -279,8 +271,6 @@ if (BUILD_GO_API)
     set(common_flags_INSTALL_LIBPATH ${DATASYSTEM_GO_LIBPATH})
     install_datasystem_target(common_flags)
 
-    set(etcdapi_proto_INSTALL_LIBPATH ${DATASYSTEM_GO_LIBPATH})
-    install_datasystem_target(etcdapi_proto)
 
     set(rpc_option_protos_INSTALL_LIBPATH ${DATASYSTEM_GO_LIBPATH})
     install_datasystem_target(rpc_option_protos)
@@ -300,12 +290,6 @@ if (BUILD_GO_API)
            "${OpenSSL_LIB_PATH}/libssl.so*"
            "${OpenSSL_LIB_PATH}/libcrypto.so*"
            "${CURL_LIB_PATH}/libcurl.so*"
-           "${gRPC_LIB_PATH}/libgrpc.so*"
-           "${gRPC_LIB_PATH}/libgrpc++.so*"
-           "${gRPC_LIB_PATH}/libgpr.so*"
-           "${gRPC_LIB_PATH}/libupb*"
-           "${gRPC_LIB_PATH}/libutf8*"
-           "${gRPC_LIB_PATH}/libaddress_sorting.so*"
            "${SPDLOG_LIB_PATH}/libds-spdlog.so*"
            ${RPC_LIB_PATH}
            "${absl_LIB_PATH}/libabseil_dll*"
@@ -333,9 +317,7 @@ set(DATASYSTEM_SERVICE_BINPATH datasystem/service)
 set(DATASYSTEM_SERVICE_LIBPATH datasystem/service/lib)
 
 set(datasystem_coordinator_shared_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_LIBPATH})
-set(etcdapi_proto_INSTALL_LIBPATH ${DATASYSTEM_SERVICE_LIBPATH})
 set(common_flags_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_LIBPATH})
-install_datasystem_target(etcdapi_proto)
 install_datasystem_target(common_flags)
 install_datasystem_target(datasystem_coordinator_shared)
 if (ASCEND_HIXL_HCCS_SUPPORTED)
@@ -351,8 +333,6 @@ install_datasystem_target(datasystem_worker_shared)
 install_datasystem_target(datasystem_coordinator_shared)
 set(datasystem_coordinator_shared_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_NEW_LIBPATH})
 set(common_flags_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_NEW_LIBPATH})
-set(etcdapi_proto_INSTALL_LIBPATH ${DATASYSTEM_SDK_USER_NEW_LIBPATH})
-install_datasystem_target(etcdapi_proto)
 install_datasystem_target(datasystem_coordinator_shared)
 install_datasystem_target(common_flags)
 set(datasystem_worker_bin_INSTALL_BINPATH ${DATASYSTEM_SERVICE_BINPATH})
@@ -380,12 +360,6 @@ set(SERVICE_LIB_PATTERNS
     "${OpenSSL_LIB_PATH}/libcrypto.so*"
     "${CURL_LIB_PATH}/libcurl.so*"
     "${JemallocShared_LIB_PATH}/libjemalloc.so*"
-    "${gRPC_LIB_PATH}/libgrpc.so*"
-    "${gRPC_LIB_PATH}/libgrpc++.so*"
-    "${gRPC_LIB_PATH}/libgpr.so*"
-    "${gRPC_LIB_PATH}/libupb*"
-    "${gRPC_LIB_PATH}/libutf8*"
-    "${gRPC_LIB_PATH}/libaddress_sorting.so*"
     ${RPC_LIB_PATH}
     "${absl_LIB_PATH}/libabseil_dll*"
     ${SDK_BRPC_LIBS}

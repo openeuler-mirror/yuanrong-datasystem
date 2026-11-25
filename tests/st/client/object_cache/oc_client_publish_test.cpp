@@ -86,7 +86,7 @@ public:
     {
         opts.numWorkers = 3;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -v=1 -shared_memory_size_mb=100";
         FLAGS_v = 1;
     }
@@ -171,7 +171,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -v=1 ";
         FLAGS_v = 1;
     }

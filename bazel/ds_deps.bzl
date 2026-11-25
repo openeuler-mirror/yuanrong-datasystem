@@ -2,7 +2,6 @@ load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 load("@bazel_tools//tools/build_defs/repo:utils.bzl", "maybe")
 load(":ds_python_deps.bzl", "ds_python_deps")
-load(":grpc_deps.bzl", "grpc_deps")
 load(":cuda_local_repo.bzl", "cuda_local_repository")
 load(
     "//bazel/sdk:repositories.bzl",
@@ -25,7 +24,6 @@ def ds_deps():
 
     setup_rules()
     setup_protobuf()
-    grpc_deps()
     ds_python_deps()
     setup_pybind11()
     setup_zlib()
@@ -78,22 +76,6 @@ def setup_boringssl():
         urls = [
             "https://github.com/google/boringssl/archive/b8b3e6e11166719a8ebfa43c0cde9ad7d57a84f6.tar.gz",
         ],
-    )
-
-def setup_grpc():
-    maybe(
-        http_archive,
-        name = "com_github_grpc_grpc",
-        sha256 = "afbc5d78d6ba6d509cc6e264de0d49dcd7304db435cbf2d630385bacf49e066c",
-        strip_prefix = "grpc-1.68.2",
-        urls = [
-            "https://github.com/grpc/grpc/archive/refs/tags/v1.68.2.tar.gz",
-        ],
-        patches = [
-            "@yuanrong-datasystem//third_party/patches/grpc:1.68.2/grpc_1_68_2_bzl.patch",
-            "@yuanrong-datasystem//third_party/patches/grpc:1.68.2/grpc_remove_deps_1_68_2.patch",
-        ],
-        patch_args = ["-p1"],
     )
 
 def setup_securec():
