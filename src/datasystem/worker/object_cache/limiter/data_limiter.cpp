@@ -229,15 +229,9 @@ uint64_t MigrateDataRateController::CalculateNewRate(const std::string &workerAd
     return newRate;
 }
 
-uint64_t MigrateDataRateController::PeekAvailableRate(const std::string &workerAddr)
+uint64_t MigrateDataRateController::PeekAvailableRate()
 {
-    const uint64_t maxBandwidth = rateLimiter_.GetMaxBandwidth();
-    uint64_t lastRate;
-    {
-        RateTable::const_accessor record;
-        lastRate = rateTable_.find(record, workerAddr) ? record->second.rate : maxBandwidth / RATE_SMOOTHING_DIVISOR;
-    }
-    return CalculateSmoothedRate(lastRate, rateLimiter_.GetAvailableBandwidth());
+    return rateLimiter_.GetAvailableBandwidth();
 }
 
 void MigrateDataRateController::ClearExpiredRate(const std::string &workerAddr, uint64_t expireMs,
