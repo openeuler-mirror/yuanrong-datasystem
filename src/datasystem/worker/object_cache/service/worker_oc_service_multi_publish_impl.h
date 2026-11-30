@@ -75,6 +75,17 @@ public:
     {
         return RetryCreateMultiMeta(std::move(api), req, rsp, versionsByKey);
     }
+
+    Status CreateMultiMetaToDistributedMasterNtxForTest(const std::vector<std::string> &objectKeys,
+                                                        const std::vector<std::shared_ptr<SafeObjType>> &entries,
+                                                        std::vector<size_t> pendingIndexes,
+                                                        const MultiPublishReqPb &pubReq,
+                                                        master::CreateMultiMetaRspPb &resp,
+                                                        std::vector<uint64_t> &versions)
+    {
+        return CreateMultiMetaToDistributedMasterNtx(objectKeys, entries, std::move(pendingIndexes), pubReq, resp,
+                                                     versions);
+    }
 #endif
 
 private:
@@ -161,7 +172,8 @@ private:
                                           const master::CreateMultiMetaReqPb &req,
                                           const master::CreateMultiMetaRspPb &rsp,
                                           master::CreateMultiMetaRspPb &finalResponse,
-                                          std::unordered_map<std::string, uint64_t> &versionsByKey);
+                                          std::unordered_map<std::string, uint64_t> &versionsByKey,
+                                          size_t redirectHops);
 
     Status PartitionCreateMultiMetaRedirects(
         const master::CreateMultiMetaReqPb &req, const master::CreateMultiMetaRspPb &rsp,
@@ -171,7 +183,8 @@ private:
     Status SendCreateMultiMetaSubRequest(const std::shared_ptr<worker::WorkerMasterOCApi> &api,
                                          master::CreateMultiMetaReqPb &req,
                                          master::CreateMultiMetaRspPb &finalResponse,
-                                         std::unordered_map<std::string, uint64_t> &versionsByKey);
+                                         std::unordered_map<std::string, uint64_t> &versionsByKey,
+                                         size_t redirectHops);
 
     /**
      * @brief Construct the request info for create multiple meta.
@@ -185,8 +198,8 @@ private:
     /**
      * @brief Construct the request info for create multiple meta.
      * @param[in] objectInfos Object info list.
-     * @param[in] originalIndexes Mapping from attempt positions to the original publish request.
      * @param[in] entries The object entries.
+     * @param[in] originalIndexes Mapping from attempt positions to the original publish request.
      * @param[in] pubReq The request of multipublish.
      * @param[out] req The multimeta request to construct.
      */
@@ -232,6 +245,23 @@ private:
         const CreateMultiMetaResult &result, const ObjGroupMap &objGroup,
         const std::vector<size_t> &originalIndexes, master::CreateMultiMetaRspPb &totalResp,
         std::vector<uint64_t> &versions, CreateMultiMetaAttemptResult &attemptResult);
+
+    void PreserveConfirmedCreateMultiMetaVersions(const CreateMultiMetaResult &result,
+                                                  const std::vector<std::pair<std::string, size_t>> &objects,
+                                                  const std::vector<size_t> &originalIndexes,
+                                                  std::vector<uint64_t> &versions,
+                                                  std::vector<std::pair<std::string, size_t>> &unconfirmed);
+
+    void FinalizeExhaustedCreateMultiMeta(const std::vector<std::string> &objectKeys,
+                                          const std::vector<size_t> &retryIndexes, const Status &lastRetryRc,
+                                          bool attemptLimitReached, uint32_t attemptCount,
+                                          master::CreateMultiMetaRspPb &totalResp);
+
+    void MergeCreateMultiMetaSuccess(const CreateMultiMetaResult &result,
+                                     const std::vector<std::pair<std::string, size_t>> &objects,
+                                     const std::vector<size_t> &originalIndexes,
+                                     master::CreateMultiMetaRspPb &totalResp, std::vector<uint64_t> &versions,
+                                     const Status &responseRc, CreateMultiMetaAttemptResult &attemptResult);
 
     /**
      * @brief Create multimeta request to master in parallel.

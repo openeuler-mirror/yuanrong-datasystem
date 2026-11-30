@@ -60,6 +60,16 @@ ds_cc_test_library(
     ],
 )
 
+ds_cc_test_library(
+    name = "test_placement_facade",
+    hdrs = ["object_cache/test_placement_facade.h"],
+    deps = [
+        "//src/datasystem/cluster:cluster_topology",
+        "//src/datasystem/common/util:net_util",
+        "//src/datasystem/common/util:status_helper",
+    ],
+)
+
 ds_cc_test(
     name = "object_endpoint_policy_test",
     srcs = ["object_cache/object_endpoint_policy_test.cpp"],
@@ -154,7 +164,6 @@ ds_cc_test(
     name = "worker_oc_service_impl_test",
     srcs = [
         "object_cache/query_ub_port_health_test.cpp",
-        "object_cache/test_placement_facade.h",
         "object_cache/worker_oc_service_impl_test.cpp",
     ],
     deps = [
@@ -174,6 +183,7 @@ ds_cc_test(
         "//tests/common/binmock:binmock",
         "//tests/ut:ut_common",
         "//tests/ut/worker:test_metadata_route",
+        "//tests/ut/worker:test_placement_facade",
     ],
 )
 
@@ -194,10 +204,7 @@ ds_cc_test(
 ds_cc_test(
     name = "metadata_recovery_manager_test",
     linkstatic = True,
-    srcs = [
-        "object_cache/metadata_recovery_manager_test.cpp",
-        "object_cache/test_placement_facade.h",
-    ],
+    srcs = ["object_cache/metadata_recovery_manager_test.cpp"],
     deps = [
         "//src/datasystem/worker:add_miss_libs_fixme",
         "//src/datasystem/worker:worker_service_impl",
@@ -212,6 +219,7 @@ ds_cc_test(
         "//src/datasystem/worker/object_cache:worker_oc_eviction_manager",
         "//tests/ut:ut_common",
         "//tests/ut/worker:test_metadata_route",
+        "//tests/ut/worker:test_placement_facade",
     ],
 )
 
@@ -327,10 +335,7 @@ ds_cc_test(
 # 迁移数据服务测试
 ds_cc_test(
     name = "migrate_data_service_test",
-    srcs = [
-        "object_cache/migrate_data_service_test.cpp",
-        "object_cache/test_placement_facade.h",
-    ],
+    srcs = ["object_cache/migrate_data_service_test.cpp"],
     deps = [
         ":eviction_manager_common",
         "//src/datasystem/common/flags:eviction_heat",
@@ -353,6 +358,7 @@ ds_cc_test(
         "//tests/common/binmock",
         "//tests/st/cluster:test_port_allocator",
         "//tests/ut:ut_common",
+        "//tests/ut/worker:test_placement_facade",
     ],
 )
 

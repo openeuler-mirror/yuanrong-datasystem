@@ -189,6 +189,7 @@ ds_cc_test(
         "//src/datasystem/worker:add_miss_libs_fixme",
         "//tests/common/binmock:binmock",
         "//tests/ut:ut_common",
+        "//tests/ut/worker:test_placement_facade",
     ],
 )
 

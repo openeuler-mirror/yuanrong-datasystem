@@ -261,13 +261,13 @@ Status WorkerOcServicePublishImpl::CreateMetadataToMaster(const ObjectKV &object
     Status rc = RetryMetadataRequestWithRouteRefresh(
         workerMasterApi, retryRequestFailure,
         [this, &objectKey](std::shared_ptr<WorkerMasterOCApi> &api) {
-            return workerMasterApiManager_->GetWorkerMasterApiForCreate(objectKey, api);
+            // Route creates to the committed owner first: it holds the authoritative record, so NX and
+            // overwrite semantics are enforced where the data lives, and only missing keys are redirected
+            // to their batch-final home.
+            return workerMasterApiManager_->GetWorkerMasterApi(objectKey, api);
         },
         [this, &metaReq, &metaResp, &rpcDispatched](std::shared_ptr<WorkerMasterOCApi> &api) {
             metaResp.Clear();
-            // RedirectRetryWhenMetaMoving leaves redirect=false after following one redirect;
-            // re-arm so every re-resolved owner gets master-side owner validation again.
-            metaReq.set_redirect(true);
             std::function<Status(CreateMetaReqPb &, CreateMetaRspPb &)> func =
                 [&api, &rpcDispatched](CreateMetaReqPb &req, CreateMetaRspPb &rsp) {
                     VLOG(1) << AppendSrcDstForLog(FormatString("Create meta to master[%s]", api->GetHostPort()),
@@ -316,9 +316,6 @@ Status WorkerOcServicePublishImpl::UpdateMetadataToMaster(const ObjectKV &object
         },
         [this, &metaReq, &metaRsp, &rpcDispatched](std::shared_ptr<WorkerMasterOCApi> &api) {
             metaRsp.Clear();
-            // RedirectRetryWhenMetaMoving leaves redirect=false after following one redirect;
-            // re-arm so every re-resolved owner gets master-side owner validation again.
-            metaReq.set_redirect(true);
             std::function<Status(UpdateMetaReqPb &, UpdateMetaRspPb &)> func =
                 [&api, &rpcDispatched](UpdateMetaReqPb &req, UpdateMetaRspPb &rsp) {
                     VLOG(1) << AppendSrcDstForLog(FormatString("Update meta to master[%s]", api->GetHostPort()),

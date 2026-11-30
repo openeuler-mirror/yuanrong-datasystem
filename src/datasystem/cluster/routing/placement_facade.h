@@ -119,6 +119,15 @@ public:
      */
     bool IsScaleOutHandoffComplete(std::string_view placementKey, uint64_t batchEpoch) const noexcept;
 
+    /**
+     * @brief Check whether the batch-final ring places one key on the prebound local member.
+     * @param[in] placementKey Binary-safe placement key.
+     * @param[out] isFinalOwner True only while an ordinary topology batch is active and its final ring owns the
+     *                          key locally; stays false when no ordinary batch is active.
+     * @return K_OK, K_NOT_READY, or placement validation status.
+     */
+    Status IsLocalBatchFinalOwner(std::string_view placementKey, bool &isFinalOwner) const;
+
 private:
     /**
      * @brief Locate without reloading Snapshot.

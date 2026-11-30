@@ -167,7 +167,9 @@ public:
         CHECK_FAIL_RETURN_STATUS(fun != nullptr, K_RUNTIME_ERROR, "function is nullptr");
         static const int64_t initSleepTimeMs = 1;
         static const int64_t maxSleepTimeMs = 128;
+        static constexpr size_t maxRedirectHops = 5;
         int64_t sleepTimeMs = initSleepTimeMs;
+        size_t redirectHops = 0;
         while (true) {
             CHECK_FAIL_RETURN_STATUS(
                 GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime() > 0,
@@ -182,16 +184,17 @@ public:
                 }
                 HostPort newMetaAddr;
                 RETURN_IF_NOT_OK(newMetaAddr.ParseString(rsp.info().redirect_meta_address()));
-                LOG(INFO) << "meta has been migrated to the new master: " << newMetaAddr.ToString();
+                CHECK_FAIL_RETURN_STATUS(++redirectHops <= maxRedirectHops, K_TRY_AGAIN,
+                                         "metadata redirect hop budget exhausted");
+                LOG(INFO) << "meta has been migrated to the new master: " << newMetaAddr.ToString()
+                          << ", redirect hop: " << redirectHops;
                 workerMasterApi = workerMasterApiManager_->GetWorkerMasterApi(newMetaAddr);
                 CHECK_FAIL_RETURN_STATUS(workerMasterApi != nullptr, K_RUNTIME_ERROR,
                                          "hash master get failed, RedirectRetryWhenMetaMoving failed");
-                req.set_redirect(false);
-                auto redirectObservation = BeginMetadataRpcObservation(workerMasterApi);
-                status = fun(req, rsp);
-                ObserveMetadataRpc(redirectObservation, status);
-                RETURN_IF_NOT_OK(status);
-                return Status::OK();
+                // Keep redirect=true so the next hop re-evaluates with its own topology view: a stale
+                // responder falls back to the committed owner, and the fresher owner directs it forward.
+                rsp.Clear();
+                continue;
             }
             rsp.Clear();
             int64_t remainingTimeMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();

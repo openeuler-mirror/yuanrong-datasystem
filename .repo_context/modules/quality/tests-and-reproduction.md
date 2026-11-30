@@ -738,8 +738,51 @@ Host selection is opt-in through `--host-filter` JSON (`include`/`exclude` array
   No PB field or front-path Set/Get RPC is added. Async RocksDB retains its existing queue-submission acknowledgement
   contract; background IO failures are logged by storage rather than returned through this callback.
 - `oc_metadata_manager_topology_test.cpp` covers candidate eligibility, source version fencing, ordinary GIVEUP
-  compatibility, partial batch ACK/retry, per-key locking, persisted-stage recovery, membership failure, and storage
-  failure/retry. `worker_oc_service_impl_test.cpp` covers 300/300/1 batching plus redirect versions, version snapshot
-  cancellation/deadline/lock handling, and drain retry retaining versioned handoff. These are unit tests, not real
-  network, power-loss, or background-IO fault tests.
+  compatibility, partial batch ACK/retry, per-key locking, persisted-stage recovery, membership failure,
+  and storage failure/retry. `worker_oc_service_impl_test.cpp`
+  covers 300/300/1 batching plus redirect versions, version snapshot cancellation/deadline/lock handling, and drain
+  retry retaining versioned handoff. These are unit tests, not real network, power-loss, or background-IO fault tests.
+- The worker-side metadata redirect chain is covered by `worker_oc_service_impl_test.cpp`
+  (`RedirectChainFollowsEveryHopKeepingRedirectIntent`, `RedirectChainStopsAtHopBudgetWithoutReturningSuccess`,
+  `RedirectChainRevisitsStaleOwnerThenSettlesAfterViewRefresh`): a redirect response is followed hop by hop with the
+  redirect intent kept so every hop re-evaluates against its own topology view, a stale responder that bounces back to
+  the exiting owner converges once its view refreshes, and an unreachable chain ends in `K_TRY_AGAIN` instead of a
+  false success. The batch-final redirect target and the LEAVING-owner cases are covered by
+  `placement_facade_test.cpp`. The graceful-exit async L2 drain can still drop unconfirmed tasks on a
+  partial-failure round — a known open defect scheduled for a follow-up PR.
+- The MSET (`CreateMultiMeta`) dispatch chain is covered by `worker_oc_service_impl_test.cpp`
+  (`MultiPublishCreateMultiMetaPartitionsLocalAndMultipleRedirectTargets`,
+  `MultiPublishCreateMultiMetaReDispatchesUnexecutedSubRequestOnNestedRedirect`: same-node partitions re-dispatch with
+  `redirect=true` so ownership is re-evaluated; `MultiPublishCreateMultiMetaPreservesConfirmedKeysWhenHopsExhausted`:
+  driven through the attempt-level hook `CreateMultiMetaToDistributedMasterNtxForTest`, one partition's sub-request
+  commits first and the other exhausts the redirect hop budget — the confirmed key executes exactly once with its
+  version kept and only the unconfirmed key is replayed, so an NX replay can never answer existing and roll back a
+  committed payload; the two keys carry distinct device blob sizes and every built request keeps its own key's sizes
+  (the pending position maps back to the original publish index)). The master-side batch contract (info aborts the
+  whole sub-request, all-local-final keys served
+  locally) is covered by the real-manager tests in `oc_metadata_manager_topology_test.cpp`
+  (`CreateMultiMetaServesAllLocalFinalKeysWhenRedirectSetEmpty`, `CreateMultiMetaNestedRedirectLeavesSubRequestUnexecuted`);
+  its Bazel target depends on the shared `//tests/ut/worker:test_placement_facade` header library.
+- `LEVEL1_OCL2ScaleDownTest.WriteBackScaleDownPreservesSingleAndReplicatedPayloads` (same ST file) races concurrent
+  writeback L2 creates against an in-flight voluntary scale-in: it pauses the drain's data-migration transport
+  (`TcpMigrateTransport.MigrateDataToRemote.delay`; the fixture pins the runtime transport to TCP with
+  `-enable_urma=false` so the inject point matches the runtime selection instead of the compile macro) so the leaving
+  worker stays alive during the race, verifies owner keys and concurrent keys survive the scale-in, and the first GET
+  after the scale-down verifies the migrated payload. The fixture sets `-enable_l2_cache_fallback=false` so the first
+  GET reads memory instead of an L2 recovery. The obs variant needs the mock OBS service script from the CI checkout
+  layout and is environment-gated.
+- `LEVEL1_OCScaleDownPrimaryHandoffTest.OverwriteBeforeTakeoverHandoffInvalidatesStaleReplica` (same ST file) covers
+  the overwrite-vs-handoff case at the pre-takeover window: it seeds an old value with a live replica on a surviving
+  worker, pauses the source's metadata-batch migration (`BatchMigrateMetadata.delay`, ahead of the handover RPC — the
+  source still holds the record marked migrating and the takeover owner has received nothing yet), launches the
+  overwrite from a copy-less worker asynchronously, proves the request is still pending under the pause (with the
+  record migrating it can only block in the source's meta-moving retry loop), then releases the batch and asserts the
+  replica holder reads the new value — i.e. the overwrite followed the authoritative holder through the migration
+  instead of shortcutting to the takeover side. Pausing at the data-drain transport instead is too late: metadata has
+  already been handed over by then, so a buggy direct-to-takeover route would also invalidate the old replica there.
+- The upstream regression case `CoordinatorJoiningWindowTest.RoutedSetSucceedsWhileTargetStillSeesJoining` is kept by
+  this PR: it pins worker2's JOINING view with an inject, and the create chain terminates on the master-side
+  batch-final-owner acceptance (a genuinely-new key whose final-ring home is the receiving member is created locally
+  instead of bouncing between the old owner's new-key redirect and the committed-owner fallback), so the pinned JOINING
+  shape passes without trusted-final-hop acceptance.
 - Use the current UB mock where UB hardware is unavailable. A skipped case is not validation.

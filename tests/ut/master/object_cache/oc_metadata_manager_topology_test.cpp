@@ -24,6 +24,8 @@
 #include "datasystem/cluster/routing/placement_facade.h"
 #include "ut/common.h"
 
+#include "../../worker/object_cache/test_placement_facade.h"
+
 #include "../../../common/binmock/binmock.h"
 
 #define private public
@@ -1690,6 +1692,113 @@ TEST_F(OCMetadataManagerTopologyTest, CreateRequestsRedirectAtCapacityDuringScal
     TbbMetaTable::const_accessor accessor;
     bthread::RWLockRdGuard lock(shard.mutex);
     EXPECT_FALSE(shard.table.find(accessor, objectKey));
+}
+
+namespace {
+std::shared_ptr<const cluster::TopologySnapshot> MakeScaleInHandoffSnapshot()
+{
+    cluster::TopologyState topology;
+    topology.version = 2;
+    topology.clusterHasInit = true;
+    topology.activeBatch = cluster::ActiveBatch{ cluster::TopologyChangeType::SCALE_IN, 2 };
+    topology.members = {
+        cluster::Member{ { std::string(16, 'l'), LOCAL_ADDRESS }, cluster::MemberState::ACTIVE, { 0, 100 } },
+        cluster::Member{ { std::string(16, 'p'), TARGET_ADDRESS }, cluster::MemberState::LEAVING, { 50 } },
+        cluster::Member{ { std::string(16, 'q'), SURVIVOR_ADDRESS }, cluster::MemberState::ACTIVE, { 200 } },
+    };
+    std::shared_ptr<const cluster::TopologySnapshot> snapshot;
+    auto rc = cluster::TopologySnapshot::Create(topology, 2, std::string(64, 'a'), snapshot);
+    EXPECT_TRUE(rc.IsOk()) << rc.ToString();
+    return snapshot;
+}
+
+void WireExecutableManager(OCMetadataManager &manager)
+{
+    DS_ASSERT_OK(manager.Init());
+}
+}  // namespace
+
+TEST_F(OCMetadataManagerTopologyTest, CreateMultiMetaServesAllLocalFinalKeysWhenRedirectSetEmpty)
+{
+    ut::TestRoutingAlgorithm algorithm;
+    const std::string keyA = "scale_in_all_local_final_a";
+    const std::string keyB = "scale_in_all_local_final_b";
+    for (const auto &key : { keyA, keyB }) {
+        algorithm.SetHandoffOwner(key, { std::string(16, 'p'), TARGET_ADDRESS },
+                                  cluster::MemberState::LEAVING, { std::string(16, 'l'), LOCAL_ADDRESS });
+    }
+    cluster::TopologySnapshotState snapshots;
+    cluster::SnapshotUpdateOutcome outcome;
+    DS_ASSERT_OK(snapshots.Publish(MakeScaleInHandoffSnapshot(), outcome));
+    cluster::PlacementFacade placement(snapshots, algorithm, LOCAL_ADDRESS);
+    cluster::MembershipEndpointView membership(snapshots);
+    localExiting_.store(false);
+    OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, &placement, &membership,
+                              LOCAL_ADDRESS, &localExiting_, "workerId");
+    WireExecutableManager(manager);
+    CreateMultiMetaReqPb request;
+    request.set_address(LOCAL_ADDRESS);
+    request.set_redirect(true);
+    request.add_metas()->set_object_key(keyA);
+    request.add_metas()->set_object_key(keyB);
+    CreateMultiMetaRspPb response;
+
+    // Every key passes the local-final gate, so the redirect evaluation set is empty: the batch must still
+    // succeed and create the keys here instead of failing the empty-batch redirect check.
+    DS_ASSERT_OK(manager.CreateMultiMeta(request, response));
+
+    EXPECT_FALSE(response.meta_is_moving());
+    EXPECT_EQ(response.info_size(), 0);
+    EXPECT_NE(response.version(), 0U);
+    for (const auto &key : { keyA, keyB }) {
+        auto &shard = manager.metaShards_[manager.GetShardIndex(key)];
+        TbbMetaTable::const_accessor accessor;
+        bthread::RWLockRdGuard lock(shard.mutex);
+        ASSERT_TRUE(shard.table.find(accessor, key));
+    }
+}
+
+TEST_F(OCMetadataManagerTopologyTest, CreateMultiMetaNestedRedirectLeavesSubRequestUnexecuted)
+{
+    ut::TestRoutingAlgorithm algorithm;
+    const std::string keptKey = "scale_in_nested_kept_key";
+    const std::string redirectedKey = "scale_in_nested_redirected_key";
+    algorithm.SetHandoffOwner(keptKey, { std::string(16, 'p'), TARGET_ADDRESS },
+                              cluster::MemberState::LEAVING, { std::string(16, 'l'), LOCAL_ADDRESS });
+    algorithm.SetHandoffOwner(redirectedKey, { std::string(16, 'p'), TARGET_ADDRESS },
+                              cluster::MemberState::LEAVING, { std::string(16, 'q'), SURVIVOR_ADDRESS });
+    cluster::TopologySnapshotState snapshots;
+    cluster::SnapshotUpdateOutcome outcome;
+    DS_ASSERT_OK(snapshots.Publish(MakeScaleInHandoffSnapshot(), outcome));
+    cluster::PlacementFacade placement(snapshots, algorithm, LOCAL_ADDRESS);
+    cluster::MembershipEndpointView membership(snapshots);
+    localExiting_.store(false);
+    OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, &placement, &membership,
+                              LOCAL_ADDRESS, &localExiting_, "workerId");
+    WireExecutableManager(manager);
+    CreateMultiMetaReqPb request;
+    request.set_address(LOCAL_ADDRESS);
+    request.set_redirect(true);
+    request.add_metas()->set_object_key(keptKey);
+    request.add_metas()->set_object_key(redirectedKey);
+    CreateMultiMetaRspPb response;
+
+    DS_ASSERT_OK(manager.CreateMultiMeta(request, response));
+
+    // Real master contract: any redirect info aborts the whole sub-request. The kept key is NOT executed
+    // either and no phantom success is reported for it.
+    EXPECT_FALSE(response.meta_is_moving());
+    ASSERT_EQ(response.info_size(), 1);
+    EXPECT_EQ(response.info(0).redirect_meta_address(), SURVIVOR_ADDRESS);
+    ASSERT_EQ(response.info(0).change_meta_ids_size(), 1);
+    EXPECT_EQ(response.info(0).change_meta_ids(0), redirectedKey);
+    EXPECT_EQ(response.version(), 0U);
+    for (const auto &key : { keptKey, redirectedKey }) {
+        auto &shard = manager.metaShards_[manager.GetShardIndex(key)];
+        TbbMetaTable::const_accessor accessor;
+        bthread::RWLockRdGuard lock(shard.mutex);
+        EXPECT_FALSE(shard.table.find(accessor, key));
+    }
 }
 
 TEST_F(OCMetadataManagerTopologyTest, ObjectRedirectProgressivelyHandlesScaleOutKeys)

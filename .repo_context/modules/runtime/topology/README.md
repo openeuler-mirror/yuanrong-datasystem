@@ -391,7 +391,14 @@
   migrating that key. Metadata absence alone is not completion evidence: after a successful callback and progress CAS,
   the Executor publishes immutable process-local completion ranges scoped by ScaleOut batch epoch. A key redirects only
   when its token is covered by that evidence; publication leaves the epoch by atomically clearing the evidence. A
-  ScaleIn source whose metadata handoff has completed redirects missing metadata to the prospective owner. Master
+  ScaleIn source whose committed owner is LEAVING: `EvaluateRedirectInSnapshot` redirects to the batch-final ring
+  owner (or serves locally when already that owner). Create traffic routes to the committed owner first
+  (`GetWorkerMasterApi` / `GroupIndexedOwners`), and the master availability refinement
+  (`ApplyMetadataAvailability`) serves keys the member actually holds, so NX and overwrite semantics (including
+  cache invalidation) execute at the authoritative holder; only missing keys are redirected onward. The worker
+  create chain follows every redirect hop with the redirect intent kept (explicit targets, hop-bounded, never
+  re-resolved through the committed route), so a stale responder's committed-owner fallback is re-evaluated by
+  the fresher owner instead of being trusted as a final hop. Master
   metadata redirect capability is unconditional: the former `enable_redirect` global flag is removed, and the
   per-request `redirect` caller-intent field plus topology state are the only gates. Migration
   RPC fence validation may wait through a bthread-aware condition variable only for the process-local Snapshot to catch
@@ -409,7 +416,27 @@
   when one source/batch metadata gate becomes ready.
 - Scale-in execution is metadata-first. The first callback migrates source metadata and writes one metadata-done marker
   per task under the source/batch gate; only after all expected source markers exist does the executor re-enter the task
-  to drain Worker-local data and prepare cleanup. Scale-in cleanup preparation only materializes the task scope. The
+  to drain Worker-local data and prepare cleanup. The exiting master accepts fresh creates inserted before the
+  one-shot metadata scan; a create whose route was evaluated before the batch reached the node and whose insert lands
+  after the scan is a known residual (a dedicated follow-up adds a bounded barrier; the former fixed 20ms quiesce was
+  removed from this change as an unbounded probability reduction). The worker create chain follows explicit redirect
+  targets (the intent is kept, the hop budget is bounded and an unreachable chain answers `K_TRY_AGAIN`), while
+  `UpdateMeta` on a missing record answers `K_NOT_FOUND` so the publish layer re-creates on the final-ring owner.
+  Multi-hop loops terminate on the master side: a genuinely-new key whose batch-final ring home is the receiving member
+  is created locally (`PlacementFacade::IsLocalBatchFinalOwner` gates `CreateMeta`/`CreateMultiMeta`), so a ScaleOut
+  new-key redirect cannot bounce between the old owner and the committed-owner fallback. Because creates route to the
+  committed owner first, `Set(NX)` and plain overwrite SET execute at the member holding the authoritative record
+  (`CheckExistenceOpt` / `OverwriteBinaryMeta` with cache invalidation), and only missing keys reach the batch-final
+  owner. An empty redirect-evaluation set (all keys locally final) skips the batch redirect check. `CreateMultiMeta`
+  requests carry the redirect intent from the first hop, including the same-node partition (kept keys re-dispatch with
+  `redirect=true` so the master re-evaluates ownership; a key migrated in between returns as redirect info and joins the
+  bounded re-dispatch); a redirect answer aborts the whole sub-request by contract, so the dispatch layer re-partitions
+  and re-dispatches that sub-request instead of recording unexecuted keys as successful. A chain that ends mid-flight
+  (hop exhaustion, RPC failure) keeps keys already confirmed by completed sub-requests, so the attempt loop replays only
+  unconfirmed keys and never re-sends a committed create. Retry requests map each pending position back to its original
+  publish index, so per-key device blob sizes stay aligned with their key. Restart-recovery pushes route through the
+  sender-side surviving-owner reroute (follow-up PR); stale pushes to an exiting owner remain a residual.
+  Scale-in cleanup preparation only materializes the task scope. The
   final no-IO authorization runs under the same Snapshot publication lock used by topology installation; the bounded
   idempotent cleanup effect runs on the existing callback pool after releasing that lock and retains the original attempt
   deadline/cancellation. A stale fence therefore has no destructive effect. Authorization establishes that the old task
