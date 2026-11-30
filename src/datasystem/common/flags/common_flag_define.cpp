@@ -91,6 +91,8 @@ DS_DEFINE_uint32(ub_numa_src_chip_policy, 1,
 DS_DEFINE_string(shared_memory_distribution_policy, "interleave_all_numa",
                  "Shared memory NUMA distribution policy. Optional values: "
                  "'none', 'interleave_all_numa', 'interleave_affinity_numa'.");
+DS_DEFINE_bool(urma_event_mode, GetBoolFromEnv("DATASYSTEM_CLIENT_URMA_EVENT_MODE", false),
+               "Use URMA completion notifications instead of polling sleeps; restart required.");
 DS_DEFINE_bool(enable_urma_perf, false, "Enable performance logging for URMA operations");
 DS_DEFINE_bool(enable_remote_h2d, false, "Option to turn on Remote H2D, default false.");
 DS_DEFINE_string(remote_h2d_link_type, "ROCE", "Link type for Remote H2D: ROCE or HCCS.");

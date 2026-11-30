@@ -421,6 +421,8 @@ global:
     urmaLogThresholdUs: 500
     # Register the whole arena as segment during init, otherwise, register each object as a segment.
     urmaRegisterWholeArena: true
+    # Use URMA completion notifications instead of polling sleeps; restart required.
+    urmaEventMode: false
     # Enable fast transport (urma/rdma) fallback to tcp transport.
     enableTransportFallback: true
     # Time-to-live (seconds) for URMA orphan connections before they are swept.

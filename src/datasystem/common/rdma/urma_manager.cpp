@@ -2139,10 +2139,85 @@ Status UrmaManager::CheckCompletionRecordStatus(urma_cr_t completeRecords[], int
     return Status::OK();
 }
 
+Status UrmaManager::DrainJfcCompletions(urma_jfc_t *jfc, std::unordered_set<uint64_t> &successCompletedReqs,
+    std::unordered_map<uint64_t, int> &failedCompletedReqs, UrmaWriteTrace &pollTrace)
+{
+    Status pollStatus = Status::OK();
+    std::array<urma_cr_t, URMA_COMPLETION_POLL_BATCH_SIZE> records{};
+    int completionCount = 0;
+    do {
+        Timer pollTimer;
+        completionCount = ds_urma_poll_jfc(jfc, URMA_COMPLETION_POLL_BATCH_SIZE, records.data());
+        pollTimer.Stop();
+        CHECK_FAIL_RETURN_STATUS(completionCount >= 0
+                                     && static_cast<uint32_t>(completionCount) <= URMA_COMPLETION_POLL_BATCH_SIZE,
+                                 K_URMA_ERROR, "Failed to poll URMA event completions");
+        if (completionCount > 0) {
+            pollTrace.pollBeginUs = pollTimer.GetStartTimeStampUs();
+            pollTrace.pollEndUs = pollTimer.GetEndTimeStampUs();
+            auto status = CheckCompletionRecordStatus(records.data(), completionCount, successCompletedReqs,
+                                                      failedCompletedReqs);
+            if (status.IsError() && pollStatus.IsOk()) {
+                pollStatus = status;
+            }
+        }
+    } while (completionCount > 0);
+    return pollStatus;
+}
+
+Status UrmaManager::PollJfcEvent(urma_jfc_t *jfc, std::unordered_set<uint64_t> &successCompletedReqs,
+    std::unordered_map<uint64_t, int> &failedCompletedReqs, UrmaWriteTrace &pollTrace)
+{
+    CHECK_FAIL_RETURN_STATUS(jfc != nullptr, K_URMA_ERROR, "URMA JFC is null");
+    constexpr int maxEvents = 1;
+    constexpr int eventWaitTimeoutMs = 100;
+    std::array<urma_jfc_t *, maxEvents> eventJfcs{};
+    Timer waitTimer;
+    const int eventCount = ds_urma_wait_jfc(urmaResource_->GetJfce(), maxEvents, eventWaitTimeoutMs, eventJfcs.data());
+    waitTimer.Stop();
+    pollTrace.sleepStartUs = waitTimer.GetStartTimeStampUs();
+    pollTrace.sleepEndUs = waitTimer.GetEndTimeStampUs();
+    CHECK_FAIL_RETURN_STATUS(eventCount >= 0 && eventCount <= maxEvents, K_URMA_ERROR,
+                             "Failed to wait for URMA completion notification");
+    if (eventCount == 0) {
+        return Status::OK();
+    }
+    urma_jfc_t *eventJfc = eventJfcs[0];
+    Status pollStatus = Status::OK();
+    {
+        // A notification must be acknowledged even when shutdown or a poll error exits this scope.
+        Raii ackGuard([&eventJfc]() {
+            if (eventJfc != nullptr) {
+                uint32_t ackCount = 1;
+                ds_urma_ack_jfc(&eventJfc, &ackCount, 1);
+            }
+        });
+        CHECK_FAIL_RETURN_STATUS(eventJfc != nullptr && eventJfc == jfc, K_URMA_ERROR,
+                                 "URMA completion notification returned a null or unexpected JFC");
+        if (serverStop_.load()) {
+            return Status::OK();
+        }
+        pollStatus = DrainJfcCompletions(eventJfc, successCompletedReqs, failedCompletedReqs, pollTrace);
+    }
+
+    const auto rearmStatus = ds_urma_rearm_jfc(eventJfc, false);
+    if (rearmStatus != URMA_SUCCESS) {
+        LOG_EVERY_N(ERROR, K_URMA_ERROR_LOG_EVERY_N)
+            << "Failed to rearm URMA completion notifications, ret=" << rearmStatus;
+        if (pollStatus.IsOk()) {
+            pollStatus = Status(K_URMA_ERROR, "Failed to rearm URMA completion notifications");
+        }
+    }
+    return pollStatus;
+}
+
 Status UrmaManager::PollJfcWait(urma_jfc_t *urmaJfc, const uint64_t maxTryCount,
                                 std::unordered_set<uint64_t> &successCompletedReqs,
                                 std::unordered_map<uint64_t, int> &failedCompletedReqs, UrmaWriteTrace &pollTrace)
 {
+    if (urmaResource_->IsEventModeEnabled()) {
+        return PollJfcEvent(urmaJfc, successCompletedReqs, failedCompletedReqs, pollTrace);
+    }
     std::array<urma_cr_t, URMA_COMPLETION_POLL_BATCH_SIZE> completeRecords;
     int cnt;
 

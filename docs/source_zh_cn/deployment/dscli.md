@@ -1633,6 +1633,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 | shared_memory_distribution_policy | string | `interleave_all_numa` | 共享内存在 NUMA 上的分布策略。可选值：`none`、`interleave_all_numa`、`interleave_affinity_numa`。仅在 `enable_urma=true` 且 `urma_register_whole_arena=true` 时生效。 |
 | urma_send_lane_count_per_peer | int | `8` | 单个远端 peer 可并发占用的 URMA send lane 上限，必须大于 0；实际值不超过 `urma_send_jetty_lane_pool_size`。静态配置，修改后需重启 Worker。 |
 | urma_log_threshold_us | int | `500` | URMA 轮询模式 INFO 耗时阈值（微秒），范围 `[1, 4294967295]`，修改后重启。 |
+| urma_event_mode | bool | `false` | 是否使用 URMA 完成事件通知唤醒线程。默认使用轮询模式；初始化时固定，修改后需重启。仅改变本进程完成记录的等待方式，不改变传输协议、分块大小或请求超时。Client 也可通过环境变量 `DATASYSTEM_CLIENT_URMA_EVENT_MODE=true` 在初始化前开启。 |
 | urma_register_whole_arena | bool | `true` | 是否在初始化时将整个arena注册为一个段，如果设置为`false`，将每个对象分别注册为一个段 |
 | enable_rdma | bool | `false` | 是否开启RDMA以实现对象worker之间的数据传输 |
 | rdma_register_whole_arena | bool | `true` | 是否在RDMA初始化时将整个arena注册为一个段，如果设置为`false`，将每个对象分别注册为一个段 |

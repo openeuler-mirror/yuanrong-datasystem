@@ -491,6 +491,10 @@
         "value": "8",
         "description": "Maximum concurrent URMA send lanes occupied by one remote peer. The effective value does not exceed urma_send_jetty_lane_pool_size."
     },
+    "urma_event_mode": {
+        "value": "false",
+        "description": "Use URMA completion notifications instead of polling sleeps; restart required. Client can additionally use DATASYSTEM_CLIENT_URMA_EVENT_MODE."
+    },
     "urma_log_threshold_us": {
         "value": "500",
         "description": "URMA polling INFO threshold (us). Range [1, UINT32_MAX]; restart needed."

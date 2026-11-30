@@ -35,6 +35,7 @@
 #include "datasystem/common/util/status_helper.h"
 
 namespace datasystem {
+#ifdef BONDP_USER_CTL_QUERY_PORT_STATUS
 namespace {
 using NativePortKey = std::tuple<uint32_t, uint32_t, uint32_t>;
 
@@ -84,6 +85,7 @@ Status DecodePortStatus(const bondp_query_port_status_out_t &statusOut, size_t o
     return Status::OK();
 }
 }  // namespace
+#endif
 
 UrmaPortStatusProvider::UrmaPortStatusProvider(void *urmaContext) : urmaContext_(urmaContext)
 {
@@ -93,6 +95,7 @@ Status UrmaPortStatusProvider::QueryPortStatus(std::vector<UbPortStatus> &portSt
 {
     CHECK_FAIL_RETURN_STATUS(urmaContext_ != nullptr, K_INVALID, "URMA context is null");
 
+#ifdef BONDP_USER_CTL_QUERY_PORT_STATUS
     bondp_query_port_status_out_t statusOut{};
     urma_user_ctl_in_t in{ .addr = 0, .len = 0, .opcode = BONDP_USER_CTL_QUERY_PORT_STATUS };
     using OutputLength = decltype(urma_user_ctl_out_t{}.len);
@@ -103,6 +106,11 @@ Status UrmaPortStatusProvider::QueryPortStatus(std::vector<UbPortStatus> &portSt
         RETURN_STATUS(K_URMA_ERROR, FormatString("Failed to query URMA port status, ret = %d", ret));
     }
     return DecodePortStatus(statusOut, static_cast<size_t>(out.len), portStatus);
+#else
+    (void)portStatus;
+    RETURN_STATUS(K_NOT_SUPPORTED,
+                  "URMA SDK does not provide BONDP_USER_CTL_QUERY_PORT_STATUS; port health cannot be verified");
+#endif
 }
 
 }  // namespace datasystem

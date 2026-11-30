@@ -231,6 +231,7 @@ spec:
         - -shared_memory_distribution_policy={{ $.Values.global.performance.sharedMemoryDistributionPolicy }}
         - -urma_log_threshold_us={{ $.Values.global.performance.urmaLogThresholdUs | int64 }}
         - -urma_register_whole_arena={{ $.Values.global.performance.urmaRegisterWholeArena }}
+        - -urma_event_mode={{ $.Values.global.performance.urmaEventMode }}
         - -enable_transport_fallback={{ $.Values.global.performance.enableTransportFallback }}
         - -enable_p2p_transfer={{ $.Values.global.performance.enableP2pTransfer }}
         - -enable_rdma={{ $.Values.global.performance.enableRdma }}

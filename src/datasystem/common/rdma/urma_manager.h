@@ -736,6 +736,12 @@ private:
      */
     Status ServerEventHandleThreadMain();
 
+    Status PollJfcEvent(urma_jfc_t *jfc, std::unordered_set<uint64_t> &successCompletedReqs,
+        std::unordered_map<uint64_t, int> &failedCompletedReqs, UrmaWriteTrace &pollTrace);
+
+    Status DrainJfcCompletions(urma_jfc_t *jfc, std::unordered_set<uint64_t> &successCompletedReqs,
+        std::unordered_map<uint64_t, int> &failedCompletedReqs, UrmaWriteTrace &pollTrace);
+
     /**
      * @brief Polls the Jfc(s) for maxTryCount times
      * @param[in] maxTryCount number of times to try polling

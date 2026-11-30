@@ -50,6 +50,7 @@
 #include "datasystem/common/rdma/urma_dlopen_util.h"
 #include "datasystem/utils/status.h"
 
+DS_DECLARE_bool(urma_event_mode);
 DS_DECLARE_uint32(urma_send_jetty_lane_pool_size);
 DS_DECLARE_uint32(urma_send_lane_count_per_peer);
 
@@ -185,7 +186,9 @@ Status UrmaContext::DisableFailover() const
 #ifdef BONDP_USER_CTL_SET_CTX_CFG
     CHECK_FAIL_RETURN_STATUS(raw_ != nullptr, K_INVALID, "URMA context is null");
 
-    bondp_set_ctx_cfg_in_t cfg{ .mask = BONDP_CTX_CFG_ENABLE_FAILOVER, .enable_failover = false };
+    bondp_set_ctx_cfg_in_t cfg{};
+    cfg.mask = BONDP_CTX_CFG_ENABLE_FAILOVER;
+    cfg.enable_failover = false;
     urma_user_ctl_in_t in{ .addr = reinterpret_cast<uint64_t>(&cfg),
                            .len = sizeof(cfg),
                            .opcode = BONDP_USER_CTL_SET_CTX_CFG };
@@ -278,7 +281,8 @@ UrmaJfc::~UrmaJfc()
     raw_ = nullptr;
 }
 
-Status UrmaJfc::Create(urma_context_t *context, const urma_device_attr_t &deviceAttr, std::unique_ptr<UrmaJfc> &jfc)
+Status UrmaJfc::Create(urma_context_t *context, const urma_device_attr_t &deviceAttr,
+                       std::unique_ptr<UrmaJfc> &jfc, urma_jfce_t *jfce)
 {
     LOG(INFO) << "urma create jfc";
     CHECK_FAIL_RETURN_STATUS(context != nullptr, K_INVALID, "URMA context is null");
@@ -286,7 +290,7 @@ Status UrmaJfc::Create(urma_context_t *context, const urma_device_attr_t &device
     urma_jfc_cfg_t jfcConfig{};
     jfcConfig.depth = deviceAttr.dev_cap.max_jfc_depth;
     jfcConfig.flag.value = 0;
-    jfcConfig.jfce = nullptr;
+    jfcConfig.jfce = jfce;
     jfcConfig.user_ctx = 0;
     jfcConfig.ceqn = 0;
 
@@ -979,7 +983,13 @@ Status UrmaResource::Init(urma_device_t *device, uint32_t eidIndex, bool isBondi
         LOG_IF_ERROR(context_->ChangeBondingBalanceMode(), "Failed to change bonding balance mode");
     }
     RETURN_IF_NOT_OK(UrmaJfce::Create(context_->Raw(), jfce_));
-    RETURN_IF_NOT_OK(UrmaJfc::Create(context_->Raw(), urmaDeviceAttribute_, jfc_));
+    eventModeEnabled_ = FLAGS_urma_event_mode;
+    RETURN_IF_NOT_OK(UrmaJfc::Create(context_->Raw(), urmaDeviceAttribute_, jfc_,
+                                     eventModeEnabled_ ? jfce_->Raw() : nullptr));
+    if (eventModeEnabled_) {
+        RETURN_IF_NOT_OK(jfc_->Rearm());
+    }
+    LOG(INFO) << "URMA completion event mode: " << eventModeEnabled_;
     constexpr uint32_t threadCount = 4;
     deleteJettyThread_ = std::make_unique<ThreadPool>(0, threadCount, "RetireJfs");
     if (SupportPipelineRH2D()) {

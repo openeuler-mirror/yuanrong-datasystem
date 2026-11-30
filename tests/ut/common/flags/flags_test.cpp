@@ -1253,7 +1253,6 @@ TEST_F(FlagsTest, ConvergedUrmaPolicyFlagsAreNotRegistered)
     const std::vector<std::string> removedFlags = {
         "io_thread_nice",
         "urma_poll_size",
-        "urma_event_mode",
         "urma_max_write_size_mb",
         "ub_transport_arena_num",
         "enable_ub_numa_affinity",
