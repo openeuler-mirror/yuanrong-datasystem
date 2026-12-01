@@ -524,3 +524,13 @@ ds_cc_test(
         "//src/datasystem/protos:cluster_topology_cc_proto",
     ],
 )
+
+ds_cc_test(
+    name = "scale_in_cold_rate_probe_test",
+    srcs = ["scale_in_cold_rate_probe_test.cpp"],
+    tags = ["manual"],
+    deps = KV_COMMON_DEPS + [
+        "//src/datasystem/common/util:raii",
+        "//tests/st/cluster:st_cluster",
+    ],
+)

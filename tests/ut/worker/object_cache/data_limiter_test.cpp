@@ -40,25 +40,29 @@ namespace ut {
 
 class MigrateDataRateControllerTest : public CommonTest {};
 
-TEST_F(MigrateDataRateControllerTest, TestPeekAvailableRateDoesNotMutateRateMap)
+// Issue 1372 regression: probe requests (empty worker_addr) must report the
+// node's current available bandwidth, not a rate smoothed with the per-worker send history or the
+// max/2 cold-start. The old 0.75x answer failed the source's steady-state scale-down admission
+// before any bytes were sent, so the rate table never warmed and scale-in deadlocked.
+TEST_F(MigrateDataRateControllerTest, TestPeekAvailableRateReturnsCurrentAvailability)
 {
     constexpr uint64_t maxBandwidth = 1000;
     auto controller = std::make_shared<MigrateDataRateController>(maxBandwidth);
 
-    uint64_t expected = MigrateDataRateController::CalculateSmoothedRate(maxBandwidth / 2, maxBandwidth);
-    ASSERT_NE(expected, 0u);
+    ASSERT_EQ(controller->PeekAvailableRate(), maxBandwidth);
+    ASSERT_EQ(controller->PeekAvailableRate(), maxBandwidth);
 
-    uint64_t first = controller->PeekAvailableRate("workerB");
-    ASSERT_EQ(first, expected);
+    // Peek must not insert or refresh any rate record: the first real CalculateNewRate for a
+    // worker still cold-starts from maxBandwidth / 2.
+    ASSERT_TRUE(TimerQueue::GetInstance()->Initialize());
+    uint64_t coldStart = MigrateDataRateController::CalculateSmoothedRate(maxBandwidth / 2, maxBandwidth);
+    ASSERT_EQ(controller->CalculateNewRate("workerB"), coldStart);
 
-    uint64_t again = controller->PeekAvailableRate("workerB");
-    ASSERT_EQ(again, expected);
+    // A stale low per-worker record must not leak into the probe answer while the window is idle.
+    ASSERT_EQ(controller->PeekAvailableRate(), maxBandwidth);
 
-    uint64_t other = controller->PeekAvailableRate("anotherAddr");
-    ASSERT_EQ(other, expected);
-
-    uint64_t onceMore = controller->PeekAvailableRate("workerB");
-    ASSERT_EQ(onceMore, expected);
+    controller->SlidingWindowUpdateRate(maxBandwidth);
+    ASSERT_EQ(controller->PeekAvailableRate(), 0u);
 }
 
 // Regression for the rate=20 migration failure: the sliding window only pruned entries inside
@@ -80,7 +84,7 @@ TEST_F(MigrateDataRateControllerTest, TestSlidingWindowPrunesOnReadAfterExpiry)
     ASSERT_EQ(limiter.GetAvailableBandwidth(), maxBandwidth);
 }
 
-// Same regression at the controller level: PeekAvailableRate must return a non-zero rate after
+// Same regression at the controller level: PeekAvailableRate must report full availability after
 // the sliding window expires, so SelfHealBusyRate probes can recover once the remote drains.
 TEST_F(MigrateDataRateControllerTest, TestPeekAvailableRateRecoversAfterWindowExpires)
 {
@@ -88,11 +92,10 @@ TEST_F(MigrateDataRateControllerTest, TestPeekAvailableRateRecoversAfterWindowEx
     auto controller = std::make_shared<MigrateDataRateController>(maxBandwidth);
 
     controller->SlidingWindowUpdateRate(maxBandwidth);
-    ASSERT_EQ(controller->PeekAvailableRate("workerA"), 0u);
+    ASSERT_EQ(controller->PeekAvailableRate(), 0u);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-    uint64_t recovered = controller->PeekAvailableRate("workerA");
-    ASSERT_GT(recovered, 0u);
+    ASSERT_EQ(controller->PeekAvailableRate(), maxBandwidth);
 }
 
 // Verifies the PruneExpiredLocked while-loop pops only entries older than 1 second and keeps
@@ -137,7 +140,7 @@ TEST_F(MigrateDataRateControllerTest, TestConcurrentPerWorkerRateAccess)
             const std::string address = "worker-" + std::to_string(worker);
             EXPECT_GT(controller->CalculateNewRate(address), 0u);
             for (size_t i = 0; i < iterations; ++i) {
-                EXPECT_GT(controller->PeekAvailableRate(address), 0u);
+                EXPECT_GT(controller->PeekAvailableRate(), 0u);
             }
         }));
     }

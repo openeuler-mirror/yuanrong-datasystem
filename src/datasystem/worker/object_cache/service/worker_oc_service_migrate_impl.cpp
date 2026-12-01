@@ -678,7 +678,7 @@ void WorkerOcServiceMigrateImpl::FillMigrateDataResponse(const MigrateDataReqPb 
         rsp.set_remain_bytes(CalcRemainBytes(req.type()));
         rsp.set_available_ratio(memory::Allocator::Instance()->GetMemoryAvailableRatio());
         if (req.worker_addr().empty()) {
-            rsp.set_limit_rate(rateController_->PeekAvailableRate(req.worker_addr()));
+            rsp.set_limit_rate(rateController_->PeekAvailableRate());
         } else {
             rsp.set_limit_rate(rateController_->CalculateNewRate(req.worker_addr()));
         }

@@ -187,16 +187,18 @@ public:
     uint64_t CalculateNewRate(const std::string &workerAddr);
 
     /**
-     * @brief Peek available bandwidth without writing to rateMap_ or pushing new data into the sliding window.
+     * @brief Probe-only availability lookup for requests without a source worker address (probe path).
      *
-     * Unlike CalculateNewRate, this does not update rateMap_, does not register the 60s expiry timer,
-     * and does not call SlidingWindowUpdateRate (no new bytes pushed). It does, however, lazily prune
-     * sliding-window entries older than 1 second via GetAvailableBandwidth, so the read reflects the
-     * current 1-second window state rather than a stale snapshot.
-     * @param[in] workerAddr Worker address for rate lookup.
+     * Returns the node's current available migration bandwidth: maxBandwidth when idle, 0 when
+     * saturated. Unlike CalculateNewRate, this does not read or write rateMap_, does not register
+     * the 60s expiry timer, and does not call SlidingWindowUpdateRate. It lazily prunes
+     * sliding-window entries older than 1 second via GetAvailableBandwidth, so the read reflects
+     * the current 1-second window state. Probe answers must not be smoothed with the per-worker
+     * send-rate history (or the max/2 cold-start): a fabricated 0.75x rate fails the source's
+     * steady-state scale-down admission and deadlocks the rate bootstrap (issue 1372).
      * @return Available rate in bytes per second (0 if saturated).
      */
-    uint64_t PeekAvailableRate(const std::string &workerAddr);
+    uint64_t PeekAvailableRate();
 
     /**
      * @brief Smooth rate changes. Rate drops immediately under pressure and rises gradually when bandwidth recovers.
