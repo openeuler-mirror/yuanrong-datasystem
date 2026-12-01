@@ -30,6 +30,3 @@ data:
     -spill_file_open_limit={{ .Values.global.spill.spillFileOpenLimit }}
     -spill_size_limit={{ .Values.global.spill.spillSizeLimit }}
     -async_delete={{ .Values.global.performance.asyncDelete}}
-    -urma_orphan_conn_ttl_s={{ .Values.global.performance.urmaOrphanConnTtlS }}
-    -urma_orphan_sweep_interval_s={{ .Values.global.performance.urmaOrphanSweepIntervalS }}
-    -urma_orphan_sweep_batch={{ .Values.global.performance.urmaOrphanSweepBatch }}

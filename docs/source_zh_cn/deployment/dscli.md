@@ -1561,9 +1561,6 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 | spill_size_limit | uint64 | `0` | spill 目录容量上限（字节），0 表示 95% 目录可用空间 |
 | spill_file_max_size_mb | uint64 | `200` | 单 spill 文件大小上限（MB），[200, 10240] |
 | spill_file_open_limit | uint64 | `512` | spill 打开文件数上限，>= 8 |
-| urma_orphan_conn_ttl_s | uint32 | `600` | URMA 孤儿连接存活时间（秒） |
-| urma_orphan_sweep_interval_s | uint32 | `60` | URMA 孤儿连接清扫周期（秒） |
-| urma_orphan_sweep_batch | uint32 | `100` | URMA 孤儿连接单批清扫数量 |
 | inject_actions | string | `""` | 测试注入点（仅 UT 使用，生产不配置） |
 
 > **升级提示**：日志压缩默认关闭后，新部署或升级集群的历史日志不会再自动压缩，日志磁盘占用可能增加且滚动更快。如需保持历史压缩行为，请显式配置 `log_compress` 为 `true`；同时建议根据不压缩场景重新评估 `max_log_file_num` 和 `max_log_size` 的容量设置。

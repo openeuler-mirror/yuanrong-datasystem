@@ -965,9 +965,6 @@ TEST_F(FlagsTest, ModifiableFlagsMatchReviewedInventory)
         "spill_file_open_limit",
         "spill_size_limit",
         "test_modifiable_flag",
-        "urma_orphan_conn_ttl_s",
-        "urma_orphan_sweep_batch",
-        "urma_orphan_sweep_interval_s",
         "v",
     };
     EXPECT_EQ(modifiable, expected);

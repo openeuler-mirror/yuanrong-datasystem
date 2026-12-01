@@ -95,11 +95,11 @@ public:
         return std::shared_lock<std::shared_timed_mutex>(UrmaManager::Instance().remoteMapMutex_);
     }
 
-    static void StartSweepThread()
+    static void StartSweepThread(std::chrono::seconds interval)
     {
         auto &manager = UrmaManager::Instance();
         manager.serverStop_ = false;
-        manager.StartOrphanSweepThread();
+        manager.StartOrphanSweepThread(interval);
     }
 
     static void StopSweepThread()
@@ -221,11 +221,6 @@ protected:
     {
         clientMode_ = UrmaConnectionTestAccess::ClientMode();
         UrmaConnectionTestAccess::SetClientMode(false);
-        ttl_ = FLAGS_urma_orphan_conn_ttl_s;
-        batch_ = FLAGS_urma_orphan_sweep_batch;
-        interval_ = FLAGS_urma_orphan_sweep_interval_s;
-        FLAGS_urma_orphan_conn_ttl_s = SWEEP_IDLE_THRESHOLD_S;
-        FLAGS_urma_orphan_sweep_batch = 100;
         UrmaConnectionTestAccess::ResetMaps();
     }
 
@@ -234,24 +229,20 @@ protected:
         UrmaConnectionTestAccess::StopSweepThread();
         UrmaConnectionTestAccess::ResetMaps();
         UrmaConnectionTestAccess::SetClientMode(clientMode_);
-        FLAGS_urma_orphan_conn_ttl_s = ttl_;
-        FLAGS_urma_orphan_sweep_batch = batch_;
-        FLAGS_urma_orphan_sweep_interval_s = interval_;
     }
 
     bool clientMode_;
-    uint32_t ttl_;
-    uint32_t batch_;
-    uint32_t interval_;
 };
 
 TEST_F(UrmaOrphanSweepTest, SweepRemovesIdleOrphanClientConnection)
 {
-    const auto nowMs = static_cast<uint64_t>(GetSteadyClockTimeStampMs());
-    auto connection = PutIdleConnection("client-orphan", "client-orphan", nowMs);
+    constexpr uint64_t nowMs = (SWEEP_IDLE_THRESHOLD_S + 2) * SWEEP_MS_PER_SECOND;
+    PutIdleConnection("client-orphan", "client-orphan", nowMs);
 
-    UrmaConnectionTestAccess::Sweep(nowMs);
+    UrmaConnectionTestAccess::Sweep(nowMs - SWEEP_MS_PER_SECOND);
+    EXPECT_TRUE(UrmaConnectionTestAccess::Has("client-orphan"));
 
+    UrmaConnectionTestAccess::Sweep(nowMs - SWEEP_MS_PER_SECOND + 1);
     EXPECT_FALSE(UrmaConnectionTestAccess::Has("client-orphan"));
 }
 
@@ -356,31 +347,32 @@ TEST_F(UrmaOrphanSweepTest, MappingReplacementAndSharedOwnersStayConsistent)
 
 TEST_F(UrmaOrphanSweepTest, BatchCountsOnlyOrphansAndEventuallyDrainsThem)
 {
-    FLAGS_urma_orphan_sweep_batch = 2;
-    const auto nowMs = static_cast<uint64_t>(GetSteadyClockTimeStampMs());
-    for (size_t i = 0; i < 20; ++i) {
+    constexpr size_t registeredCount = 20;
+    constexpr size_t orphanCount = 2049;
+    constexpr uint64_t nowMs = (SWEEP_IDLE_THRESHOLD_S + 2) * SWEEP_MS_PER_SECOND;
+    for (size_t i = 0; i < registeredCount; ++i) {
         const auto key = "registered-" + std::to_string(i);
-        auto connection = PutIdleConnection(key, key, nowMs);
+        PutIdleConnection(key, key, nowMs);
         UrmaConnectionTestAccess::MapClientEntity("entity-" + key, key);
     }
-    for (size_t i = 0; i < 5; ++i) {
+    for (size_t i = 0; i < orphanCount; ++i) {
         const auto key = "orphan-" + std::to_string(i);
-        auto connection = PutIdleConnection(key, key, nowMs);
+        PutIdleConnection(key, key, nowMs);
     }
-    for (size_t remaining : {3u, 1u, 0u}) {
+    for (size_t remaining : {1u, 0u}) {
         UrmaConnectionTestAccess::Sweep(nowMs);
         size_t count = 0;
-        for (size_t i = 0; i < 5; ++i) {
+        for (size_t i = 0; i < orphanCount; ++i) {
             count += UrmaConnectionTestAccess::Has("orphan-" + std::to_string(i));
         }
         EXPECT_EQ(count, remaining);
-        for (size_t i = 0; i < 20; ++i) {
+        for (size_t i = 0; i < registeredCount; ++i) {
             EXPECT_TRUE(UrmaConnectionTestAccess::Has("registered-" + std::to_string(i)));
         }
     }
 }
 
-TEST_F(UrmaOrphanSweepTest, SweepKeepsInflightAndHonorsDisable)
+TEST_F(UrmaOrphanSweepTest, SweepKeepsInflightUntilReleased)
 {
     const auto nowMs = static_cast<uint64_t>(GetSteadyClockTimeStampMs());
     auto connection = PutIdleConnection("inflight", "inflight", nowMs);
@@ -388,10 +380,6 @@ TEST_F(UrmaOrphanSweepTest, SweepKeepsInflightAndHonorsDisable)
     UrmaConnectionTestAccess::Sweep(nowMs);
     EXPECT_TRUE(UrmaConnectionTestAccess::Has("inflight"));
     connection->ReleaseInflightSlot();
-    FLAGS_urma_orphan_conn_ttl_s = 0;
-    UrmaConnectionTestAccess::Sweep(nowMs);
-    EXPECT_TRUE(UrmaConnectionTestAccess::Has("inflight"));
-    FLAGS_urma_orphan_conn_ttl_s = SWEEP_IDLE_THRESHOLD_S;
     UrmaConnectionTestAccess::Sweep(nowMs);
     EXPECT_FALSE(UrmaConnectionTestAccess::Has("inflight"));
 }
@@ -419,8 +407,7 @@ TEST_F(UrmaOrphanSweepTest, SweepThreadStopsDuringLongInterval)
 {
     const std::string hook = "UrmaManager.OrphanSweepBeforeWait";
     ASSERT_TRUE(inject::Set(hook, "return()").IsOk());
-    FLAGS_urma_orphan_sweep_interval_s = 3600;
-    UrmaConnectionTestAccess::StartSweepThread();
+    UrmaConnectionTestAccess::StartSweepThread(std::chrono::seconds(60));
     EXPECT_TRUE(WaitForHook(hook));
     // Stop takes the wait mutex, so it cannot notify before wait_for releases that mutex.
     UrmaConnectionTestAccess::StopSweepThread();
@@ -430,7 +417,7 @@ TEST_F(UrmaOrphanSweepTest, SweepThreadStopsDuringLongInterval)
 TEST_F(UrmaOrphanSweepTest, ClientDoesNotStartSweepThread)
 {
     UrmaConnectionTestAccess::SetClientMode(true);
-    UrmaConnectionTestAccess::StartSweepThread();
+    UrmaConnectionTestAccess::StartSweepThread(std::chrono::seconds(60));
     EXPECT_FALSE(UrmaConnectionTestAccess::HasSweepThread());
 }
 
@@ -438,11 +425,10 @@ TEST_F(UrmaOrphanSweepTest, BackgroundTickSweepsAndStopsWhileMapIsBusy)
 {
     const std::string hook = "UrmaManager.OrphanSweepWaitingForMap";
     ASSERT_TRUE(inject::Set(hook, "return()").IsOk());
-    FLAGS_urma_orphan_sweep_interval_s = 1;
     const auto nowMs = static_cast<uint64_t>(GetSteadyClockTimeStampMs());
     auto connection = PutIdleConnection("background", "background", nowMs);
     auto lock = UrmaConnectionTestAccess::HoldMap();
-    UrmaConnectionTestAccess::StartSweepThread();
+    UrmaConnectionTestAccess::StartSweepThread(std::chrono::seconds(1));
     EXPECT_TRUE(WaitForHook(hook));
     // Keep the map lock held throughout Stop: no dependency on foreground completion is allowed.
     UrmaConnectionTestAccess::StopSweepThread();
@@ -453,10 +439,9 @@ TEST_F(UrmaOrphanSweepTest, BackgroundTickSweepsAndStopsWhileMapIsBusy)
 
 TEST_F(UrmaOrphanSweepTest, BackgroundTickRemovesOrphanAndPreservesHeldReference)
 {
-    FLAGS_urma_orphan_sweep_interval_s = 1;
     const auto nowMs = static_cast<uint64_t>(GetSteadyClockTimeStampMs());
     auto connection = PutIdleConnection("held", "held", nowMs);
-    UrmaConnectionTestAccess::StartSweepThread();
+    UrmaConnectionTestAccess::StartSweepThread(std::chrono::seconds(1));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (UrmaConnectionTestAccess::Has("held") && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

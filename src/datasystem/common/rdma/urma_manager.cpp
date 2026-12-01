@@ -94,7 +94,9 @@ constexpr uint8_t URMA_AFFINITY_SRC_CHIP_COUNT = 2;
 constexpr uint8_t URMA_AFFINITY_SRC_CHIP_MAX = URMA_AFFINITY_SRC_CHIP_MIN + URMA_AFFINITY_SRC_CHIP_COUNT - 1;
 // Routed data-plane clients carry no client entity id, so no loss notification reclaims their target
 // jetties; sweep them once idle well beyond any live routing pattern.
-constexpr uint64_t MS_PER_SECOND = 1000;
+constexpr std::chrono::seconds ORPHAN_CONN_TTL{600};
+constexpr std::chrono::seconds ORPHAN_SWEEP_INTERVAL{60};
+constexpr size_t ORPHAN_SWEEP_BATCH = 2048;
 constexpr uint32_t ORPHAN_SWEEP_LOCK_WAIT_MS = 100;
 
 int64_t GetTraceOffsetUs(uint64_t timestampUs, uint64_t postUs)
@@ -315,18 +317,17 @@ Status UrmaManager::Stop()
     return Status::OK();
 }
 
-void UrmaManager::StartOrphanSweepThread()
+void UrmaManager::StartOrphanSweepThread(std::chrono::seconds interval)
 {
     if (!clientMode_.load(std::memory_order_acquire)) {
-        orphanSweepThread_ = std::make_unique<std::thread>(&UrmaManager::OrphanSweepThreadMain, this);
+        orphanSweepThread_ = std::make_unique<std::thread>(&UrmaManager::OrphanSweepThreadMain, this, interval);
     }
 }
 
-void UrmaManager::OrphanSweepThreadMain()
+void UrmaManager::OrphanSweepThreadMain(std::chrono::seconds interval)
 {
     std::unique_lock<std::mutex> lock(orphanSweepMutex_);
     while (!serverStop_.load(std::memory_order_acquire)) {
-        const auto interval = std::chrono::seconds(std::max<uint32_t>(1, FLAGS_urma_orphan_sweep_interval_s));
         INJECT_POINT_NO_RETURN("UrmaManager.OrphanSweepBeforeWait");
         if (orphanSweepCv_.wait_for(lock, interval, [this] { return serverStop_.load(std::memory_order_acquire); })) {
             break;
@@ -422,7 +423,7 @@ Status UrmaManager::Init(const HostPort &hostport)
         clientId_ = GetStringUuid();
         RETURN_IF_NOT_OK(RpcStubCacheMgr::Instance().Init(MAX_STUB_CACHE_NUM, hostport));
     }
-    StartOrphanSweepThread();
+    StartOrphanSweepThread(ORPHAN_SWEEP_INTERVAL);
     perfThread_ = std::make_unique<std::thread>(&UrmaManager::PerfThreadMain, this);
     needRollback = false;
     return Status::OK();
@@ -3542,13 +3543,8 @@ void UrmaManager::ReleaseClientConnection(const std::string &address,
 
 void UrmaManager::SweepOrphanClientConnections(uint64_t nowMs, bool stopAware)
 {
-    const auto ttl = FLAGS_urma_orphan_conn_ttl_s;
-    const auto batch = FLAGS_urma_orphan_sweep_batch;
-    if (ttl == 0 || batch == 0) {
-        return;
-    }
     std::vector<RemovedOrphanConnection> removed;
-    removed.reserve(batch);
+    removed.reserve(ORPHAN_SWEEP_BATCH);
     {
         std::unique_lock<std::shared_timed_mutex> lock(remoteMapMutex_, std::defer_lock);
         if (stopAware) {
@@ -3562,7 +3558,7 @@ void UrmaManager::SweepOrphanClientConnections(uint64_t nowMs, bool stopAware)
         } else {
             lock.lock();
         }
-        CollectExpiredOrphanConnections(nowMs, ttl, batch, removed);
+        CollectExpiredOrphanConnections(nowMs, removed);
     }
     for (const auto &entry : removed) {
         LOG(INFO) << "[URMA_CONNECTION_SWEEP] Remove idle orphan client connection, key=" << entry.key
@@ -3571,14 +3567,13 @@ void UrmaManager::SweepOrphanClientConnections(uint64_t nowMs, bool stopAware)
     }
 }
 
-void UrmaManager::CollectExpiredOrphanConnections(uint64_t nowMs, uint32_t ttl, uint32_t batch,
-                                                  std::vector<RemovedOrphanConnection> &removed)
+void UrmaManager::CollectExpiredOrphanConnections(uint64_t nowMs, std::vector<RemovedOrphanConnection> &removed)
 {
-    const auto expired = [nowMs, ttl](const std::shared_ptr<UrmaConnection> &connection) {
+    const auto expired = [nowMs](const std::shared_ptr<UrmaConnection> &connection) {
+        constexpr auto ttlMs = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(ORPHAN_CONN_TTL).count());
         const auto lastActiveMs = connection->lastActiveMs_.load(std::memory_order_relaxed);
-        return nowMs > lastActiveMs
-               && nowMs - lastActiveMs > static_cast<uint64_t>(ttl) * MS_PER_SECOND
-               && connection->Inflight() == 0;
+        return nowMs > lastActiveMs && nowMs - lastActiveMs > ttlMs && connection->Inflight() == 0;
     };
     std::unordered_set<std::string> ownedKeys;
     {
@@ -3589,11 +3584,12 @@ void UrmaManager::CollectExpiredOrphanConnections(uint64_t nowMs, uint32_t ttl, 
         }
     }
     std::vector<std::string> candidates;
-    candidates.reserve(batch);
+    candidates.reserve(ORPHAN_SWEEP_BATCH);
     for (const auto &entry : urmaConnectionMap_) {
         const auto &connection = entry.second;
-        if (candidates.size() < batch && connection != nullptr && !connection->GetUrmaJfrInfo().clientId.empty()
-            && ownedKeys.count(entry.first) == 0 && expired(connection)) {
+        if (candidates.size() < ORPHAN_SWEEP_BATCH && connection != nullptr
+            && !connection->GetUrmaJfrInfo().clientId.empty() && ownedKeys.count(entry.first) == 0
+            && expired(connection)) {
             candidates.emplace_back(entry.first);
         }
     }

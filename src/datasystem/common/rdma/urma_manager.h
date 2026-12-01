@@ -20,6 +20,7 @@
 #ifndef DATASYSTEM_COMMON_RPC_URMA_MANAGER_H
 #define DATASYSTEM_COMMON_RPC_URMA_MANAGER_H
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -810,8 +811,8 @@ private:
      * @return Status of the call.
      */
     Status CheckAndNotify(const UrmaWriteTrace &pollTrace);
-    void StartOrphanSweepThread();
-    void OrphanSweepThreadMain();
+    void StartOrphanSweepThread(std::chrono::seconds interval);
+    void OrphanSweepThreadMain(std::chrono::seconds interval);
     // Caller holds remoteMapMutex_ through connection import and mapping registration.
     void RegisterClientMapping(const std::string &entityId, const std::string &connectionKey);
     Status ImportRemoteJettyLocked(const UrmaJfrInfo &jfrInfo, uint32_t &localJettyId);
@@ -825,8 +826,7 @@ private:
         size_t mapSize;
     };
 
-    void CollectExpiredOrphanConnections(uint64_t nowMs, uint32_t ttl, uint32_t batch,
-                                         std::vector<RemovedOrphanConnection> &removed);
+    void CollectExpiredOrphanConnections(uint64_t nowMs, std::vector<RemovedOrphanConnection> &removed);
 
     /**
      * @brief Drops client-keyed connections with no clientIdMapping_ owner after a long idle period.
