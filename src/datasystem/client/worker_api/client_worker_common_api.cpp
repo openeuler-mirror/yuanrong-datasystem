@@ -988,6 +988,11 @@ void ClientWorkerRemoteCommonApi::PostRegisterClient(int32_t timeoutMs, const Re
     const auto &type = rsp.ascend_transfer_type();
     const auto parsedType = type.empty() ? transfer::AscendTransferType::NONE : transfer::ParseAscendTransferType(type);
     ascendTransferType_.store(parsedType);
+    std::shared_ptr<const std::string> tokenTenant;
+    if (!rsp.token_tenant_id().empty()) {
+        tokenTenant = std::make_shared<const std::string>(rsp.token_tenant_id());
+    }
+    std::atomic_store(&tokenTenantId_, std::move(tokenTenant));
     UpdateMemoryAlignment(rsp);
     clientId_ = rsp.client_id();
     workerStartId_ = rsp.worker_start_id();

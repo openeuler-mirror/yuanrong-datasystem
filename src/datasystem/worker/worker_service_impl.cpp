@@ -282,6 +282,9 @@ Status WorkerServiceImpl::RegisterClient(const RegisterClientReqPb &req, Registe
     }
     PopulateRegisterClientResponse(rsp, clientId, tenantId, lockId, pipelineQueueId, supportMultiShmRefCount,
                                    req.shm_enabled(), fd, mmapSize, offset, id);
+    if (!req.token().empty() && requestAuthenticator_ != nullptr && requestAuthenticator_->TenantAuthEnabled()) {
+        rsp.set_token_tenant_id(tenantId);
+    }
     INJECT_POINT("worker.RegisterClient.end", [&rsp](int injectedFd) {
         rsp.set_store_fd(injectedFd);
         return Status::OK();

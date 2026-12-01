@@ -58,6 +58,7 @@ ds_cc_library(
 
 ds_cc_library(
     name = "device_batch_copy_helper",
+    visibility = ["//src/datasystem:__subpackages__", "//tests/ut/common/object_cache:__pkg__"],
     hdrs = [
         "device_batch_copy_helper.h",
     ],

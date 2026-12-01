@@ -33,8 +33,8 @@ public:
     Status RegisterMemory(void *address, size_t bytes);
     Status UnregisterMemory(void *address);
     Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
-    std::future<Status> Submit(HixlTransferTask task);
-    Status Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline);
+    std::future<HixlTransferResult> Submit(HixlTransferTask task);
+    HixlTransferResult Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline);
     bool IsQuarantined() const;
     size_t FabricMemoryBytes() const;
     uint64_t RegistrationEpoch() const;

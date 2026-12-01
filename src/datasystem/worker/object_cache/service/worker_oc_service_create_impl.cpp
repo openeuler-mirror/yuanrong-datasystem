@@ -379,12 +379,29 @@ Status WorkerOcServiceCreateImpl::FillMultiCreateShmUnits(
     return Status::OK();
 }
 
+static Status PinCreatedHixlWrites(SharedMemoryRefTable &refs, TbbMemoryClientRefTable::const_accessor &writer,
+                                   const std::vector<std::shared_ptr<ShmUnit>> &units, int64_t timeoutMs)
+{
+    auto rc = refs.PinHixlWrites(writer, units, timeoutMs);
+    if (rc.IsError()) {
+        const auto clientId = writer->first;
+        writer.release();
+        for (const auto &unit : units) {
+            if (unit) {
+                LOG_IF_ERROR(refs.RemoveShmUnit(clientId, unit->GetId()), "Return HIXL allocation");
+            }
+        }
+    }
+    return rc;
+}
+
 Status WorkerOcServiceCreateImpl::MultiCreateImpl(const MultiCreateReqPb &req, const std::string &tenantId,
                                                   MultiCreateRspPb &resp)
 {
     PerfPoint point(PerfKey::WORKER_MULTI_CREATE_AGGREGATE_ALLOC);
     int objectSize = req.object_key_size();
     const auto clientId = ClientKey::Intern(req.client_id());
+    const bool hixlWrite = req.has_physical_device_id();
     std::vector<ShmKey> requestShmIds;
     std::vector<ShmKey> reservations;
     Raii releaseReservations([this, &reservations]() { ReleaseReservations(reservations); });
@@ -397,21 +414,36 @@ Status WorkerOcServiceCreateImpl::MultiCreateImpl(const MultiCreateReqPb &req, c
 
     point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_GET_SHM_UNITS);
     TbbMemoryClientRefTable::const_accessor clientAccessor;
-    memoryRefTable_->ClientTableGetOrInsert(clientId, clientAccessor);
+    if (!hixlWrite) {
+        memoryRefTable_->ClientTableGetOrInsert(clientId, clientAccessor);
+    }
     std::vector<std::shared_ptr<ShmUnit>> shmUnits(objectSize);
     RETURN_IF_NOT_OK(FillMultiCreateShmUnits(req, tenantId, clientId, shmOwners, shmIndexMapping,
                                              requestShmIds, shmUnits, subRsp, results, resp));
     for (const auto &result : results) {
         RETURN_IF_NOT_OK(result);
     }
-    point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_ADD_SHM_UNITS);
-    memoryRefTable_->AddShmUnits(clientAccessor, shmUnits, req.request_timeout(),
-                                 !req.has_physical_device_id() && !ClientShmEnabled(clientAccessor->first));
-
     point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_FILL_ALL_RSP);
     resp.mutable_results()->Reserve(objectSize);
     for (int i = 0; i < objectSize; i++) {
         resp.mutable_results()->Add(std::move(subRsp[i]));
+    }
+    point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_ADD_SHM_UNITS);
+    using Expiry = SharedMemoryRefTable::ExpiryAction;
+    Expiry expiry = Expiry::RECONCILE;
+    if (hixlWrite) {
+        RETURN_OK_IF_TRUE(resp.hixl_endpoints().empty());
+        memoryRefTable_->ClientTableGetOrInsert(clientId, clientAccessor, true);
+        if (!clientAccessor->second->registered) {
+            expiry = Expiry::HIXL_WRITE;
+        }
+    } else if (!ClientShmEnabled(clientAccessor->first)) {
+        expiry = Expiry::HARD_RECLAIM;
+    }
+    memoryRefTable_->AddShmUnits(clientAccessor, shmUnits, req.request_timeout(), expiry);
+    if (hixlWrite) {
+        RETURN_IF_NOT_OK(PinCreatedHixlWrites(*memoryRefTable_, clientAccessor, shmUnits, req.request_timeout()));
+        resp.set_hixl_write_protected(true);
     }
     return Status::OK();
 }
@@ -461,9 +493,12 @@ Status WorkerOcServiceCreateImpl::MultiCreate(const MultiCreateReqPb &req, Multi
     point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_IMPL);
     if (req.has_physical_device_id()) {
         CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested(), K_NOT_SUPPORTED, "Worker is not configured for HIXL");
-        const bool boundDevice = !req.is_routed() && req.physical_device_id() >= 0;
-        CHECK_FAIL_RETURN_STATUS(boundDevice && !req.client_id().empty() && !req.object_key().empty(),
-                                 K_INVALID, "Invalid bound HIXL create request");
+        CHECK_FAIL_RETURN_STATUS(req.protect_hixl_write(), K_NOT_SUPPORTED,
+                                 "HIXL writes require an SDK with allocation protection");
+        CHECK_FAIL_RETURN_STATUS(req.allocation_ids_size() == req.object_key_size() && req.physical_device_id() >= 0
+                                     && !req.client_id().empty() && !req.object_key().empty()
+                                     && req.request_timeout() > 0 && req.request_timeout() <= INT32_MAX,
+                                 K_INVALID, "Invalid HIXL create request");
     }
     auto rc = MultiCreateImpl(req, tenantId, resp);
     if (rc.IsError()) {

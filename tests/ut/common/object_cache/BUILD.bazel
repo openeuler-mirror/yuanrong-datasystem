@@ -13,6 +13,7 @@ ds_cc_test(
         "//src/datasystem/worker:add_miss_libs_fixme",
         "//src/datasystem/common/object_cache:object_ref_info",
         "//src/datasystem/common/object_cache:safe_table",
+        "//src/datasystem/common/shared_memory:common_shared_memory",
         "//src/datasystem/worker/object_cache:object_kv",
         "//tests/common/binmock:binmock",
         "//tests/ut:ut_common",
@@ -48,6 +49,7 @@ ds_cc_test(
     name = "buffer_composer_test",
     srcs = ["buffer_composer_test.cpp"],
     deps = [
+        "//src/datasystem/common/device:device_batch_copy_helper",
         "//src/datasystem/common/object_cache:buffer",
         "//src/datasystem/common/object_cache:buffer_composer",
         "//src/datasystem/common/object_cache:object_base",

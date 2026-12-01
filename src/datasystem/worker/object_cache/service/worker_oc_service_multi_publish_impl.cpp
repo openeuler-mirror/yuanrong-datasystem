@@ -129,6 +129,10 @@ Status WorkerOcServiceMultiPublishImpl::MultiPublishImpl(const MultiPublishReqPb
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(Validator::IsBatchSizeUnderLimit(req.object_info_size()),
                                          StatusCode::K_INVALID,
                                          "The objectKeys size exceed " + std::to_string(OBJECT_KEYS_MAX_SIZE_LIMIT));
+    if (req.hixl_write_complete()) {
+        CHECK_FAIL_RETURN_STATUS(!req.auto_release_memory_ref() && payloads.empty(),
+                                 K_INVALID, "Invalid HIXL publish");
+    }
     std::vector<ShmKey> shmUnits;
     shmUnits.reserve(req.object_info_size());
     for (const auto &info : req.object_info()) {
@@ -157,7 +161,12 @@ Status WorkerOcServiceMultiPublishImpl::MultiPublishImpl(const MultiPublishReqPb
     std::vector<bool> ifInserts(namespaceUri.size(), false);
     std::vector<std::shared_ptr<SafeObjType>> entries(namespaceUri.size(), nullptr);
     point.RecordAndReset(PerfKey::WORKER_MULTI_PUBLISH_NTX);
-    return MultiPublishNtx(namespaceUri, entries, ifInserts, req, resp, payloads);
+    auto publish = [&] { return MultiPublishNtx(namespaceUri, entries, ifInserts, req, resp, payloads); };
+    if (req.hixl_write_complete()) {
+        CHECK_FAIL_RETURN_STATUS(shmUnits.size() == objectSize, K_INVALID, "Missing HIXL allocation ID");
+        return memoryRefTable_->CompleteHixlWrites(tenantId, clientId, shmUnits, publish);
+    }
+    return publish();
 }
 
 Status WorkerOcServiceMultiPublishImpl::MultiPublishNtx(std::vector<std::string> &namespaceUri,
@@ -507,25 +516,19 @@ Status WorkerOcServiceMultiPublishImpl::SendCreateMultiMetaSubRequest(
 
 Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaToDistributedMasterNtx(
     const std::vector<std::string> &objectKeys, const std::vector<std::shared_ptr<SafeObjType>> &entries,
-    const MultiPublishReqPb &pubReq, CreateMultiMetaRspPb &totalResp, std::vector<uint64_t> &versions)
+    std::vector<size_t> pendingIndexes, const MultiPublishReqPb &pubReq, CreateMultiMetaRspPb &totalResp,
+    std::vector<uint64_t> &versions)
 {
-    std::vector<size_t> pendingIndexes(objectKeys.size());
-    for (size_t i = 0; i < pendingIndexes.size(); ++i) {
-        pendingIndexes[i] = i;
-    }
     uint32_t attemptCount = 0;
     while (!pendingIndexes.empty()) {
         ++attemptCount;
         std::vector<std::string> pendingKeys;
-        std::vector<std::shared_ptr<SafeObjType>> pendingEntries;
         pendingKeys.reserve(pendingIndexes.size());
-        pendingEntries.reserve(pendingIndexes.size());
         for (const auto index : pendingIndexes) {
             pendingKeys.emplace_back(objectKeys[index]);
-            pendingEntries.emplace_back(entries[index]);
         }
         CreateMultiMetaAttemptResult attemptResult;
-        RETURN_IF_NOT_OK(CreateMultiMetaAttempt(pendingKeys, pendingEntries, pendingIndexes, pubReq, totalResp,
+        RETURN_IF_NOT_OK(CreateMultiMetaAttempt(pendingKeys, entries, pendingIndexes, pubReq, totalResp,
                                                 versions, attemptResult));
         if (attemptResult.retryIndexes.empty()) {
             return Status::OK();
@@ -583,7 +586,7 @@ Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaAttempt(
     size_t index = 0;
     for (const auto &group : grouped.groups) {
         addrs.emplace_back(group.first);
-        ConstructCreateReq(group.second, entries, pubReq, createReqs[index++]);
+        ConstructCreateReq(group.second, entries, originalIndexes, pubReq, createReqs[index++]);
     }
     point.RecordAndReset(PerfKey::WORKER_CREATE_MULTI_META_PARALLEL);
     std::vector<CreateMultiMetaResult> results;
@@ -664,19 +667,21 @@ void WorkerOcServiceMultiPublishImpl::ConstructCreateReqCommon(SafeObjType &entr
 
 void WorkerOcServiceMultiPublishImpl::ConstructCreateReq(const std::vector<std::pair<std::string, size_t>> &objectInfos,
                                                          const std::vector<std::shared_ptr<SafeObjType>> &entries,
+                                                         const std::vector<size_t> &originalIndexes,
                                                          const MultiPublishReqPb &pubReq, CreateMultiMetaReqPb &req)
 {
     for (const auto &[objectKey, i] : objectInfos) {
         ObjectBaseInfoPb meta;
         meta.set_object_key(objectKey);
-        meta.set_data_size((*entries[i])->GetDataSize());
-        if (pubReq.object_info(i).blob_sizes_size() > 0) {
-            meta.mutable_device_info()->mutable_blob_sizes()->Add(pubReq.object_info(i).blob_sizes().begin(),
-                                                                  pubReq.object_info(i).blob_sizes().end());
+        const size_t original = originalIndexes[i];
+        meta.set_data_size((*entries[original])->GetDataSize());
+        const auto &sizes = pubReq.object_info(original).blob_sizes();
+        if (!sizes.empty()) {
+            *meta.mutable_device_info()->mutable_blob_sizes() = sizes;
         }
         req.mutable_metas()->Add(std::move(meta));
     }
-    ConstructCreateReqCommon(*entries[0], pubReq, req);
+    ConstructCreateReqCommon(*entries[originalIndexes.front()], pubReq, req);
 }
 
 void WorkerOcServiceMultiPublishImpl::RollbackPersistenceIfFailed(const Status &status,
@@ -766,36 +771,22 @@ Status WorkerOcServiceMultiPublishImpl::SendToMasterAndUpdateObject(
     std::unordered_set<std::string> &rollbackOnlyKeys)
 {
     CreateMultiMetaRspPb rsp;
-    std::vector<std::string> keys;
-    std::vector<std::shared_ptr<SafeObjType>> entries;
-    keys.reserve(objectKeys.size());
-    entries.reserve(objectEntries.size());
+    std::vector<size_t> pendingIndexes;
+    pendingIndexes.reserve(objectKeys.size());
     for (size_t i = 0; i < objectKeys.size(); ++i) {
-        if (failedKeys.find(objectKeys[i]) != failedKeys.end() || objectEntries[i] == nullptr) {
-            continue;
+        if (objectEntries[i] != nullptr && failedKeys.count(objectKeys[i]) == 0) {
+            pendingIndexes.emplace_back(i);
         }
-        keys.emplace_back(objectKeys[i]);
-        entries.emplace_back(objectEntries[i]);
     }
 
     PerfPoint point(PerfKey::WORKER_CREATE_MULTI_META_NTX);
-    std::vector<uint64_t> versions(keys.size());
-    if (!keys.empty()) {
-        RETURN_IF_NOT_OK(CreateMultiMetaToDistributedMasterNtx(keys, entries, req, rsp, versions));
-    }
+    std::vector<uint64_t> versions(objectKeys.size());
+    RETURN_IF_NOT_OK(CreateMultiMetaToDistributedMasterNtx(objectKeys, objectEntries, std::move(pendingIndexes), req,
+                                                           rsp, versions));
     point.Record();
 
-    std::unordered_set<std::string> excludedKeys;
-    excludedKeys.reserve(static_cast<size_t>(rsp.failed_object_keys_size() + rsp.existing_object_keys_size()));
-    for (const auto &failedKey : rsp.failed_object_keys()) {
-        failedKeys.emplace(failedKey);
-        excludedKeys.emplace(failedKey);
-    }
-    for (const auto &existingKey : rsp.existing_object_keys()) {
-        rollbackOnlyKeys.emplace(existingKey);
-        excludedKeys.emplace(existingKey);
-    }
-
+    failedKeys.insert(rsp.failed_object_keys().begin(), rsp.failed_object_keys().end());
+    rollbackOnlyKeys.insert(rsp.existing_object_keys().begin(), rsp.existing_object_keys().end());
     if (rsp.has_last_rc()) {
         Status recvRc(static_cast<StatusCode>(rsp.last_rc().error_code()), rsp.last_rc().error_msg());
         lastRc = recvRc.IsOk() ? lastRc : recvRc;
@@ -803,15 +794,15 @@ Status WorkerOcServiceMultiPublishImpl::SendToMasterAndUpdateObject(
     std::vector<std::string> publishedKeys;
     std::vector<std::shared_ptr<SafeObjType>> publishedEntries;
     std::vector<uint64_t> publishedVersions;
-    publishedKeys.reserve(keys.size());
-    publishedEntries.reserve(entries.size());
+    publishedKeys.reserve(objectKeys.size());
+    publishedEntries.reserve(objectEntries.size());
     publishedVersions.reserve(versions.size());
-    for (size_t i = 0; i < keys.size(); ++i) {
-        if (excludedKeys.find(keys[i]) != excludedKeys.end()) {
+    for (size_t i = 0; i < objectKeys.size(); ++i) {
+        if (!objectEntries[i] || failedKeys.count(objectKeys[i]) || rollbackOnlyKeys.count(objectKeys[i])) {
             continue;
         }
-        publishedKeys.emplace_back(std::move(keys[i]));
-        publishedEntries.emplace_back(std::move(entries[i]));
+        publishedKeys.emplace_back(objectKeys[i]);
+        publishedEntries.emplace_back(objectEntries[i]);
         publishedVersions.emplace_back(versions[i]);
     }
     point.Reset(PerfKey::WORKER_UPDATE_OBJECT_AFTER_CREATE_META);

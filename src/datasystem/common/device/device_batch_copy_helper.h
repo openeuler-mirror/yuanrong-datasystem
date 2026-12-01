@@ -66,7 +66,7 @@ public:
         CHECK_FAIL_RETURN_STATUS(devBlobList.size() == bufferList.size(), K_INVALID,
                                  FormatString("The devBlobList size %zu is not equal to bufferList size %zu",
                                               devBlobList.size(), bufferList.size()));
-        return PrepareImpl(devBlobList.size(), [&devBlobList](size_t index) {
+        return PrepareImpl(devBlobList.size(), [&devBlobList](size_t index) -> const DeviceBlobList& {
             return devBlobList[index];
         }, bufferList, copyKind);
     }
@@ -104,7 +104,7 @@ public:
                                                   "the first deviceIdx(%d)",
                                                   i, deviceBlobRefs[i]->deviceIdx, expectedDeviceIdx));
         }
-        return PrepareImpl(deviceBlobRefs.size(), [&deviceBlobRefs](size_t index) {
+        return PrepareImpl(deviceBlobRefs.size(), [&deviceBlobRefs](size_t index) -> const DeviceBlobList& {
             return *deviceBlobRefs[index];
         }, bufferList, copyKind, layout);
     }
@@ -195,6 +195,14 @@ private:
         CHECK_FAIL_RETURN_STATUS(rawBufferSize >= 0, K_INVALID,
                                  FormatString("bufferList[%zu] size is negative: %ld", i, rawBufferSize));
         const size_t bufferSize = static_cast<size_t>(rawBufferSize);
+        if (layout == HostBufferLayout::DEVICE_READ) {
+            // A flat object occupies exactly the requested payload. A composed object also has an offset table.
+            uint64_t payloadSize = 0;
+            RETURN_IF_NOT_OK(DevicePayloadSize(blobListGetter(i), payloadSize));
+            if (payloadSize == bufferSize) {
+                layout = HostBufferLayout::CONTIGUOUS;
+            }
+        }
         if (layout == HostBufferLayout::CONTIGUOUS) {
             uint64_t bytes;
             RETURN_IF_NOT_OK(VisitDevicePayload(blobs, bufferSize, bytes, [&](const Blob &blob, uint64_t offset) {
@@ -209,6 +217,8 @@ private:
         uint64_t *offsets = nullptr;
         size_t dataSize = 0;
         RETURN_IF_NOT_OK(ParseComposedBufferPrefix(i, rawData, blobs, bufferSize, hostRawPointer, offsets, dataSize));
+        CHECK_FAIL_RETURN_STATUS(layout != HostBufferLayout::DEVICE_READ || offsets[blobs.size()] == bufferSize,
+                                 K_INVALID, "Composed offsets do not cover the full device object");
         acc.bufferMetas.emplace_back(
             BufferMetaInfo{ .blobCount = blobs.size(), .firstBlobOffset = keyStartInBlobs, .size = dataSize });
         acc.hostBuffers.emplace_back(BufferView{ .ptr = hostRawPointer + offsets[0], .size = dataSize });

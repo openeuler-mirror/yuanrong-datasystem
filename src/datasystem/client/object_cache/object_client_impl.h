@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -770,9 +771,10 @@ private:
      * @brief The core synchronous implementation shared by MSetD2H and AsyncMSetD2H.
      */
     Status MSetD2HImpl(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
-                       const SetParam &setParam, std::vector<std::string> *outLocalSetKeys);
-    Status MSetD2HViaBuffers(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
-                            const SetParam &setParam, std::vector<std::string> *outLocalSetKeys, bool requireBoundShm);
+                       const SetParam &setParam, std::vector<std::string> *outLocalSetKeys, bool routed = false);
+    Status WriteLocalHccsGroup(const std::vector<std::string> &keys, const std::vector<const DeviceBlobList *> &sources,
+                               const SetParam &param, std::vector<std::string> *confirmed);
+    static Status CheckHccsDevice(const std::shared_ptr<transfer::HixlSession> &session, int32_t device);
 
     /**
      * @brief Validate MSetD2H input arguments.
@@ -800,13 +802,11 @@ private:
      * in the same filtered order as bufferList. Used by MultiPublish to serialize blob sizes without a
      * DeviceBlobList copy. Pointers are valid for the lifetime of devBlobList (synchronous caller or
      * AsyncMSetD2HState ownership copy).
-     * @param[in] requireBoundShm Copy only into the bound worker's mapped buffers.
      * @return Status of the result.
      */
     Status DeviceDataCreate(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
                             const SetParam &setParam, std::vector<std::shared_ptr<Buffer>> &bufferList,
-                            std::vector<bool> &exists, std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs,
-                            bool requireBoundShm);
+                            std::vector<bool> &exists, std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs);
 
     Status CopyDeviceDataToBoundShm(const std::vector<D2HObjectView> &objects);
 
@@ -1122,6 +1122,11 @@ private:
                                     uint64_t timeoutMs, std::vector<std::string> &failed);
     Status BondSetWithHixlTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
                                     const SetParam &param, std::vector<std::string> *confirmed);
+    Status MSetD2HRouted(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                         const SetParam &param, std::vector<std::string> *confirmedKeys);
+    Status WriteHccsGroup(const HostPort &worker, const std::vector<std::string> &keys,
+                          const std::vector<const DeviceBlobList *> &blobs, const SetParam &param,
+                          bool routed, std::vector<std::string> *confirmed, bool *usedHixl = nullptr);
 
     void StartPerfThread();
     void ShutdownPerfThread();

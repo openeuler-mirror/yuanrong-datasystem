@@ -367,11 +367,20 @@ Status WorkerRouter::SelectSpreadFromRing(const std::shared_ptr<const TokenIndex
 Status WorkerRouter::SelectWorkers(const std::vector<std::string> &keys, DataPlacementPolicy policy,
                                    WorkerAccessAction action,
                                    std::unordered_map<HostPort, std::vector<std::string>> &groups,
-                                   const std::vector<HostPort> &exclude) const
+                                   const std::vector<HostPort> &exclude, const std::string &keyPrefix,
+                                   const HostPort *confirmedLocalWorker) const
 {
     auto view = std::atomic_load(&ringView_);
     if (keys.empty()) {
         groups.clear();
+        return Status::OK();
+    }
+    // A bound SHM channel proves locality even when the snapshot has no host IDs.
+    if (confirmedLocalWorker != nullptr && policy != DataPlacementPolicy::PREFERRED_META_OWNER
+        && view->sameNodeWorkers->empty() && !IsExcluded(*confirmedLocalWorker, exclude)
+        && IsWorkerAvailable(*confirmedLocalWorker, action)) {
+        groups.clear();
+        groups.emplace(*confirmedLocalWorker, keys);
         return Status::OK();
     }
     // The failover candidate set does not depend on the key, so collect it once per batch and
@@ -382,9 +391,14 @@ Status WorkerRouter::SelectWorkers(const std::vector<std::string> &keys, DataPla
     }
     const std::vector<HostPort> *spreadPtr = exclude.empty() ? nullptr : &spreadCandidates;
     std::unordered_map<HostPort, std::vector<std::string>> newGroups;
+    std::string scopedKey = keyPrefix;
     for (const auto &key : keys) {
+        if (!keyPrefix.empty()) {
+            scopedKey.replace(keyPrefix.size(), std::string::npos, key);
+        }
         HostPort owner;
-        Status s = SelectWorkerFromView(key, policy, action, owner, exclude, view, spreadPtr);
+        const auto &placementKey = keyPrefix.empty() ? key : scopedKey;
+        Status s = SelectWorkerFromView(placementKey, policy, action, owner, exclude, view, spreadPtr);
         if (s.IsError()) {
             return s;
         }

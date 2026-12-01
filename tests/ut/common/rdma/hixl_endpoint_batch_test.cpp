@@ -275,6 +275,33 @@ protected:
     DsHixlApi api{};
 };
 
+TEST_F(HixlEndpointBatchTest, ReadAndWriteCanExecuteTogetherOnOneConnectedEndpoint)
+{
+    static std::mutex gate;
+    static std::condition_variable entered;
+    static unsigned operations;
+    operations = 0;
+    auto transport = Make(HixlMode::FabricMem, true);
+    ASSERT_TRUE(transport->Init().IsOk());
+    const std::string endpoint = "192.0.2.1:30001";
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    HixlTransferTask task{ HixlOp::Read, endpoint, {{ 1, 2, 1 }}, deadline, 1 };
+    ASSERT_TRUE(transport->Submit(task).get().status.IsOk());
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *req, uint32_t *) {
+        std::unique_lock<std::mutex> lock(gate);
+        operations |= req->operation == DS_HIXL_TRANSFER_READ ? 1U : 2U;
+        entered.notify_all();
+        return entered.wait_for(lock, std::chrono::seconds(2), [] { return operations == 3; })
+                   ? DS_HIXL_OK : DS_HIXL_RUNTIME_ERROR;
+    };
+    auto read = transport->Submit(task);
+    task.op = HixlOp::Write;
+    auto write = transport->Submit(task);
+    EXPECT_TRUE(read.get().status.IsOk());
+    EXPECT_TRUE(write.get().status.IsOk());
+    EXPECT_EQ(engine->connects[endpoint], 1);
+}
+
 TEST_F(HixlEndpointBatchTest, OneSyncPerTargetEngineNotPerWorkerOrBlob)
 {
     auto transport = Make(HixlMode::FabricMem, true);
@@ -298,8 +325,8 @@ TEST_F(HixlEndpointBatchTest, OneSyncPerTargetEngineNotPerWorkerOrBlob)
         ASSERT_TRUE(object_cache::AppendHixlRead(response, *object, list, groups).IsOk());
     }
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    ASSERT_TRUE(transport->Transfer(HixlOp::Read, groups, deadline).IsOk());
-    ASSERT_TRUE(transport->Transfer(HixlOp::Write, groups, deadline).IsOk());
+    ASSERT_TRUE(transport->Transfer(HixlOp::Read, groups, deadline).status.IsOk());
+    ASSERT_TRUE(transport->Transfer(HixlOp::Write, groups, deadline).status.IsOk());
     EXPECT_EQ(engine->connects[first], 1);
     EXPECT_EQ(engine->connects[second], 1);
     ASSERT_EQ(engine->calls[first].size(), 2u);
@@ -308,7 +335,7 @@ TEST_F(HixlEndpointBatchTest, OneSyncPerTargetEngineNotPerWorkerOrBlob)
     EXPECT_EQ(engine->calls[second][1], (std::vector<uintptr_t>{ 6, 7, 8 }));
     EXPECT_EQ(registrations, 0);
     groups.at(first).registrationEpoch = 2;
-    ASSERT_TRUE(transport->Transfer(HixlOp::Read, groups, deadline).IsOk());
+    ASSERT_TRUE(transport->Transfer(HixlOp::Read, groups, deadline).status.IsOk());
     EXPECT_EQ(engine->connects[first], 2);
     EXPECT_EQ(engine->connects[second], 1);
 }
@@ -375,7 +402,7 @@ TEST_F(HixlEndpointBatchTest, BoundWorkerAAndReplicaBServeTheirOwnRangesInOneRea
     };
     auto client = Make(HixlMode::FabricMem, true);
     ASSERT_TRUE(client->Init().IsOk());
-    ASSERT_TRUE(client->Transfer(HixlOp::Read, groups, std::chrono::steady_clock::now() + std::chrono::seconds(5)).IsOk());
+    ASSERT_TRUE(client->Transfer(HixlOp::Read, groups, std::chrono::steady_clock::now() + std::chrono::seconds(5)).status.IsOk());
     EXPECT_EQ(std::string(output[0], 8), "abcdefgh");
     EXPECT_EQ(std::string(output[1], 8), "12345678");
 }
@@ -450,8 +477,8 @@ TEST_F(HixlEndpointBatchTest, ReadWriteRoundTripAcrossTwoSharedArenas)
     }
     EXPECT_EQ(registrations, 4);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    ASSERT_TRUE(client->Transfer(HixlOp::Write, std::move(write), deadline).IsOk());
-    ASSERT_TRUE(client->Transfer(HixlOp::Read, std::move(read), deadline).IsOk());
+    ASSERT_TRUE(client->Transfer(HixlOp::Write, std::move(write), deadline).status.IsOk());
+    ASSERT_TRUE(client->Transfer(HixlOp::Read, std::move(read), deadline).status.IsOk());
     EXPECT_TRUE(std::equal(std::begin(input), std::end(input), std::begin(output)));
     ASSERT_TRUE(client->Shutdown().IsOk());
     ASSERT_TRUE(worker->Shutdown().IsOk());
@@ -532,8 +559,8 @@ TEST_F(HixlEndpointBatchTest, OwnerOnlyFabricWritesAndReadsOnlyThroughEachArenas
     auto client = Make(HixlMode::FabricMem, true);
     ASSERT_TRUE(client->Init().IsOk());
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    ASSERT_TRUE(client->Transfer(HixlOp::Write, std::move(write), deadline).IsOk());
-    ASSERT_TRUE(client->Transfer(HixlOp::Read, std::move(read), deadline).IsOk());
+    ASSERT_TRUE(client->Transfer(HixlOp::Write, std::move(write), deadline).status.IsOk());
+    ASSERT_TRUE(client->Transfer(HixlOp::Read, std::move(read), deadline).status.IsOk());
     EXPECT_TRUE(std::equal(std::begin(input), std::end(input), std::begin(output)));
     for (auto *arena : arenas) {
         EXPECT_TRUE(worker->UnregisterMemory(arena).IsOk());
@@ -556,9 +583,13 @@ TEST_F(HixlEndpointBatchTest, UncertainDeviceCompletionStopsAllFurtherSubmission
         HixlEndpointBatches group;
         group["192.0.2.1:30001"].segments = { { 1, 2, 1 } };
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        EXPECT_EQ(transport->Transfer(HixlOp::Write, group, deadline).GetCode(), K_RUNTIME_ERROR);
+        auto write = transport->Transfer(HixlOp::Write, group, deadline);
+        EXPECT_EQ(write.status.GetCode(), K_RUNTIME_ERROR);
+        EXPECT_FALSE(write.safeToRelease);
         EXPECT_TRUE(transport->IsQuarantined());
-        EXPECT_EQ(transport->Transfer(HixlOp::Read, group, deadline).GetCode(), K_NOT_READY);
+        auto read = transport->Transfer(HixlOp::Read, group, deadline);
+        EXPECT_EQ(read.status.GetCode(), K_NOT_READY);
+        EXPECT_TRUE(read.safeToRelease);
     }
     delete native;
 }
@@ -620,14 +651,14 @@ TEST_F(HixlEndpointBatchTest, BufferPoolReadsTemporarilyRegisterAndWritesRequire
     HixlEndpointBatches group;
     group["192.0.2.1:30001"].segments = { { 16, 100, 8 } };
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    EXPECT_EQ(transport->Transfer(HixlOp::Write, group, deadline).GetCode(), K_INVALID);
-    EXPECT_TRUE(transport->Transfer(HixlOp::Read, group, deadline).IsOk());
+    EXPECT_EQ(transport->Transfer(HixlOp::Write, group, deadline).status.GetCode(), K_INVALID);
+    EXPECT_TRUE(transport->Transfer(HixlOp::Read, group, deadline).status.IsOk());
     EXPECT_EQ(registrations, 1);
     EXPECT_EQ(releases, 1);
     ASSERT_TRUE(transport->RegisterMemory(reinterpret_cast<void *>(16), 16).IsOk());
-    EXPECT_TRUE(transport->Transfer(HixlOp::Write, group, deadline).IsOk());
+    EXPECT_TRUE(transport->Transfer(HixlOp::Write, group, deadline).status.IsOk());
     EXPECT_EQ(registrations, 2);
-    EXPECT_EQ(transport->Transfer(HixlOp::Read, group, HixlDeadline{}).GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(transport->Transfer(HixlOp::Read, group, HixlDeadline{}).status.GetCode(), K_RPC_DEADLINE_EXCEEDED);
 }
 }  // namespace
 }  // namespace transfer

@@ -583,11 +583,27 @@ Status WorkerRpcClient::InvokeDecreaseReference(const TransportRequestContext &c
 Status WorkerRpcClient::InvokeDecreaseReferences(const TransportRequestContext &context,
                                                  const std::vector<ShmKey> &shmIds, bool delayRelease)
 {
+    DecreaseReferenceRequest request;
+    request.set_delay_release(delayRelease);
+    return DecreaseReferences(context, shmIds, request);
+}
+
+Status WorkerRpcClient::ReleaseHixlWrites(const TransportRequestContext &context,
+                                          const std::vector<ShmKey> &shmIds, bool delayRelease)
+{
+    DecreaseReferenceRequest request;
+    request.set_delay_release(delayRelease);
+    request.set_release_hixl_write(true);
+    return DecreaseReferences(context, shmIds, request);
+}
+
+Status WorkerRpcClient::DecreaseReferences(const TransportRequestContext &context, const std::vector<ShmKey> &shmIds,
+                                           DecreaseReferenceRequest &request)
+{
     CHECK_FAIL_RETURN_STATUS(IsAlive(), K_RPC_UNAVAILABLE,
                              "Routed worker RPC client is not initialized");
     CHECK_FAIL_RETURN_STATUS(!context.clientId.empty(), K_INVALID, "DecreaseReference client ID must not be empty");
     CHECK_FAIL_RETURN_STATUS(!shmIds.empty(), K_INVALID, "DecreaseReference shm IDs must not be empty");
-    DecreaseReferenceRequest request;
     request.set_client_id(context.clientId);
     for (const auto &shmId : shmIds) {
         CHECK_FAIL_RETURN_STATUS(!shmId.Empty(), K_INVALID, "DecreaseReference shm ID must not be empty");
@@ -596,7 +612,6 @@ Status WorkerRpcClient::InvokeDecreaseReferences(const TransportRequestContext &
     request.set_token(context.token);
     request.set_tenant_id(context.tenantId);
     request.set_is_routed(true);
-    request.set_delay_release(delayRelease);
     int32_t rpcTimeout;
     RETURN_IF_NOT_OK(GetRpcTimeout(channelConfig_.timeout_ms, rpcTimeout));
     RpcOptions options;

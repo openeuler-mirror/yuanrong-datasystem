@@ -17,11 +17,13 @@
 
 #include <tbb/concurrent_hash_map.h>
 #include <chrono>
+#include <future>
 #include <limits>
 #include <thread>
 
 #include "ut/common.h"
 #include "datasystem/common/object_cache/object_ref_info.h"
+#include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/string_intern/string_ref.h"
 #include "datasystem/common/util/random_data.h"
@@ -428,6 +430,145 @@ TEST_F(ObjRefTableTest, ForwardedReadersUseOrdinaryCountedReferences)
     EXPECT_FALSE(alive.expired());
     DS_ASSERT_OK(table.RemoveShmUnit(client, id));
     EXPECT_TRUE(alive.expired());
+}
+
+TEST_F(ObjRefTableTest, LostWriterAndOrphanedWriteUseTheUbReleaseDelay)
+{
+    using Clock = std::chrono::steady_clock;
+    object_cache::SharedMemoryRefTable table;
+    const auto client = ClientKey::Intern("writer");
+    for (bool registered : { true, false }) {
+        auto released = std::make_shared<std::promise<Clock::time_point>>();
+        auto result = released->get_future();
+        auto unit = std::shared_ptr<ShmUnit>(new ShmUnit(), [released](ShmUnit *ptr) {
+            delete ptr;
+            released->set_value(Clock::now());
+        });
+        const auto id = ShmKey::Intern(registered ? "bound-write" : "orphan-write");
+        unit->id = id;
+        table.AddShmUnit(client, unit);
+        if (registered) {
+            table.InitShmRefForClient(client, true);
+        }
+        object_cache::TbbMemoryClientRefTable::const_accessor accessor;
+        table.ClientTableGetOrInsert(client, accessor, true);
+        DS_ASSERT_OK(table.PinHixlWrites(accessor, { unit }, 30'000));
+        accessor.release();
+        unit.reset();
+        EXPECT_EQ(table.CompleteHixlWrites("other-tenant", client, { id }).GetCode(), K_NOT_AUTHORIZED);
+        EXPECT_EQ(table.CompleteHixlWrites("", ClientKey::Intern("other"), { id }).GetCode(), K_NOT_AUTHORIZED);
+        table.FlushMaybeExpiredQueue(0);
+        EXPECT_TRUE(table.ContainsShmUnit(id));
+        const auto start = Clock::now();
+        if (registered) {
+            table.FlushMaybeExpiredQueue(UINT64_MAX);
+            EXPECT_TRUE(table.ContainsShmUnit(id));
+            DS_ASSERT_OK(table.RemoveClient(client));
+        } else {
+            table.FlushMaybeExpiredQueue(UINT64_MAX);
+        }
+        EXPECT_FALSE(table.ContainsShmUnit(id));
+        EXPECT_EQ(table.CompleteHixlWrites("", client, { id }, [] { return Status::OK(); }).GetCode(), K_NOT_FOUND);
+        DS_ASSERT_OK(table.CompleteHixlWrites("", client, { id }));
+        ASSERT_EQ(result.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+        EXPECT_GE(result.get() - start, std::chrono::milliseconds(DEFAULT_SHM_DELAY_RELEASE_MS));
+    }
+}
+
+TEST_F(ObjRefTableTest, WriterDisconnectClaimsOnlyItsOwnPins)
+{
+    object_cache::SharedMemoryRefTable table;
+    auto pin = [&](const ClientKey &writer, const ShmKey &id) {
+        auto unit = std::make_shared<ShmUnit>();
+        unit->id = id;
+        table.AddShmUnit(writer, unit);
+        object_cache::TbbMemoryClientRefTable::const_accessor accessor;
+        table.ClientTableGetOrInsert(writer, accessor, true);
+        return table.PinHixlWrites(accessor, { unit }, 30'000);
+    };
+    auto first = ClientKey::Intern("disconnecting");
+    auto second = ClientKey::Intern("publishing");
+    auto a = ShmKey::Intern("a");
+    auto b = ShmKey::Intern("b");
+    DS_ASSERT_OK(pin(first, a));
+    DS_ASSERT_OK(pin(second, b));
+    DS_ASSERT_OK(table.RemoveClient(first));
+    EXPECT_EQ(table.CompleteHixlWrites("", first, { a }, [] { return Status::OK(); }).GetCode(), K_NOT_FOUND);
+    DS_ASSERT_OK(table.CompleteHixlWrites("", second, { b }, [] { return Status::OK(); }));
+    table.FlushMaybeExpiredQueue(UINT64_MAX);
+    EXPECT_FALSE(table.ContainsShmUnit(b));
+}
+
+TEST_F(ObjRefTableTest, RoutedWritePublicationClaimsOnlyPendingAllocations)
+{
+    object_cache::SharedMemoryRefTable table;
+    const auto writer = ClientKey::Intern("writer");
+    auto unit = std::make_shared<ShmUnit>();
+    unit->id = ShmKey::Intern("pending");
+    const auto id = unit->GetId();
+    table.AddShmUnit(writer, unit);
+    object_cache::TbbMemoryClientRefTable::const_accessor accessor;
+    table.ClientTableGetOrInsert(writer, accessor, true);
+    DS_ASSERT_OK(table.PinHixlWrites(accessor, { unit }, 30000));
+    accessor.release();
+    std::weak_ptr<ShmUnit> alive = unit;
+    unit.reset();
+    int publishes = 0;
+    auto publish = [&] {
+        ++publishes;
+        EXPECT_FALSE(alive.expired());
+        return Status(K_RUNTIME_ERROR, "publish failed");
+    };
+    EXPECT_EQ(table.CompleteHixlWrites("", writer, { id, ShmKey::Intern("unknown") }, publish).GetCode(),
+              K_NOT_FOUND);
+    EXPECT_EQ(publishes, 0);
+    EXPECT_EQ(table.CompleteHixlWrites("", writer, { id }, publish).GetCode(), K_RUNTIME_ERROR);
+    EXPECT_EQ(publishes, 1);
+    EXPECT_TRUE(alive.expired());
+    DS_ASSERT_OK(table.CompleteHixlWrites("", writer, { id }));
+}
+
+TEST_F(ObjRefTableTest, ReconciliationRecoversLateCreateAfterLostReply)
+{
+    object_cache::SharedMemoryRefTable table;
+    const auto writer = ClientKey::Intern("writer");
+    const auto id = ShmKey::Intern("late-create");
+    DS_ASSERT_OK(table.CompleteHixlWrites("", writer, { id }));
+    table.InitShmRefForClient(writer, true);
+    auto unit = std::make_shared<ShmUnit>();
+    unit->id = id;
+    table.AddShmUnit(writer, unit);
+    object_cache::TbbMemoryClientRefTable::const_accessor accessor;
+    table.ClientTableGetOrInsert(writer, accessor);
+    DS_ASSERT_OK(table.PinHixlWrites(accessor, { unit }, 30000));
+    accessor.release();
+    table.FlushMaybeExpiredQueue(UINT64_MAX);
+    std::vector<ShmKey> candidates;
+    table.ReconcileClientShmRefs(writer, {}, candidates);
+    ASSERT_EQ(candidates, std::vector<ShmKey>{ id });
+    EXPECT_TRUE(table.ContainsShmUnit(id));
+    table.ReleaseConfirmedHixlWrites(writer, { id });
+    table.ReconcileClientShmRefs(writer, { id }, candidates);
+    EXPECT_FALSE(table.ContainsShmUnit(id));
+    EXPECT_EQ(table.CompleteHixlWrites("", writer, { id }, [] { return Status::OK(); }).GetCode(), K_NOT_FOUND);
+}
+
+TEST_F(ObjRefTableTest, RoutedWritePinRollsBackOnlyNewAllocations)
+{
+    object_cache::SharedMemoryRefTable table;
+    auto first = std::make_shared<ShmUnit>();
+    first->id = ShmKey::Intern("in-flight");
+    auto second = std::make_shared<ShmUnit>();
+    second->id = ShmKey::Intern("new");
+    auto writer = ClientKey::Intern("writer");
+    object_cache::TbbMemoryClientRefTable::const_accessor accessor;
+    table.ClientTableGetOrInsert(writer, accessor, true);
+    DS_ASSERT_OK(table.PinHixlWrites(accessor, { first }, 30000));
+    EXPECT_EQ(table.PinHixlWrites(accessor, { nullptr, second, first }, 30000).GetCode(), K_DUPLICATED);
+    DS_ASSERT_OK(table.PinHixlWrites(accessor, { second }, 30000));
+    EXPECT_EQ(table.PinHixlWrites(accessor, { first }, 30000).GetCode(), K_DUPLICATED);
+    accessor.release();
+    DS_ASSERT_OK(table.CompleteHixlWrites("", writer, { first->GetId(), second->GetId() }));
 }
 
 TEST_F(ObjRefTableTest, ObjRefInfoUniqBranchTest)

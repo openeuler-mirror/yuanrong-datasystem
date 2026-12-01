@@ -1,13 +1,13 @@
 yr.datasystem.hetero_client.HeteroClient
 ========================================
 
-.. py:class:: yr.datasystem.hetero_client.HeteroClient(host, port, connect_timeout_ms=9000, token="", client_public_key="", client_private_key="", server_public_key="", access_key="", secret_key="", tenant_id="", req_timeout_ms=0, *, enable_local_cache=True, data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE)
+.. py:class:: yr.datasystem.hetero_client.HeteroClient(host="", port=0, connect_timeout_ms=9000, token="", client_public_key="", client_private_key="", server_public_key="", access_key="", secret_key="", tenant_id="", req_timeout_ms=0, *, enable_local_cache=True, data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE, service_discovery=None)
 
     异构对象客户端。Ascend 传输类型由 ``DS_ASCEND_TRANSFER_TYPE`` 指定，初始化不要求已绑定 NPU。
 
     参数：
-        - **host** (str) - 数据系统 Worker 的主机 IP 地址。
-        - **port** (int) - 数据系统 Worker 的端口号。
+        - **host** (str) - 数据系统 Worker 的主机 IP 地址。传入 ``service_discovery`` 时可省略，默认为 ``""`` 。
+        - **port** (int) - 数据系统 Worker 的端口号。传入 ``service_discovery`` 时可省略，默认为 ``0`` 。
         - **connect_timeout_ms** (int) - 客户端连接和请求超时时间，单位为毫秒。默认值： ``9000`` 。
         - **token** (str) - 客户端认证令牌。默认值： ``""`` 。
         - **client_public_key** (str) - 用于 curve 认证的客户端公钥。默认值： ``""`` 。
@@ -17,11 +17,28 @@ yr.datasystem.hetero_client.HeteroClient
         - **secret_key** (str) - AK/SK 授权的密钥。默认值： ``""`` 。
         - **tenant_id** (str) - 租户 ID。默认值： ``""`` 。
         - **req_timeout_ms** (int) - 请求超时时间，单位为毫秒。当 req_timeout_ms<=0 时，req_timeout_ms 与 connect_timeout_ms 相同。默认值： ``0`` 。
-        - **enable_local_cache** (bool) - 只能按名称传入。为 True 时优先使用绑定 Worker，为 False 时直接路由；两种 HIXL 模式均要求绑定。
-        - **data_placement_policy** (DataPlacementPolicy) - 只能按名称传入。决定需要路由的写入放在哪个 Worker，包括首选 Worker 不可用时的回退写入；不决定传输后端。
+        - **enable_local_cache** (bool) - 只能按名称传入。控制普通对象操作是否优先使用绑定 Worker，默认为 ``True`` 。HCCS 读和异步写走绑定 Worker。
+        - **data_placement_policy** (DataPlacementPolicy) - 只能按名称传入。同步 HCCS 写按 key 选择目标 Worker，不受 ``enable_local_cache`` 影响。默认 ``PREFERRED_SAME_NODE`` 优先写同节点，无可用同机 Worker 时回退到哈希环。``REQUIRED_SAME_NODE`` 只允许同机写入，无可用同机 Worker 时返回错误。``PREFERRED_META_OWNER`` 优先写各 key 的元数据所属节点。若拓扑未提供同机候选，已建立的绑定 SHM 通道也可用于确认本机身份。FabricMem 同机传输仍使用 HiXL。
+        - **service_discovery** (ServiceDiscovery | CoordinatorServiceDiscovery) - 只能按名称传入。用于选择绑定 Worker，传入前须调用其 ``init()`` 方法。默认为 ``None`` ，此时须提供 ``host`` 和 ``port`` 。
 
     输出：
         HeteroClient
+
+    **通过 Coordinator 发现 Worker 并配置元数据亲和写入**
+
+    .. code-block:: python
+
+        from yr.datasystem.hetero_client import HeteroClient
+        from yr.datasystem.kv_client import DataPlacementPolicy
+        from yr.datasystem.service_discovery import CoordinatorServiceDiscovery, CoordinatorServiceDiscoveryOptions
+
+        options = CoordinatorServiceDiscoveryOptions()
+        options.service_address = "127.0.0.1:17471"
+        discovery = CoordinatorServiceDiscovery(options)
+        discovery.init()
+        client = HeteroClient(service_discovery=discovery,
+                              data_placement_policy=DataPlacementPolicy.PREFERRED_META_OWNER)
+        client.init()
 
     **方法**：
 
@@ -36,7 +53,7 @@ yr.datasystem.hetero_client.HeteroClient
        * - :doc:`mget_h2d_from_multi_buffers <yr.datasystem.hetero_client.HeteroClient.mget_h2d_from_multi_buffers>`
          - 通过二维地址和大小列表将 host 对象直接写入多个 device buffer。
        * - :doc:`pre_register_device_memory <yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory>`
-         - 为 RH2D over HIXL HCCS 预注册后续 MGetH2D 使用的 device 目标内存。
+         - 为 HCCS 传输预注册设备内存，包括写入源内存和读回目标内存。
        * - :doc:`mset_d2h <yr.datasystem.hetero_client.HeteroClient.mset_d2h>`
          - 将 device 的数据写入到 host 中。
        * - :doc:`mset_d2h_from_multi_buffers <yr.datasystem.hetero_client.HeteroClient.mset_d2h_from_multi_buffers>`

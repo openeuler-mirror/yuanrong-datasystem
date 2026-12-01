@@ -20,12 +20,12 @@ openYuanrong datasystem 支持 RH2D over P2P-Transfer RoCE（RDMA over Converged
 2. 启动 Worker、初始化 SDK 前设置类型。SDK 可在绑定 NPU 前初始化，首次设备操作才使用设备 ID。类型不匹配或所需设备、依赖不可用时返回错误，不自动改用其他传输后端。
 3. Client 进程仅使用一个 NPU device id。Worker 可配置多个 device id，每个 device 初始化一个 HIXL engine。
 4. HCCS 场景要求构建产物包含 HIXL 支持，且使用的 `cann_hixl` 需支持 `comm_resource_config.listen_port`。构建时未发现 HIXL 头文件、`libcann_hixl.so` 或 `libmetadef.so`，将无法使用 `HCCS` 链路。
-5. HCCS 设备传输使用绑定模式（`enable_local_cache=True`）。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
+5. HCCS 下，HeteroClient 同步 `MSetD2H` 按 `data_placement_policy` 为每个 key 选 Worker，同一次调用可以同时写入本机和异机。默认策略优先本机；要按元数据归属放置，请选择 `PREFERRED_META_OWNER`。读请求由绑定 Worker 协调。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
 6. `HccsBufferPool`：在 Worker 的 `--ascend_hccs_buffer_pool` 与 Client 的 `DS_ASCEND_HCCS_BUFFER_POOL` 设置匹配的正数规格（如 `4:8`）。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HIXL；走 HIXL 写的源显存需预注册，读的目标显存可临时注册。
 7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 注册到所有 engine，也可只注册到分配它的 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
 8. 需要 HIXL 搬运的对象（FabricMem 全部对象、BufferPool 不走共享内存的对象）按目标 **engine endpoint** 合批，各调用一次 `TransferSync`。一次读可同时包含同机与跨机数据。`DS_HIXL_TRANSFER_THREAD_NUM` 控制 HIXL 并发线程数（默认 16，范围 1–64）。写入确认后才发布；设备完成状态不确定时停止请求、保留内存并重启 SDK，不能直接重写。
 9. 两种 HIXL 模式都要求 Worker 配置非空、无重复的 NPU 设备列表。设备或插件不可用时 Worker 不会报告就绪。
-10. 在两种 HCCS 模式下，每个 key 保存一段连续数据。`MSetD2H` 和 `MGetH2D` 分别按调用方提供的长度拼接和切分：例如可按 `[3,5]` 写入、按 `[4,4]` 读回。每个 key 的总字节数必须匹配。需要原分段的应用应自行保留长度，不能用 `GetMetaInfo` 查询这类 key 的写入分段。
+10. 在两种 HCCS 模式下，每个 key 保存一段连续数据。`MSetD2H` 和 `MGetH2D` 分别按调用方提供的长度拼接和切分：例如可按 `[3,5]` 写入、按 `[4,4]` 读回。每个 key 的总字节数必须匹配。可通过 `GetMetaInfo` 查询已发布对象的原始写入分段。
 11. SDK 向绑定 Worker 发一次 Get。绑定 Worker 向实际持有各副本的 Worker 取回数据范围和 engine 地址，再将每个对象与它的来源一起返回。配置的 ACL 运行时需能查询 SDK 的物理设备 ID，Worker 用它选取 engine。
 
 ## Client 无本地 Worker 的 Pipeline H2D

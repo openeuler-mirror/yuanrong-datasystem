@@ -27,6 +27,7 @@
 #include "datasystem/object/buffer.h"
 #undef private
 
+#include "datasystem/common/device/device_batch_copy_helper.h"
 #include "datasystem/common/object_cache/buffer_composer.h"
 #include "datasystem/common/object_cache/object_base.h"
 
@@ -141,6 +142,35 @@ DeviceBlobList MakeBlobList(std::initializer_list<uint64_t> sizes)
     return list;
 }
 }  // namespace
+
+TEST(BufferComposerTest, DeviceReadDecodesEachObjectInAMixedBatch)
+{
+    uint64_t destination[4]{};
+    DeviceBlobList composed{ { { destination, 8 }, { destination + 1, 8 } } };
+    DeviceBlobList flat{ { { destination + 2, 16 } } };
+    OwnedBuffer composedOwner, flatOwner;
+    auto withPrefix = composedOwner.Make(64 + 16);
+    auto withoutPrefix = flatOwner.Make(16);
+    ASSERT_TRUE(ComposeBufferDataRefs({ &composed }, { withPrefix }, 64).IsOk());
+    *static_cast<uint64_t *>(withoutPrefix->MutableData()) = 1;
+    DeviceBatchCopyHelper copy;
+    auto prepare = [&] {
+        return copy.PrepareRefs({ &flat, &composed }, { withoutPrefix.get(), withPrefix.get() },
+                                MemcpyKind::HOST_TO_DEVICE, HostBufferLayout::DEVICE_READ);
+    };
+    ASSERT_TRUE(prepare().IsOk());
+    auto *base = static_cast<uint8_t *>(withPrefix->MutableData());
+    EXPECT_EQ(copy.srcList, (std::vector<void *>{ withoutPrefix->MutableData(), base + 64, base + 72 }));
+    EXPECT_EQ(copy.dataSizeList, (std::vector<size_t>{ 16, 8, 8 }));
+    composed.blobs.back().size = 7;
+    EXPECT_TRUE(prepare().IsError());
+    static_cast<uint64_t *>(withPrefix->MutableData())[3] = 79;
+    EXPECT_TRUE(prepare().IsError());
+    composed.blobs.back().size = 8;
+    static_cast<uint64_t *>(withPrefix->MutableData())[3] = 80;
+    static_cast<uint64_t *>(withPrefix->MutableData())[2] = 81;
+    EXPECT_TRUE(prepare().IsError());
+}
 
 TEST(BufferComposerTest, ComposeBufferDataRefsWritesPrefixForSingleObject)
 {

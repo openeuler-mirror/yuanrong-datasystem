@@ -167,10 +167,11 @@ Status Routing::SelectWorkerFromCandidates(const std::vector<HostPort> &candidat
 Status Routing::SelectWorkers(const std::vector<std::string> &keys, DataPlacementPolicy policy,
                               WorkerAccessAction action,
                               std::unordered_map<HostPort, std::vector<std::string>> &groups,
-                              const std::vector<HostPort> &exclude)
+                              const std::vector<HostPort> &exclude, const std::string &keyPrefix,
+                              const HostPort *confirmedLocalWorker)
 {
     CHECK_FAIL_RETURN_STATUS(initialized_.load(), K_NOT_READY, "Routing is not initialized");
-    return router_->SelectWorkers(keys, policy, action, groups, exclude);
+    return router_->SelectWorkers(keys, policy, action, groups, exclude, keyPrefix, confirmedLocalWorker);
 }
 
 Status Routing::SelectFailoverWorker(DataPlacementPolicy policy, WorkerAccessAction action, HostPort &worker,

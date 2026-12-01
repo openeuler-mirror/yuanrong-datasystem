@@ -668,15 +668,21 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   and moves the selected Buffer owners instead of deep-copying `DeviceBlobList::blobs`; async calls build the same
   views from `AsyncMSetD2HState`'s owning copy. The D2H composer and ACL/CUDA resource managers consume these refs,
   while local/remote `MultiPublish` serializes protobuf `blob_sizes` directly from them with pre-reserved
-  `RepeatedField` capacity on the ordinary D2H path. HCCS device I/O requires bound placement. Writes target the
-  bound Worker. SDK constructors have no device-transfer enable switch. SDK init parses `DS_ASCEND_TRANSFER_TYPE`
+  `RepeatedField` capacity on the ordinary D2H path. Synchronous HCCS writes group keys by placement and run
+  independent Worker groups concurrently under the request deadline. Placement hashes the tenant-qualified key
+  (token tenant from registration, otherwise request or client tenant), while RPCs keep the raw key.
+  Synchronous HCCS placement is independent of enableLocalCache. If topology supplies no same-node candidates,
+  a bound SHM channel establishes locality for either same-node policy, including FabricMem (still HiXL I/O).
+  HCCS writes retain membership and connection filters but ignore UB port isolation. MultiPublish keeps original
+  request indexes through NX skips and retries so each key retains its own blob sizes.
+  Asynchronous writes and read coordination use the bound Worker. SDK constructors have no device-transfer enable switch. SDK init parses `DS_ASCEND_TRANSFER_TYPE`
   without binding an NPU; device I/O checks the requested type against the bound Worker's effective type
   from registration, including after reconnect. An unspecified type can use RoCE on an NPU when advertised.
   On a device Get the bound Worker obtains remote ranges and endpoints through its existing
   worker-to-worker Get flow. One response maps each range to the source table. HCCS stores contiguous bytes;
   only the SDK walks the current call's lengths for gather/scatter.
   The write and read splits may differ if their totals match. MultiCreate and Get associate each range with
-  the engine exposing its arena. MultiCreate indexes paired endpoint and registration-epoch arrays on the bound
+  the engine exposing its arena. MultiCreate indexes paired endpoint and registration-epoch arrays on the selected data
   Worker; Get indexes sources that also identify the Worker to which each read reference must be returned.
   Owner-only FabricMem can use multiple endpoints on a single Worker within
   one request; SDKs consume the response table, not the worker's registration policy. BufferPool copies local objects
@@ -686,11 +692,11 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   Only the HIXL engines consume the relay-pool specification. FabricMem and BufferPool transfers not using SHM
   group descriptors by **target engine endpoint**. `MultiPublish` follows the confirmed copy in both paths.
 - Python exposes both ETCD-backed `ServiceDiscovery` and coordinator-backed `CoordinatorServiceDiscovery`. When a
-  `KVClient` is constructed with either discovery wrapper, the Python layer passes the native `IServiceDiscovery`
-  object from the wrapper's public `native_discovery` property into the pybind `KVClient` constructor so the C++
+  `KVClient` or `HeteroClient` is constructed with either discovery wrapper, the Python layer passes the native `IServiceDiscovery`
+  object from the wrapper's public `native_discovery` property into the native client constructor so the C++
   `ObjectClientImpl` owns initial worker selection and later route rediscovery through
   `ConnectOptions.serviceDiscovery`. Python callers must call `service_discovery.init()` before constructing
-  `KVClient`. Ordinary requests can route to discovered Workers.
+  the client. Ordinary requests can route to discovered Workers.
 - Ascend `MSetD2H` can opt into bounded Direct descriptor parallelism with `DS_D2H_PARALLEL_WORKER_NUM>1`.
   Object-level FFTS parallelism defaults to four workers for requests meeting `DS_D2H_FFTS_PARALLEL_MIN_BYTES`
   (default 48 MiB), and

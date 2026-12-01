@@ -1035,6 +1035,8 @@ Status WorkerOCServiceImpl::MultiPublish(const MultiPublishReqPb &req, MultiPubl
         "validate worker state failed");
     auto clientId = ClientKey::Intern(req.client_id());
     RETURN_IF_NOT_OK(multiPublishProc_->MultiPublish(req, resp, payloads, clientId));
+    // HiXL counts completed DMA bytes at the engine. Shared-memory IDs here carry no URMA/TCP payload.
+    RETURN_OK_IF_TRUE(req.hixl_write_complete());
     const bool clientShmEnabled = WorkerOcServiceCrudCommonApi::ClientShmEnabled(clientId);
     RecordMultiPublishTransportMetrics(req, payloadBytes, clientShmEnabled);
     if (req.auto_release_memory_ref()) {
@@ -2473,6 +2475,13 @@ Status WorkerOCServiceImpl::DecreaseReference(const DecreaseReferenceRequest &re
     shmIds.reserve(req.object_keys().size());
     std::transform(req.object_keys().begin(), req.object_keys().end(), std::back_inserter(shmIds),
                    [](const auto &key) { return ShmKey::Intern(key); });
+    if (req.release_hixl_write()) {
+        BthreadReadGuard noRecon;
+        RETURN_IF_NOT_OK(ValidateWorkerStateForRequest(
+            noRecon, GetRequestContext()->reqTimeoutDuration.CalcRemainingTime()));
+        return memoryRefTable_->CompleteHixlWrites(tenantId, ClientKey::Intern(req.client_id()), shmIds, {},
+                                                   req.delay_release());
+    }
     auto rc = DecreaseMemoryRef(ClientKey::Intern(req.client_id()), shmIds, req.delay_release());
     if (rc.IsError()) {
         resp.mutable_error()->set_error_code(rc.GetCode());
@@ -2508,6 +2517,11 @@ Status WorkerOCServiceImpl::ReconcileShmRef(const ReconcileShmRefReqPb &req, Rec
     std::transform(req.confirmed_expired_shm_ids().begin(), req.confirmed_expired_shm_ids().end(),
                    std::back_inserter(confirmedExpiredShmIds), [](const auto &shmId) { return ShmKey::Intern(shmId); });
     std::vector<ShmKey> maybeExpiredShmIds;
+    if (!confirmedExpiredShmIds.empty() && transfer::UsesHixl(transfer::WorkerAscendType())) {
+        CHECK_FAIL_RETURN_STATUS(tenantId == authTenantId, K_NOT_AUTHORIZED,
+                                 "HIXL reconciliation requires the registered tenant");
+        memoryRefTable_->ReleaseConfirmedHixlWrites(clientId, confirmedExpiredShmIds);
+    }
     memoryRefTable_->ReconcileClientShmRefs(clientId, confirmedExpiredShmIds, maybeExpiredShmIds);
     for (const auto &shmId : maybeExpiredShmIds) {
         resp.add_maybe_expired_shm_ids(shmId);

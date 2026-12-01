@@ -915,6 +915,7 @@ public:
     int setInvokeCount = 0;
     int multiCreateInvokeCount = 0;
     int multiSetInvokeCount = 0;
+    Status decreaseReferenceStatus;
     int decreaseReferenceInvokeCount = 0;
     Status createInvokeStatus = Status::OK();
     Status setInvokeStatus = Status::OK();
@@ -1065,7 +1066,7 @@ protected:
     {
         ++decreaseReferenceInvokeCount;
         invokedDecreaseReferenceRequest = request;
-        return Status::OK();
+        return decreaseReferenceStatus;
     }
 };
 
@@ -9227,6 +9228,22 @@ TEST(ShmTransporterTest, RejectsInvalidUnaryWorkerOcResponseIndex)
     std::vector<RpcMessage> payloads;
 
     EXPECT_EQ(ShmTransporter::ValidateShmResponse(response, payloads, 1).GetCode(), K_RUNTIME_ERROR);
+}
+
+TEST(HccsBoundClientTest, WriteCleanupUsesTheAllocationIdentityAndDmaOutcome)
+{
+    ApiDeadlineGuard deadline(1000);
+    AuthBoundaryWorkerRpcClient rpc(MakeSignature());
+    const auto context = MakeRequestContext();
+    for (bool uncertain : { false, true }) {
+        ASSERT_TRUE(rpc.ReleaseHixlWrites(context, { ShmKey::Intern("write-id") }, uncertain).IsOk());
+        const auto &req = rpc.invokedDecreaseReferenceRequest;
+        EXPECT_TRUE(req.release_hixl_write());
+        EXPECT_EQ(req.delay_release(), uncertain);
+        EXPECT_EQ(req.client_id(), context.clientId);
+        ASSERT_EQ(req.object_keys_size(), 1);
+        EXPECT_EQ(req.object_keys(0), "write-id");
+    }
 }
 
 TEST(HccsBoundClientTest, OnlyBufferPoolWithTheBoundShmChannelUsesLocalCopy)

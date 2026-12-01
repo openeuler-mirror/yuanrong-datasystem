@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cerrno>
 #include <limits>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
+#include "datasystem/common/util/strings_util.h"
 
 namespace datasystem {
 namespace transfer {
@@ -43,6 +45,12 @@ int32_t RemainingMs(HixlDeadline deadline)
     return static_cast<int32_t>(std::clamp<int64_t>(ms, 0, INT32_MAX));
 }
 
+Status EndpointError(const char *operation, const std::string &ip, int error)
+{
+    return Status(K_RUNTIME_ERROR, FormatString("HIXL endpoint %s failed on %s, errno=%d (%s)", operation, ip,
+                                                error, StrErr(error)));
+}
+
 Status LocalPort(const std::string &ip, uint16_t &port)
 {
     sockaddr_in address{};
@@ -51,13 +59,23 @@ Status LocalPort(const std::string &ip, uint16_t &port)
                                  && address.sin_addr.s_addr != htonl(INADDR_ANY),
                              K_INVALID, "HIXL endpoint requires a concrete local IPv4 address");
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    CHECK_FAIL_RETURN_STATUS(fd >= 0, K_RUNTIME_ERROR, "Cannot create HIXL endpoint socket");
-    Raii closeFd([fd] { close(fd); });
+    if (fd < 0) {
+        return EndpointError("socket", ip, errno);
+    }
+    Raii closeFd([fd, &ip] {
+        if (close(fd) != 0) {
+            const int error = errno;
+            LOG(WARNING) << EndpointError("close", ip, error);
+        }
+    });
     socklen_t size = sizeof(address);
-    CHECK_FAIL_RETURN_STATUS(bind(fd, reinterpret_cast<sockaddr *>(&address), size) == 0, K_RUNTIME_ERROR,
-                             FormatString("Cannot bind HIXL endpoint on %s; the address must be local", ip));
-    CHECK_FAIL_RETURN_STATUS(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size) == 0,
-                             K_RUNTIME_ERROR, "Cannot obtain HIXL local endpoint port");
+    auto *socketAddr = static_cast<sockaddr *>(static_cast<void *>(&address));
+    if (bind(fd, socketAddr, size) != 0) {
+        return EndpointError("bind", ip, errno);
+    }
+    if (getsockname(fd, socketAddr, &size) != 0) {
+        return EndpointError("getsockname", ip, errno);
+    }
     port = ntohs(address.sin_port);
     return Status::OK();
 }
@@ -309,7 +327,8 @@ Status HixlTransferExecutor::UnregisterMemory(void *address)
     return Status::OK();
 }
 
-Status HixlTransferExecutor::CheckAndConnect(const HixlTransferTask &task, std::unique_lock<std::timed_mutex> &lease)
+Status HixlTransferExecutor::CheckAndConnect(const HixlTransferTask &task,
+                                             std::shared_lock<std::shared_timed_mutex> &lease)
 {
     Connection *connection;
     {
@@ -320,10 +339,25 @@ Status HixlTransferExecutor::CheckAndConnect(const HixlTransferTask &task, std::
         }
         connection = slot.get();
     }
-    lease = std::unique_lock<std::timed_mutex>(connection->mutex, std::defer_lock);
-    CHECK_FAIL_RETURN_STATUS(lease.try_lock_until(task.deadline), K_RPC_DEADLINE_EXCEEDED,
-                             "HIXL connection wait expired");
-    if (connection->connected && task.registrationEpoch > connection->registrationEpoch) {
+    lease = std::shared_lock<std::shared_timed_mutex>(connection->mutex, std::defer_lock);
+    // Hold the shared lease through DMA. Reconnecting must wait for transfers on the old channel.
+    while (lease.try_lock_until(task.deadline)) {
+        if (connection->connected && connection->registrationEpoch >= task.registrationEpoch) {
+            return Status::OK();
+        }
+        lease.unlock();
+        RETURN_IF_NOT_OK(RefreshConnection(task, *connection));
+    }
+    RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "HIXL connection wait expired");
+}
+
+Status HixlTransferExecutor::RefreshConnection(const HixlTransferTask &task, Connection &connection)
+{
+    std::unique_lock<std::shared_timed_mutex> refresh(connection.mutex, std::defer_lock);
+    CHECK_FAIL_RETURN_STATUS(refresh.try_lock_until(task.deadline), K_RPC_DEADLINE_EXCEEDED,
+                             "HIXL refresh wait expired");
+    CHECK_FAIL_RETURN_STATUS(!quarantined_, K_NOT_READY, "HIXL transport quarantined");
+    if (connection.connected && task.registrationEpoch > connection.registrationEpoch) {
         // Fabric handles are exchanged on Connect. A lazily allocated tenant arena is invisible on an older channel.
         auto ms = RemainingMs(task.deadline);
         CHECK_FAIL_RETURN_STATUS(ms > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL connection refresh deadline expired");
@@ -333,16 +367,16 @@ Status HixlTransferExecutor::CheckAndConnect(const HixlTransferTask &task, std::
             quarantined_ = true;
             return Result(rc, vendor, "disconnect_engine");
         }
-        connection->connected = false;
+        connection.connected = false;
     }
-    if (!connection->connected) {
+    if (!connection.connected) {
         auto ms = RemainingMs(task.deadline);
         CHECK_FAIL_RETURN_STATUS(ms > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL connect deadline expired");
         uint32_t vendor = 0;
         auto rc = api_.connect_engine(engines_.begin()->second, View(task.endpoint), ms, &vendor);
         RETURN_IF_NOT_OK(Result(rc, vendor, "connect_engine"));
-        connection->connected = true;
-        connection->registrationEpoch = task.registrationEpoch;
+        connection.connected = true;
+        connection.registrationEpoch = task.registrationEpoch;
     }
     return Status::OK();
 }
@@ -358,7 +392,7 @@ bool HixlTransferExecutor::Covers(uintptr_t address, size_t bytes) const
     return offset <= it->second.bytes && bytes <= it->second.bytes - offset;
 }
 
-Status HixlTransferExecutor::TransferSync(const HixlTransferTask &task)
+HixlTransferResult HixlTransferExecutor::TransferSync(const HixlTransferTask &task)
 {
     auto remaining = RemainingMs(task.deadline);
     CHECK_FAIL_RETURN_STATUS(remaining > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL transfer deadline expired");
@@ -385,10 +419,10 @@ Status HixlTransferExecutor::TransferSync(const HixlTransferTask &task)
         }
         METRIC_ADD(read ? KvMetricId::HIXL_RH2D_READ_SUCCESS_BYTES : KvMetricId::HIXL_D2RH_WRITE_SUCCESS_BYTES, bytes);
     }
-    return Result(rc, vendor, "transfer_sync");
+    return { Result(rc, vendor, "transfer_sync"), rc == DS_HIXL_OK };
 }
 
-Status HixlTransferExecutor::TransferBufferPool(const HixlTransferTask &task)
+HixlTransferResult HixlTransferExecutor::TransferBufferPool(const HixlTransferTask &task)
 {
     std::vector<DsHixlRegisterMemoryRequest> missing;
     for (const auto &seg : task.segments) {
@@ -417,18 +451,18 @@ Status HixlTransferExecutor::TransferBufferPool(const HixlTransferTask &task)
     std::vector<DsHixlMemHandle> handles;
     handles.reserve(missing.size());
     uint32_t vendor = 0;
-    Status status;
+    HixlTransferResult transfer{ Status::OK() };
     for (const auto &region : missing) {
         DsHixlMemHandle handle = nullptr;
         auto rc = api_.register_memory(engine, &region, &handle, &vendor);
-        status = Result(rc, vendor, "temporary register_memory");
-        if (status.IsError()) {
+        transfer.status = Result(rc, vendor, "temporary register_memory");
+        if (transfer.status.IsError()) {
             break;
         }
         handles.push_back(handle);
     }
-    if (status.IsOk()) {
-        status = TransferSync(task);
+    if (transfer.status.IsOk()) {
+        transfer = TransferSync(task);
     }
     if (!quarantined_) {
         for (auto handle : handles) {
@@ -439,10 +473,10 @@ Status HixlTransferExecutor::TransferBufferPool(const HixlTransferTask &task)
             }
         }
     }
-    return status;
+    return transfer;
 }
 
-Status HixlTransferExecutor::Execute(const HixlTransferTask &task)
+HixlTransferResult HixlTransferExecutor::Execute(const HixlTransferTask &task)
 {
     std::shared_lock<std::shared_timed_mutex> lock(lifecycle_, std::defer_lock);
     CHECK_FAIL_RETURN_STATUS(lock.try_lock_until(task.deadline) && RemainingMs(task.deadline) > 0,
@@ -455,7 +489,7 @@ Status HixlTransferExecutor::Execute(const HixlTransferTask &task)
                                  K_INVALID, "Invalid HIXL descriptor");
     }
     RETURN_IF_NOT_OK(bind_(options_.devices.front()));
-    std::unique_lock<std::timed_mutex> connectionLease;
+    std::shared_lock<std::shared_timed_mutex> connectionLease;
     RETURN_IF_NOT_OK(CheckAndConnect(task, connectionLease));
     return options_.mode == HixlMode::FabricMem ? TransferSync(task) : TransferBufferPool(task);
 }

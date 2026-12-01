@@ -35,7 +35,7 @@ namespace client {
  * candidate: GET must not be denied by remote Worker UB isolation, SET must skip quarantined write targets, and
  * CONTROL preserves the behavior for callers that are neither a data-plane Get nor Set.
  */
-enum class WorkerAccessAction { GET, SET, CONTROL };
+enum class WorkerAccessAction { GET, SET, CONTROL, HCCS_SET };
 
 class IWorkerFilter {
 public:
