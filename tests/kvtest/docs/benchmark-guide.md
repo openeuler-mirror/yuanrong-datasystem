@@ -652,9 +652,9 @@ Client 直连远端 Worker 执行 Set（`remote_worker` 指定 Worker B 的注�
 Benchmark 模式在输出目录下生成简洁的聚合结果 `benchmark_phases.csv`：
 
 ```csv
-scope,round,operation,success,failures,elapsed_ms,qps,avg_ms,p50_ms,p99_ms,max_ms,throughput_mib_s,valid
-round,0,set,3276,0,505.323,6482.980,1.234,1.100,2.078,3.500,6482.980,true
-total,-1,set,16380,0,2526.615,6482.980,1.234,1.100,2.078,3.500,6482.980,true
+scope,round,operation,success,failures,elapsed_ms,qps,avg_ms,p50_ms,p99_ms,p99.9_ms,p99.99_ms,max_ms,throughput_mib_s,valid
+round,0,set,3276,0,505.323,6482.980,1.234,1.100,2.078,2.500,3.200,3.500,6482.980,true
+total,-1,set,16380,0,2526.615,6482.980,1.234,1.100,2.078,2.500,3.200,3.500,6482.980,true
 ```
 
 **字段说明：**
@@ -670,6 +670,8 @@ total,-1,set,16380,0,2526.615,6482.980,1.234,1.100,2.078,3.500,6482.980,true
 | `avg_ms` | 成功请求的平均延迟 |
 | `p50_ms` | 所有 Client 延迟样本合并后的 P50；使用 TDigest 近似计算 |
 | `p99_ms` | 所有 Client 延迟样本合并后的 P99；使用 TDigest 近似计算 |
+| `p99.9_ms` | 所有 Client 延迟样本合并后的 P99.9；长尾抖动主要看这一档 |
+| `p99.99_ms` | 所有 Client 延迟样本合并后的 P99.99；样本不足 1 万条时与 `max_ms` 接近 |
 | `max_ms` | 单次请求最大延迟 |
 | `throughput_mib_s` | 成功数据量除以相同的 `elapsed_ms`，按 1024² bytes/MiB 换算 |
 Set 的有效并发数取配置并发与成功数的较小值；无成功 Set 时 `elapsed_ms=0`。Create 失败仍计入
