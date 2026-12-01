@@ -248,8 +248,8 @@ run_test_case() {
     if [ -f "$local_dir/benchmark_phases.csv" ]; then
         if [ "$is_interface" -eq 1 ]; then
             local expected_header
-            expected_header="scope,round,operation,success,failures,elapsed_ms,qps,avg_ms,p50_ms,p99_ms,max_ms,"
-            expected_header+="throughput_mib_s,valid"
+            expected_header="scope,round,operation,success,failures,elapsed_ms,qps,avg_ms,p50_ms,p99_ms,p99.9_ms,p99.99_ms,"
+            expected_header+="max_ms,throughput_mib_s,valid"
             if [ "$(head -1 "$local_dir/benchmark_phases.csv")" != "$expected_header" ]; then
                 echo "  FAIL: unexpected aggregate CSV schema"
                 pass=false

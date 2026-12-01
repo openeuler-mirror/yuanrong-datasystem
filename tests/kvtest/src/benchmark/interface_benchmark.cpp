@@ -69,8 +69,8 @@ public:
           threadsPerClient_(threadsPerClient),
           measureSetBufferOnly_(measureSetBufferOnly)
     {
-        phases_ << "scope,round,operation,success,failures,elapsed_ms,qps,avg_ms,p50_ms,p99_ms,max_ms,"
-                   "throughput_mib_s,valid\n";
+        phases_ << "scope,round,operation,success,failures,elapsed_ms,qps,avg_ms,p50_ms,p99_ms,p99.9_ms,p99.99_ms,"
+                   "max_ms,throughput_mib_s,valid\n";
         clients_ << "round,operation,client_id,success,failures,elapsed_ms,qps,avg_ms,p99_ms,max_ms,"
                     "start_offset_us,valid\n";
     }
@@ -109,7 +109,7 @@ private:
         phases_ << std::fixed << std::setprecision(3) << scope << ',' << round << ',' << operation << ','
                 << result.successCount << ',' << result.failureCount << ',' << elapsedMs << ','
                 << CalcBenchmarkQps(result.successCount, elapsedMs) << ',' << pct.avg << ',' << pct.p50 << ','
-                << pct.p99 << ',' << pct.max << ',' << throughput << ','
+                << pct.p99 << ',' << pct.p999 << ',' << pct.p9999 << ',' << pct.max << ',' << throughput << ','
                 << (result.failureCount == 0 && result.successCount > 0 ? "true" : "false") << '\n';
     }
 
