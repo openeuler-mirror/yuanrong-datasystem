@@ -44,6 +44,8 @@
 namespace datasystem {
 namespace client {
 
+Status ValidateGetShmObject(const GetRspPb::ObjectInfoPb &info);
+
 class ShmFdChannel final : public IShmFdProvider {
 public:
     ShmFdChannel(std::shared_ptr<WorkerRpcClient> rpcClient, ShmFd socketFd, bool isScmTcp,
@@ -146,11 +148,6 @@ private:
                std::shared_ptr<std::atomic<bool>> scaleInDraining);
 
     Status RegisterReference(const ShmKey &shmId);
-
-    // Validates WorkerOCService Get response bounds (store_fd, offset/metadata/data/mmap_size, shm_id, mode).
-    // Extracted from BuildResult to keep that function within the codecheck 50-line limit.
-    Status ValidateObjectInfo(const GetRspPb::ObjectInfoPb &info, uint64_t &offset, uint64_t &metadataSize,
-                              uint64_t &dataSize, uint64_t &mmapSize) const;
 
     Status StartMaintenance();
 

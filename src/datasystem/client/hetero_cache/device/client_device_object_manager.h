@@ -161,7 +161,8 @@ public:
      * @param[in] enableHugeTlb The memory is enable huge tlb.
      * @return Status K_OK on success; the error code otherwise.
      */
-    Status MemCopyBetweenDevAndHost(const std::vector<H2DObjectView> &objects, bool enableHugeTlb);
+    Status MemCopyBetweenDevAndHost(const std::vector<H2DObjectView> &objects, bool enableHugeTlb,
+                                    HostBufferLayout layout = HostBufferLayout::COMPOSED);
 
     /**
      * @brief D2H view-based memory copy. Adapts non-owning D2HObjectView entries into pointer/reference
@@ -171,7 +172,8 @@ public:
      * @param[in] enableHugeTlb The memory is enable huge tlb.
      * @return Status K_OK on success; the error code otherwise.
      */
-    Status MemCopyBetweenDevAndHost(const std::vector<D2HObjectView> &objects, bool enableHugeTlb);
+    Status MemCopyBetweenDevAndHost(const std::vector<D2HObjectView> &objects, bool enableHugeTlb,
+                                    HostBufferLayout layout = HostBufferLayout::COMPOSED);
 
     /**
      * @brief Set the interrupt flag of the thread to true.

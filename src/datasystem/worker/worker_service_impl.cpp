@@ -29,6 +29,7 @@
 #include <utility>
 
 #include "datasystem/common/flags/flags.h"
+#include "datasystem/common/flags/ascend_transfer_config.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/log.h"
@@ -379,6 +380,10 @@ void WorkerServiceImpl::PopulateRegisterClientResponse(
     auto clientDeadTimeoutSec = std::min<uint64_t>(FLAGS_client_dead_timeout_s, FLAGS_node_timeout_s);
     rsp.set_client_dead_timeout_s(clientDeadTimeoutSec);
     rsp.set_enable_p2p_transfer(FLAGS_enable_p2p_transfer);
+    const auto ascendType = transfer::WorkerAscendType();
+    if (ascendType != transfer::AscendTransferType::NONE) {
+        rsp.set_ascend_transfer_type(transfer::AscendTransferName(ascendType));
+    }
     rsp.set_client_reconnect_wait_s(FLAGS_client_reconnect_wait_s);
     rsp.set_support_multi_shm_ref_count(supportMultiShmRefCount);
     LogSampler::Instance().PopulateConfigProto(rsp.mutable_log_sample_config());

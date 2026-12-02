@@ -77,6 +77,31 @@ constexpr uint64_t P2P_SUBSCRIBE_TIMEOUT_MS = 20000;
 constexpr uint32_t MAX_PUBLISH_SESSION_REBUILD_ATTEMPTS = 32;
 
 namespace {
+Status ValidateMultiCreateResponse(const MultiCreateReqPb &req, const MultiCreateRspPb &rsp, bool mapsShm)
+{
+    CHECK_FAIL_RETURN_STATUS(rsp.results_size() == req.data_size_size()
+                                 && (req.skip_check_existence() || rsp.exists_size() == rsp.results_size()),
+                             K_INVALID, "Incomplete MultiCreate response");
+    RETURN_OK_IF_TRUE(!mapsShm);
+    for (int i = 0; i < rsp.results_size(); ++i) {
+        const auto &item = rsp.results(i);
+        if (!req.skip_check_existence() && rsp.exists(i)) {
+            continue;
+        }
+#ifdef USE_URMA
+        if (IsUrmaEnabled() && item.has_urma_info()) {
+            continue;
+        }
+#endif
+        CHECK_FAIL_RETURN_STATUS(item.store_fd() > 0 && item.store_fd() <= INT_MAX && !item.shm_id().empty()
+                                     && item.offset() <= item.mmap_size() && item.offset() <= PTRDIFF_MAX
+                                     && item.metadata_size() <= item.mmap_size() - item.offset()
+                                     && req.data_size(i) <= item.mmap_size() - item.offset() - item.metadata_size(),
+                                 K_INVALID, "MultiCreate returned an invalid shared-memory region");
+    }
+    return Status::OK();
+}
+
 bool IsUrmaFallbackPayload(const std::shared_ptr<ObjectBufferInfo> &bufferInfo)
 {
     return bufferInfo->ubUrmaDataInfo != nullptr && !bufferInfo->ubDataSentByMemoryCopy;
@@ -127,13 +152,10 @@ void InitMultiPublishReq(const std::vector<std::shared_ptr<ObjectBufferInfo>> &b
                          const std::string &clientId, MultiPublishReqPb &req)
 {
     req.set_client_id(clientId);
-    req.set_ttl_second(param.ttlSecond);
+    param.ApplyTo(req);
     req.set_write_mode(static_cast<uint32_t>(bufferInfo[0]->objectMode.GetWriteMode()));
     req.set_consistency_type(static_cast<uint32_t>(bufferInfo[0]->objectMode.GetConsistencyType()));
-    req.set_existence(static_cast<::datasystem::ExistenceOptPb>(param.existence));
-    req.set_is_replica(param.isReplica);
     req.set_auto_release_memory_ref(!bufferInfo[0]->shmId.Empty());
-    req.set_return_local_published_indexes(param.returnLocalPublishedIndexes);
 }
 
 void LogClientWorkerRpcDone(const char *operation, size_t count, const char *path, uint64_t elapsedUs,
@@ -435,13 +457,21 @@ Status ClientWorkerRemoteApi::MultiCreate(bool skipCheckExistence, std::vector<M
         return WithRpcDiag(status, "MultiCreate", hostPort_);
     }
 
-    CHECK_FAIL_RETURN_STATUS(
-        createParams.size() == static_cast<size_t>(rsp.results().size()), K_INVALID,
-        FormatString("The length of objectKeyList (%zu) and dataSizeList (%zu) should be the same.",
-                     createParams.size(), rsp.results().size()));
+    const bool mapsShm = IsShmEnable() && CheckUseTransferForMultiCreateRsp(rsp, skipCheckExistence);
+    auto rc = ValidateMultiCreateResponse(req, rsp, mapsShm);
+    if (rc.IsError()) {
+        std::vector<ShmKey> allocated;
+        for (const auto &item : rsp.results()) {
+            if (!item.shm_id().empty()) {
+                allocated.push_back(ShmKey::Intern(item.shm_id()));
+            }
+        }
+        if (!allocated.empty()) {
+            LOG_IF_ERROR(DecreaseWorkerRef(allocated), "Release allocations after invalid MultiCreate response");
+        }
+        return rc;
+    }
     if (!skipCheckExistence) {
-        CHECK_FAIL_RETURN_STATUS(static_cast<size_t>(rsp.exists_size()) == createParams.size(), K_INVALID,
-                                 "The size of rspExists is not consistent with createParams");
         exists.assign(rsp.exists().begin(), rsp.exists().end());
     }
     PostMultiCreate(skipCheckExistence, rsp, createParams, useShmTransfer, point, version, exists);
@@ -480,7 +510,7 @@ Status ClientWorkerRemoteApi::PrepareGetUrmaBuffer(const GetParam &getParam, Get
                                                    std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle,
                                                    uint8_t *&ubBufferPtr, uint64_t &ubBufferSize)
 {
-    if (!IsUrmaEnabled() || IsShmEnable()) {
+    if (getParam.hixlPhysicalDevice >= 0 || !IsUrmaEnabled() || IsShmEnable()) {
         return Status::OK();
     }
     if (getParam.ubTotalSize > 0) {

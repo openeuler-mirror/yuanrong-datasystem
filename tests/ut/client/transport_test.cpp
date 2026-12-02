@@ -9229,6 +9229,78 @@ TEST(ShmTransporterTest, RejectsInvalidUnaryWorkerOcResponseIndex)
     EXPECT_EQ(ShmTransporter::ValidateShmResponse(response, payloads, 1).GetCode(), K_RUNTIME_ERROR);
 }
 
+TEST(HccsBoundClientTest, OnlyBufferPoolWithTheBoundShmChannelUsesLocalCopy)
+{
+    const HostPort local = MakeAddress(41), otherLocal("192.0.2.3", 1), remote("192.0.2.2", 1);
+    ConnectOptions options;
+    options.host = local.Host();
+    options.port = local.Port();
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    TransportLayerOptions binding;
+    binding.boundWorker = local;
+    client->transportLayer_ = std::make_unique<TransportLayer>(MakeSignature(), nullptr, 0, std::move(binding));
+    client->hixlOptions_ = transfer::HixlOptions{ transfer::HixlMode::BufferPool, true, {}, {}, "4:8" };
+    EXPECT_FALSE(client->UseShmForHccsTransfer(local));
+    client->transportLayer_->UpdateBoundWorkerShmCapability(true);
+    EXPECT_TRUE(client->UseShmForHccsTransfer(local));
+    EXPECT_FALSE(client->UseShmForHccsTransfer(otherLocal));
+    EXPECT_FALSE(client->UseShmForHccsTransfer(remote));
+    EXPECT_EQ(client->hixl_, nullptr);
+    client->hixlOptions_->mode = transfer::HixlMode::FabricMem;
+    EXPECT_FALSE(client->UseShmForHccsTransfer(local));
+    client->hixlOptions_->mode = transfer::HixlMode::BufferPool;
+    client->transportLayer_->UpdateBoundWorkerShmCapability(false);
+    EXPECT_FALSE(client->UseShmForHccsTransfer(local));
+}
+
+TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistration)
+{
+    const HostPort bound = MakeAddress(41);
+    DsHixlApi plugin{};
+    ConnectOptions options;
+    options.host = bound.Host();
+    options.port = bound.Port();
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    auto manager = std::make_shared<FakeDataPlaneManager>();
+    auto advisor = std::make_shared<TransportAdvisor>();
+    advisor->SetShmCandidateWorkers({ bound });
+    client->transportLayer_ = std::make_unique<TestTransportLayer>(manager, advisor);
+    client->workerApi_ = std::make_shared<object_cache::ClientWorkerRemoteApi>(bound);
+    client->listenWorker_ = std::make_shared<ListenWorker>(client->workerApi_, HeartbeatType::NO_HEARTBEAT);
+    client->hixlOptions_ = transfer::HixlOptions{ transfer::HixlMode::BufferPool, true, { 0 }, {}, "4:8" };
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+
+    ASSERT_TRUE(client->transportLayer_->IsSameHostWorker(bound));
+    ASSERT_FALSE(client->workerApi_->IsShmEnable());
+    EXPECT_FALSE(client->UseShmForHccsTransfer(bound));
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    std::vector<bool> exists;
+    EXPECT_EQ(client->MultiCreate({ "key" }, { 1 }, {}, false, buffers, exists, true).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(manager->rpcBuildCount, 0);
+    EXPECT_EQ(manager->transportBuildCount, 0);
+    EXPECT_TRUE(buffers.empty() || buffers.front() == nullptr);
+
+    // Stop at the worker allocation: the write must request a HIXL region without touching the device.
+    constexpr int32_t physicalDevice = 3;
+    const auto &hixl = *client->hixlOptions_;
+    client->hixl_ = std::shared_ptr<transfer::HixlSession>(
+        new transfer::HixlSession{ hixl, transfer::HixlTransport(hixl, plugin, {}), physicalDevice });
+    client->requestedAscendType_ = transfer::AscendTransferType::HCCS_BUFFER_POOL;
+    client->workerApi_->ascendTransferType_.store(client->requestedAscendType_);
+    std::shared_ptr<WorkerRpcClient> rpc;
+    ASSERT_TRUE(manager->GetOrCreateRpcClient(bound, rpc).IsOk());
+    auto worker = manager->lastRpcClient;
+    worker->multiCreateInvokeStatus = Status(K_OUT_OF_MEMORY, "No worker allocation available");
+    uint8_t byte = 0;
+    DeviceBlobList payload{ { { &byte, sizeof(byte) } }, 0 };
+    EXPECT_EQ(client->BondSetWithHixlTransport({ "key" }, { payload }, {}, nullptr).GetCode(), K_OUT_OF_MEMORY);
+    ASSERT_EQ(worker->invokedMultiCreateRequests.size(), 1u);
+    EXPECT_TRUE(worker->invokedMultiCreateRequests.front().has_physical_device_id());
+    EXPECT_EQ(worker->invokedMultiCreateRequests.front().physical_device_id(), physicalDevice);
+}
+
 TEST(ShmTransporterTest, RejectsDuplicateBatchWorkerOcResponseIndexes)
 {
     GetRspPb response;

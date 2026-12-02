@@ -86,8 +86,6 @@ def _ascend_configure_impl(repository_ctx):
     hixl_plugin_linkopts = []
     defines = []
     hixl_defines = []
-    hixl_srcs = []
-    hixl_hdrs = []
     hixl_deps = []
     hixl_plugin_targets = []
 
@@ -137,15 +135,14 @@ def _ascend_configure_impl(repository_ctx):
             "-Wl,--as-needed",
         ])
         hixl_defines.append("ASCEND_HIXL_AVAILABLE")
-        hixl_srcs.append("hixl_transport.cpp")
-        hixl_srcs.append("hixl_plugin_loader.cpp")
         hixl_deps.append(":hixl_plugin_sha256_header")
-        hixl_hdrs.extend([
-            "hixl_plugin_api.h",
-            "hixl_plugin_loader.h",
-            "hixl_transport.h",
-        ])
         hixl_plugin_targets.append("//src/datasystem/common/rdma/npu/plugin:libds_hixl_plugin.so")
+        adxl = repository_ctx.path(root + "/include/adxl/adxl_engine.h")
+        if adxl.exists and repository_ctx.path(lib_dir + "/libllm_datadist.so").exists:
+            adxl_header = repository_ctx.read(adxl)
+            if "MallocMem" in adxl_header and "FreeMem" in adxl_header:
+                hixl_defines.append("ASCEND_HIXL_FABRIC_MEM_AVAILABLE")
+                hixl_plugin_linkopts.append("-llm_datadist")
 
     if acl_rt.exists and "aclrtMemRetainAllocationHandle" in repository_ctx.read(acl_rt):
         defines.append("ASCEND_SUPPORT_FABRIC_MEM")
@@ -179,6 +176,8 @@ cc_library(
     name = "hixl_plugin_sdk",
     defines = {hixl_defines},
     hdrs = glob([
+        "ascend/include/adxl/**/*.h",
+        "ascend/include/adxl/**/*.hpp",
         "ascend/include/hixl/**/*.h",
         "ascend/include/hixl/**/*.hpp",
         "ascend/include/external/ge_common/**/*.h",
@@ -206,17 +205,13 @@ cc_library(
     repository_ctx.file(
         "ascend_config.bzl",
         """
-ASCEND_HIXL_SRCS = {hixl_srcs}
-ASCEND_HIXL_HDRS = {hixl_hdrs}
 ASCEND_HIXL_DEPS = {hixl_deps}
 ASCEND_HIXL_DEFINES = {hixl_defines}
 ASCEND_HIXL_PLUGIN_TARGETS = {hixl_plugin_targets}
 """.format(
             hixl_defines = _list(hixl_defines),
             hixl_deps = _list(hixl_deps),
-            hixl_hdrs = _list(hixl_hdrs),
             hixl_plugin_targets = _list(hixl_plugin_targets),
-            hixl_srcs = _list(hixl_srcs),
         ),
     )
 

@@ -128,9 +128,8 @@ sequenceDiagram
     Note over Manager,Transport: fork 后执行卸载再初始化
 ```
 
-`RemoteH2DManager` 根据 `remote_h2d_link_type` 选择 ROCE 或 HCCS。HCCS 编译可用时直接构造
-`HixlTransport`；编译期不可用时使用 `LOG(FATAL)`。当前还没有“编译时包含 HCCS，但部署环境缺少 HIXL
-运行时”的独立状态。
+`ascend_transfer_type=ROCE` 使用 `RemoteH2DManager`。`HccsFabricMem` 与 `HccsBufferPool`
+使用 `common/transfer/hixl` 的 `HixlTransport`；需要的插件不可用时返回初始化错误。
 
 初始化流程先启动心跳线程，再初始化 ACL 和 transport。卸载流程停止线程、清理通信与内存映射、执行
 `DisconnectAll`，最后执行 ACL finalize。fork 子进程复用同一套 `Uninit` 和 `Init` 流程。现有生命周期
@@ -466,9 +465,7 @@ public:
     Status GetInitStatus() const;
     Status ScatterBatch(P2pScatterEntry *entries, uint32_t size,
                         std::shared_ptr<RemoteH2DContext> context);
-    static Status SetRH2DLocalEndpointIp(const std::string &localIp);
-    static Status SetClientRemoteH2DConfig(bool enableRemoteH2D, uint32_t devId,
-                                           const std::string &localIp = "");
+    static Status InitClientRoce(int32_t device);
 };
 ```
 
@@ -696,12 +693,8 @@ sequenceDiagram
 加载结果。若失败发生在部分设备 engine 已创建之后，`HixlTransport` 先销毁本次已创建的 engine；
 `RemoteH2DManager` 再停止本次启动的线程并撤销 ACL 和通信资源，确保 `Init` 对调用方呈现全成功或全失败。
 
-错误传播不依赖构造函数返回值。Manager 构造函数把 `Init` 结果保存为进程内生命周期状态；启用 Remote H2D
-的客户端在首次获得设备号并调用 `SetClientRemoteH2DConfig` 后立即读取该状态，因此 `MGetH2D`、
-`PreRegisterDeviceMemory` 等首次 HCCS 操作直接返回初始化错误。Worker 在设置 HCCS 本地地址后、初始化共享
-内存前通过 Common/RDMA 内部 wrapper 显式读取该状态，失败则终止本次 Worker 启动。Manager 的 HCCS 公开
-操作入口还必须先检查该状态，作为遗漏初始化检查时的防御边界。普通 `HeteroClient::Init`、未启用 NPU 的
-Worker 和 ROCE 路径不触发 HIXL 插件加载。
+客户端在设备操作首次需要 HIXL engine 时返回插件加载或初始化错误。Worker 在共享内存分配前完成 HIXL 初始化，
+失败则终止启动。普通 `HeteroClient::Init`、未启用 NPU 的 Worker 和 RoCE 路径不触发 HIXL 插件加载。
 
 失败缓存与现有 ACL 插件 `call_once` 语义一致。进程运行期间替换插件或补装运行库不会触发原地重试，恢复
 方式是修复部署后重启进程，避免同一进程出现混合版本函数表。
@@ -842,9 +835,8 @@ flowchart TB
 
 `RemoteH2DManager::Init` 将线程启动、ACL 初始化、设备准备和 transport 初始化视为一个初始化事务。
 后续步骤失败时，只回滚本次成功启动的资源并返回原始错误。现有构造阶段“只记录初始化错误”的行为需要
-调整为保存 `initStatus_`。客户端的 `SetClientRemoteH2DConfig` 在配置提交后返回该状态；Worker 在共享内存
-初始化前通过内部 wrapper 返回该状态；所有 HCCS 操作入口先检查该状态。这样调用方可以感知 HCCS 不可用，
-且后台线程不会停留在半初始化状态。fork 子进程重建后覆盖 `initStatus_`，重建失败时后续操作一致失败。
+调整为保存 `initStatus_`。RoCE 客户端通过 `InitClientRoce` 读取该状态；Worker 在共享内存初始化前检查后端状态。
+fork 子进程重建后覆盖 `initStatus_`，重建失败时后续操作一致失败。
 
 错误语义如下：
 
@@ -856,7 +848,7 @@ flowchart TB
 | HIXL 初始化和运行操作失败 | `K_RUNTIME_ERROR` | 操作名、设备或远端上下文、厂商错误码 |
 | 调用参数不合法 | `K_INVALID` | 参数类别和合法范围 |
 
-任何 HCCS 初始化失败都不修改 `remote_h2d_link_type`，不创建部分可用状态，也不触发 ROCE 自动降级。
+任何 HIXL 初始化失败都不修改 `ascend_transfer_type`，不创建部分可用状态，也不触发 RoCE 自动降级。
 
 #### D5. 改造资源所有权与热路径边界（UseCase3、UseCase5）
 
@@ -944,9 +936,8 @@ CMake 与 Bazel 均建立独立插件共享目标，核心目标只能依赖 ABI
 
 ## 5. 对外参数与接口汇总
 
-本特性不新增或修改公开 SDK 接口、RPC/protobuf、Worker 命令行参数及用户环境变量。现有
-`remote_h2d_link_type=HCCS`、`DS_RH2D_LINK_TYPE` 和 `DS_HIXL_CS_ENABLE` 的配置入口与默认行为保持不变，
-因此不在本章重复列为变更项。
+插件加载不需要额外的开关。Worker 使用 `ascend_transfer_type`，SDK 使用 `DS_ASCEND_TRANSFER_TYPE`；
+配置和部署示例见 RH2D 最佳实践。
 
 ### 5.1 SDK 初始化参数
 

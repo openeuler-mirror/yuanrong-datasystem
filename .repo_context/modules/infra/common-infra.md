@@ -347,8 +347,8 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     H2D build switches. It uses CUDA Runtime API declarations when toolkit headers are available and builds as a no-op
     registration helper when they are absent; runtime calls remain dynamically loaded rather than linked to libcudart.
   - HCCS RH2D is compiled only when `cann_hixl` is found and its detected HIXL version is `8.5.2` or newer. Older
-    CANN/HIXL environments still build hetero and default ROCE paths, but `remote_h2d_link_type=HCCS` is not available
-    because `hixl_transport.cpp` is not compiled and `ASCEND_HIXL_AVAILABLE` is not defined. In supported builds,
+    CANN/HIXL environments still build hetero and default RoCE paths, but the HIXL modes are not available
+    because the production HIXL plugin loader is unavailable. In supported builds,
     `libdatasystem.so` and `libdatasystem_worker.so` contain only the versioned C ABI loader and opaque HIXL handles;
     `libds_hixl_plugin.so` is the leaf that links `libascendcl.so`, `libcann_hixl.so`, and `libmetadef.so`. The loader
     resolves that fixed-name plugin beside the calling core library, verifies its build-time SHA256, uses
@@ -356,17 +356,28 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     Selecting HCCS without a usable plugin fails RemoteH2D initialization; it does not fall back to ROCE. Worker startup
     propagates this failure before allocator initialization, and client configuration preserves it for the first HCCS
     operation. The plugin boundary does not apply to `transfer_engine`.
-  - `remote_h2d_link_type=HCCS` selects the HIXL transport. HIXL owns its protocol selection: without
+  - `ascend_transfer_type` and `DS_ASCEND_TRANSFER_TYPE` use the same case-sensitive parser (`ROCE`,
+    `HccsFabricMem`, `HccsBufferPool`). The two HIXL modes delegate network protocol selection to HIXL: without
     `HCCL_INTRA_ROCE_ENABLE`, Atlas A2 defaults to RoCE and Atlas A3 defaults to HCCS; setting the variable to `1`
-    forces RoCE. Data system passes `remote_h2d_hccs_buffer_pool` through unchanged and does not adapt it to the
-    selected protocol. The default `0:0` disables the relay pool and makes the Worker register source host memory;
-    a positive `<count>:<size>` value enables the relay pool for either protocol.
-  - HCCS RH2D pre-counts each scatter request's descriptors and reserves the active HIXL descriptor vector once so
-    it does not grow or relocate while appending. There is no operator-facing descriptor cap: HIXL
-    `TransferOpDesc` count is unbounded and HIXL splits the submission across the SQ queue depth internally, so
-    the client submits the complete request in one `TransferSync`. Temporary device-memory registration budget
-    exhaustion can still force an earlier flush, so pre-registered destination pools are required for the
-    single-submit performance baseline.
+    forces RoCE. Only BufferPool consumes `ascend_hccs_buffer_pool` / `DS_ASCEND_HCCS_BUFFER_POOL`
+    (positive `<count>:<size>` required; empty and `0:0` both mean unconfigured). Before starting any FabricMem
+    engine, validate the original `shared_memory_size_mb` against the distinct `ascend_device_ids` count times 1024 MiB.
+  - `common/transfer/hixl/` owns the explicit FabricMem and BufferPool paths independently of the legacy RH2D manager.
+    BufferPool uses local copies without creating a client engine only for objects accessible via the bound SHM channel.
+    Only HIXL transfers use the engine's configured internal relay pool. Each Worker FabricMem
+    arena is registered on all configured engines by default. With `ascend_fabric_mem_register_owner_only`,
+    each arena registers only on its allocating device; standalone and aggregated `ShmUnit`s carry that logical
+    device ID. The client groups HIXL object descriptors by the
+    endpoint returned by the data Worker, not the Worker address. A client pool runs one synchronous plugin call per
+    target engine group. Owner-only FabricMem uses the arena owner, while shared registration and BufferPool
+    select by the client's physical device ID. MultiCreate, Worker batch Get and bound SDK Get index ranges into
+    per-response engine tables; MultiPublish follows confirmation from all write groups.
+    Worker injects the host arena backing and its alignment into the generic allocator; POSIX mappings have no
+    dependency on a transfer session. Preallocated bytes are reported separately from the six shared-memory fields.
+    Allocations and reads use the ordinary shared-memory reference table and DecreaseReference on the owning worker.
+    Unknown device completion quarantines the transport and its memory. The tail of the plugin
+    ABI exposes optional ADXL host allocation/free; BufferPool does not require those functions. The engine grouping
+    and registration rollback tests run with a fake plugin: `//tests/ut/common/rdma:hixl_endpoint_batch_test`.
   - Ascend local Direct H2D supports opt-in descriptor parallelism through `DS_H2D_PARALLEL_WORKER_NUM`; the default
     value `1` keeps Direct serial. It preserves the synchronous `MGetH2D` contract and uses byte-balanced bounded ACL
     batches only when the configured worker count is greater than one and the estimated task count can cover all

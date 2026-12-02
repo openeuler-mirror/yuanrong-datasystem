@@ -985,6 +985,9 @@ void ClientWorkerRemoteCommonApi::ApplyClientUbRegistrationConfig(const Register
 void ClientWorkerRemoteCommonApi::PostRegisterClient(int32_t timeoutMs, const RegisterClientRspPb &rsp)
 {
     enableHugeTlb_ = rsp.enable_huge_tlb();
+    const auto &type = rsp.ascend_transfer_type();
+    const auto parsedType = type.empty() ? transfer::AscendTransferType::NONE : transfer::ParseAscendTransferType(type);
+    ascendTransferType_.store(parsedType);
     UpdateMemoryAlignment(rsp);
     clientId_ = rsp.client_id();
     workerStartId_ = rsp.worker_start_id();

@@ -3,8 +3,6 @@ load(
     "@local_ascend//:ascend_config.bzl",
     "ASCEND_HIXL_DEFINES",
     "ASCEND_HIXL_DEPS",
-    "ASCEND_HIXL_HDRS",
-    "ASCEND_HIXL_SRCS",
 )
 
 package(default_visibility = ["//src/datasystem:__subpackages__"])
@@ -32,6 +30,17 @@ cc_library(
     name = "hixl_plugin_sha256_header",
     hdrs = [":hixl_plugin_sha256"],
     strip_include_prefix = "/src/datasystem/common/rdma/npu",
+)
+
+ds_cc_library(
+    name = "hixl_plugin_loader",
+    srcs = ["hixl_plugin_loader.cpp"] if "ASCEND_HIXL_AVAILABLE" in ASCEND_HIXL_DEFINES else [],
+    hdrs = ["hixl_plugin_loader.h"],
+    deps = [
+        ":hixl_plugin_api",
+        "//src/datasystem/common/ak_sk:common_ak_sk",
+        "//src/datasystem/common/util:status_helper",
+    ] + ASCEND_HIXL_DEPS,
 )
 
 ds_cc_library(
@@ -70,13 +79,12 @@ ds_cc_library(
     srcs = [
         "remote_h2d_manager.cpp",
         "roce_transport.cpp",
-    ] + ASCEND_HIXL_SRCS,
+    ],
     hdrs = [
         "remote_h2d_manager.h",
         "rh2d_transport_strategy.h",
         "roce_transport.h",
-    ] + ASCEND_HIXL_HDRS,
-    defines = ASCEND_HIXL_DEFINES,
+    ],
     deps = [
         "//src/datasystem/client/hetero_cache:hetero_cache_headers",
         "//src/datasystem/common/device/ascend:acl_device_manager",
@@ -97,5 +105,5 @@ ds_cc_library(
         "//src/datasystem/common/ak_sk:common_ak_sk",
         "//include/datasystem/object:object_headers",
         "@re2",
-    ] + ASCEND_HIXL_DEPS,
+    ],
 )

@@ -50,6 +50,7 @@ endif()
 
 if (BUILD_HETERO AND BUILD_HETERO_NPU)
     list(APPEND URMA_DEPEND_LIBS common_acl_device)
+    target_link_libraries(common_hixl_runtime PRIVATE common_acl_device)
     if (BUILD_HETERO_GPU)
         list(APPEND URMA_DEPEND_LIBS common_cuda_device)
     endif()
@@ -59,11 +60,13 @@ if (BUILD_HETERO AND BUILD_HETERO_NPU)
     )
     # HCCS transport requires cann_hixl with GlobalResourceConfig support.
     if (ASCEND_HIXL_HCCS_SUPPORTED)
-        list(APPEND URMA_SRCS
-            npu/hixl_transport.cpp
-            npu/hixl_plugin_loader.cpp)
         list(APPEND URMA_DEPEND_LIBS common_ak_sk dl)
         add_subdirectory(npu/plugin)
+        target_sources(common_hixl_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/npu/hixl_plugin_loader.cpp)
+        target_include_directories(common_hixl_runtime PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/npu/plugin)
+        target_compile_definitions(common_hixl_runtime PRIVATE ASCEND_HIXL_AVAILABLE)
+        target_link_libraries(common_hixl_runtime PRIVATE common_ak_sk ${CMAKE_DL_LIBS})
+        add_dependencies(common_hixl_runtime ds_hixl_plugin_hash)
     else()
         message(WARNING "cann_hixl not found or HIXL version is lower than 8.5.2, HCCS transport will be disabled")
     endif()
@@ -93,13 +96,7 @@ if (BUILD_WITH_URMA_MOCK)
     target_compile_definitions(common_rdma PUBLIC USE_URMA USE_URMA_MOCK)
 endif()
 target_link_libraries(common_rdma
+    PUBLIC common_hixl_runtime
     PRIVATE ${URMA_DEPEND_LIBS} ${RDMA_DEPEND_LIBS} meta_transport_protos_client share_memory_protos_client
             common_ub_port_health
     PUBLIC ${BRPC_LIBRARIES})
-
-# Propagate HCCS transport availability to source files via compile definition
-if (ASCEND_HIXL_HCCS_SUPPORTED)
-    target_compile_definitions(common_rdma PRIVATE ASCEND_HIXL_AVAILABLE)
-    target_include_directories(common_rdma PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/npu/plugin)
-    add_dependencies(common_rdma ds_hixl_plugin_hash)
-endif()

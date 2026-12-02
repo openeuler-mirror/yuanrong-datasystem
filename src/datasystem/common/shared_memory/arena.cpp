@@ -97,12 +97,12 @@ ArenaGroup::~ArenaGroup()
 Status ArenaGroup::AllocateMemory(uint64_t size, bool populate, uint64_t &realSize, void *&pointer, int &fd,
                                   ptrdiff_t &offset, uint64_t &mmapSize, ServiceType type)
 {
-    uint8_t numaId = std::numeric_limits<uint8_t>::max();
-    return AllocateMemory(size, populate, realSize, pointer, fd, offset, mmapSize, numaId, type);
+    AllocationLocation location;
+    return AllocateMemory(size, populate, realSize, pointer, fd, offset, mmapSize, location, type);
 }
 
 Status ArenaGroup::AllocateMemory(uint64_t size, bool populate, uint64_t &realSize, void *&pointer, int &fd,
-                                  ptrdiff_t &offset, uint64_t &mmapSize, uint8_t &numaId, ServiceType type)
+                                  ptrdiff_t &offset, uint64_t &mmapSize, AllocationLocation &location, ServiceType type)
 {
     CHECK_FAIL_RETURN_STATUS(!destroyed_.load(), StatusCode::K_RUNTIME_ERROR, "ArenaGroup destroyed");
     CHECK_FAIL_RETURN_STATUS(!arenas_.empty(), StatusCode::K_RUNTIME_ERROR, "arenas_ is empty");
@@ -146,12 +146,13 @@ Status ArenaGroup::AllocateMemory(uint64_t size, bool populate, uint64_t &realSi
     auto arena = arenas_[index];
     arena->AddRealMemoryUsage(realSize);
     (void)realMemoryUsage_.fetch_add(realSize, std::memory_order_relaxed);
-    QueryAllocNumaId(arena, pointer, numaId);
+    location.deviceId = arena->deviceId_;
+    QueryAllocNumaId(arena, pointer, location.numaId);
     VLOG(1) << "[Allocator] Arena " << arena->GetArenaId() << " allocate require size: " << size
             << ", real size: " << realSize << ", offset: " << offset;
     if (FLAGS_enable_perf_trace_log) {
         LOG(INFO) << FormatString("[ARENA_NUMA_ALLOC] arenaId:%u, numaId:%u, cpuid:%d", arena->GetArenaId(),
-                                  static_cast<uint32_t>(numaId), sched_getcpu());
+                                  static_cast<uint32_t>(location.numaId), sched_getcpu());
     }
     return Status::OK();
 }
@@ -389,13 +390,14 @@ std::vector<int> ArenaGroup::GetAllFds()
     return fds;
 }
 
-ArenaManager::ArenaManager(bool populate, bool scaling, ssize_t decayMs)
-    : numArenas_(0), populate_(populate), scaling_(scaling), decayMs_(decayMs), destroyed_(false)
+ArenaManager::ArenaManager(bool populate, bool scaling, ssize_t decayMs, std::optional<SharedArenaBacking> backing)
+    : numArenas_(0), populate_(populate), scaling_(scaling), decayMs_(decayMs), destroyed_(false),
+      backing_(std::move(backing))
 {
     arenas_.resize(ARENAS_INIT_SIZE);
     Jemalloc::Init(&ArenaManager::AllocHook, &ArenaManager::DestroyHook, &ArenaManager::CommitHook);
     handleExpiredTenantThread_ = std::make_unique<ThreadPool>(handleExpiredTenantThreadNum_, 0, "TenantExpired");
-    if (populate || FLAGS_enable_huge_tlb || NeedRegisterWholeArena()) {
+    if (!backing_ && (populate || FLAGS_enable_huge_tlb || NeedRegisterWholeArena())) {
         // Adding multiple arenas per tenant allows parallel physical memory binding operations across different arenas.
         // For scenarios requiring pre-allocation of physical memory, a single arena is sufficient.
         if (FLAGS_arena_per_tenant != 1 || FLAGS_enable_fallocate) {
@@ -409,7 +411,7 @@ ArenaManager::ArenaManager(bool populate, bool scaling, ssize_t decayMs)
         // phase.
         FLAGS_enable_fallocate = false;
     }
-    maxTenantSize_ = ARENAS_INIT_SIZE / FLAGS_arena_per_tenant - 1;
+    maxTenantSize_ = ARENAS_INIT_SIZE / (backing_ ? backing_->devices.size() : FLAGS_arena_per_tenant) - 1;
 }
 
 void ArenaManager::Init()
@@ -466,7 +468,7 @@ Status ArenaManager::CreateArenaGroup(CacheType type, uint64_t maxSize, std::sha
         });
         for (uint32_t i = 0; i < params.arenasNum; i++) {
             uint32_t arenaInd = 0;
-            RETURN_IF_NOT_OK(CreateSingleArena(type, params.mmapSizeForArena, arenaInd));
+            RETURN_IF_NOT_OK(CreateSingleArena(type, params.mmapSizeForArena, i, arenaInd));
             arenaInds.emplace_back(arenaInd);
             (void)numArenas_.fetch_add(1, std::memory_order_relaxed);
             arenas.emplace_back(arenas_[arenaInd]);
@@ -485,18 +487,26 @@ Status ArenaManager::ComputeArenaParams(CacheType type, uint64_t maxSize, ArenaP
     CHECK_FAIL_RETURN_STATUS(
         static_cast<uint64_t>(static_cast<long double>(std::numeric_limits<uint64_t>::max()) * rate) > maxSize,
         K_RUNTIME_ERROR, "mmapSize overflow.");
-    const bool useExactMmapSize = populate_ || IsFastTransportEnabled() || IsRemoteH2DEnabled()
+    const bool external = type == CacheType::MEMORY && backing_.has_value();
+    const bool useExactMmapSize = external || populate_ || IsFastTransportEnabled() || IsRemoteH2DEnabled()
                                   || FLAGS_enable_huge_tlb || type == CacheType::UB_TRANSPORT;
-    if (useExactMmapSize) {
-        rate = 1;
-    }
-    uint64_t mmapSize = maxSize / rate;
-    if (FLAGS_enable_huge_tlb) {
+    uint64_t mmapSize = useExactMmapSize ? maxSize : static_cast<uint64_t>(maxSize / rate);
+    if (!external && FLAGS_enable_huge_tlb) {
         mmapSize = RoundUpToNextMultiple(mmapSize);
     }
     uint32_t arenasNum = (type == CacheType::DEV_DEVICE || type == CacheType::DEV_HOST) ? 1 : FLAGS_arena_per_tenant;
     params.mmapSizeForArena = mmapSize;
     params.fakeAllocateSizeForArena = maxSize;
+    if (external) {
+        arenasNum = backing_->devices.size();
+        CHECK_FAIL_RETURN_STATUS(arenasNum != 0 && mmapSize != 0 && mmapSize % arenasNum == 0
+                                     && (mmapSize / arenasNum) % backing_->sizeAlignment == 0,
+                                 K_INVALID,
+                                 FormatString("Cannot split %llu bytes across %u arenas aligned to %llu bytes",
+                                              mmapSize, arenasNum, backing_->sizeAlignment));
+        params.mmapSizeForArena = mmapSize / arenasNum;
+        params.fakeAllocateSizeForArena = maxSize / arenasNum;
+    }
     if (type == CacheType::UB_TRANSPORT) {
         arenasNum = UB_TRANSPORT_ARENA_NUM;
         CHECK_FAIL_RETURN_STATUS(mmapSize % arenasNum == 0, K_RUNTIME_ERROR,
@@ -515,7 +525,7 @@ Status ArenaManager::ComputeArenaParams(CacheType type, uint64_t maxSize, ArenaP
     return Status::OK();
 }
 
-Status ArenaManager::CreateSingleArena(CacheType type, uint64_t mmapSize, uint32_t &arenaInd)
+Status ArenaManager::CreateSingleArena(CacheType type, uint64_t mmapSize, uint32_t groupIndex, uint32_t &arenaInd)
 {
     void *handler = nullptr;
     RETURN_IF_NOT_OK(Jemalloc::CreateArena(decayMs_, arenaInd, handler));
@@ -533,7 +543,13 @@ Status ArenaManager::CreateSingleArena(CacheType type, uint64_t mmapSize, uint32
     auto arena = std::make_shared<Arena>(arenaInd, handler, populate_, scaling_, mmapSize, type);
     arenas_[arenaInd] = arena;
     AllocatorFuncRegister regFunc;
-    {
+    if (type == CacheType::MEMORY && backing_) {
+        arena->deviceId_ = backing_->devices[groupIndex];
+        regFunc.createFunc = [device = arena->deviceId_, create = backing_->createFunc](void **ptr, size_t bytes) {
+            return create(device, ptr, bytes);
+        };
+        regFunc.destroyFunc = backing_->destroyFunc;
+    } else {
         std::shared_lock<SharedMutex> l(registerMutex_);
         auto it = funcRegisterList_.find(type);
         if (it != funcRegisterList_.end()) {
@@ -832,7 +848,11 @@ Status Arena::Init(AllocatorFuncRegister funcRegister)
 {
     switch (cacheType_) {
         case CacheType::MEMORY:
-            mmap_ = std::make_unique<MemMmap>();
+            if (funcRegister.createFunc) {
+                mmap_ = std::make_unique<FlexibleMmap>(std::move(funcRegister), true);
+            } else {
+                mmap_ = std::make_unique<MemMmap>();
+            }
             break;
         case CacheType::DEV_DEVICE:
         case CacheType::DEV_HOST:

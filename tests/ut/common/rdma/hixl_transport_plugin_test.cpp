@@ -22,7 +22,8 @@
 
 #include "datasystem/common/flags/flags.h"
 
-DS_DECLARE_string(remote_h2d_hccs_buffer_pool);
+DS_DECLARE_string(ascend_hccs_buffer_pool);
+DS_DECLARE_string(ascend_transfer_type);
 
 namespace datasystem {
 namespace {
@@ -117,6 +118,8 @@ const DsHixlApi FAKE_API = {
     RegisterMemory,
     DeregisterMemory,
     TransferSync,
+    nullptr,
+    nullptr,
 };
 
 class HixlTransportPluginTest : public testing::Test {
@@ -124,7 +127,10 @@ protected:
     void SetUp() override
     {
         g_state = {};
-        savedBufferPool_ = FLAGS_remote_h2d_hccs_buffer_pool;
+        savedType_ = FLAGS_ascend_transfer_type;
+        savedBufferPool_ = FLAGS_ascend_hccs_buffer_pool;
+        FLAGS_ascend_transfer_type = "HccsBufferPool";
+        FLAGS_ascend_hccs_buffer_pool = "4:8";
         const char *roceEnabled = std::getenv("HCCL_INTRA_ROCE_ENABLE");
         hadRoceEnabled_ = roceEnabled != nullptr;
         if (hadRoceEnabled_) {
@@ -134,7 +140,8 @@ protected:
 
     void TearDown() override
     {
-        FLAGS_remote_h2d_hccs_buffer_pool = savedBufferPool_;
+        FLAGS_ascend_transfer_type = savedType_;
+        FLAGS_ascend_hccs_buffer_pool = savedBufferPool_;
         if (hadRoceEnabled_) {
             ASSERT_EQ(setenv("HCCL_INTRA_ROCE_ENABLE", savedRoceEnabled_.c_str(), 1), 0);
         } else {
@@ -143,13 +150,13 @@ protected:
     }
 
     std::string savedBufferPool_;
+    std::string savedType_;
     bool hadRoceEnabled_ = false;
     std::string savedRoceEnabled_;
 };
 
 TEST_F(HixlTransportPluginTest, RoceEnvironmentDoesNotOverrideBufferPool)
 {
-    FLAGS_remote_h2d_hccs_buffer_pool = "4:8";
     ASSERT_EQ(setenv("HCCL_INTRA_ROCE_ENABLE", "1", 1), 0);
 
     HixlTransport transport(&FAKE_API, true);

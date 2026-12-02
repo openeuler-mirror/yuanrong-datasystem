@@ -166,6 +166,11 @@ target_link_libraries(_ds_ut_common_obj PRIVATE ${DS_UT_DEPEND_LIBS})
 add_library(hixl_plugin_api_c_compile_test OBJECT common/rdma/hixl_plugin_api_c_compile_test.c)
 target_include_directories(hixl_plugin_api_c_compile_test PRIVATE ${PROJECT_DIR}/src)
 
+list(FILTER DS_TEST_UT_SRCS EXCLUDE REGEX "hixl_endpoint_batch_test")
+add_executable(hixl_endpoint_batch_test common/rdma/hixl_endpoint_batch_test.cpp)
+target_link_libraries(hixl_endpoint_batch_test PRIVATE common_hixl_runtime common_flags posix_protos_client GTest::gtest_main)
+gtest_discover_tests(hixl_endpoint_batch_test DISCOVERY_MODE PRE_TEST)
+
 add_executable(hixl_plugin_api_test common/rdma/hixl_plugin_api_test.cpp)
 target_link_libraries(hixl_plugin_api_test PRIVATE GTest::gtest GTest::gtest_main)
 gtest_discover_tests(hixl_plugin_api_test)

@@ -35,6 +35,7 @@
 namespace datasystem {
 namespace object_cache {
 class WorkerOCServiceImpl;
+class LocalHixlSources;
 
 class WorkerWorkerOCServiceImpl : public WorkerWorkerOCService, public IWorkerWorkerOCService {
 public:
@@ -162,6 +163,7 @@ private:
 
     struct ParallelRes {
         std::vector<GetObjectRemoteRspPb> respPbs;
+        google::protobuf::RepeatedPtrField<HixlSourcePb> hixlSources;
         std::vector<BatchEventPayload> kps;
         std::vector<RpcMessage> fallbackPayloads;
         std::vector<Status> fallbackStatuses;
@@ -192,6 +194,8 @@ private:
 
         bool prepared = false;
         int32_t devId = -1;
+        const HixlReaderPb *hixlReader = nullptr;
+        LocalHixlSources *hixlSources = nullptr;
         // A remote Get RPC may be pinned to TCP before object processing. Batch Get may instead own one shared lane.
         // TCP_FALLBACK prevents single, per-object, and aggregate paths from attempting URMA again.
         UrmaTransportMode urmaTransportMode = UrmaTransportMode::DEFAULT;
@@ -256,6 +260,10 @@ private:
                                bool fromClientRead, HitSource &pendingHit, std::shared_ptr<AggregateMemory> batchPtr,
                                RemoteH2DRootInfoPb *batchRootInfo = nullptr, Status *fallbackStatus = nullptr,
                                BatchRh2dContext *batchRh2dContext = nullptr);
+
+    Status FillHixlReadLocation(const std::string &objectKey, const HixlReaderPb &reader,
+                                LocalHixlSources *batchSources, bool writeLocked, SafeObjType &entry,
+                                GetObjectRemoteRspPb &rsp);
 
     Status LoadPayloadAndFillResponse(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp, SafeObjType &entry,
                                       std::vector<RpcMessage> &outPayload, const std::string &objectKey,

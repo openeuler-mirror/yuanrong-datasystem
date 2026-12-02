@@ -82,6 +82,18 @@ Allocator::~Allocator() noexcept
     LOG(INFO) << "Allocator destructor.";
 }
 
+std::string Allocator::GetMemoryStatistics()
+{
+    if (physicalMemoryStats_->FootprintLimit() == 0) {
+        return "0/0/0/0/0/0";
+    }
+    auto streamUsage = streamMemoryStats_->RealUsage();
+    auto usage = objectMemoryStats_->RealUsage() + streamUsage;
+    auto limit = physicalMemoryStats_->FootprintLimit();
+    return FormatString("%lu/%lu/%lu/%.3f/%lu/%lu", usage, physicalMemoryStats_->RealUsage(), limit,
+                        usage / static_cast<float>(limit), streamUsage, GetTotalMemoryLimit(ServiceType::STREAM));
+}
+
 Status Allocator::InitSharedMemory(uint64_t size, int objectThreshold, int streamThreshold)
 {
     CHECK_FAIL_RETURN_STATUS((size > 0) && (size < UINT64_MAX / HUNDRED_PERCENT), K_INVALID,
@@ -121,14 +133,21 @@ Status Allocator::InitUBTransportMemory(uint64_t size)
 }
 
 Status Allocator::Init(uint64_t shmSize, bool populate, bool scaling, ssize_t decayMs,
-                       int objectThreshold, int streamThreshold)
+                       int objectThreshold, int streamThreshold, std::optional<SharedArenaBacking> backing)
 {
     if (arenaManager_) {
+        CHECK_FAIL_RETURN_STATUS(!backing, K_NOT_READY, "Cannot replace the backing of an initialized host allocator");
         return Status::OK();
     }
-    RETURN_IF_NOT_OK(ValidateSharedMemoryPopulateFlags(populate));
+    if (backing) {
+        CHECK_FAIL_RETURN_STATUS(backing->createFunc && backing->destroyFunc && !backing->devices.empty()
+                                     && backing->sizeAlignment > 0,
+                                 K_INVALID, "Invalid external host arena provider");
+    } else {
+        RETURN_IF_NOT_OK(ValidateSharedMemoryPopulateFlags(populate));
+    }
     RETURN_IF_NOT_OK(InitSharedMemory(shmSize, objectThreshold, streamThreshold));
-    arenaManager_ = std::make_unique<ArenaManager>(populate, scaling, decayMs);
+    arenaManager_ = std::make_unique<ArenaManager>(populate, scaling, decayMs, std::move(backing));
     arenaManager_->Init();
     return Status::OK();
 }
@@ -336,14 +355,14 @@ void Allocator::ResetForTest()
 Status Allocator::AllocateMemory(const std::string &tenantId, uint64_t needSize, bool populate, void *&pointer, int &fd,
                                  ptrdiff_t &offset, uint64_t &mmapSize, ServiceType serviceType, CacheType cacheType)
 {
-    uint8_t numaId = std::numeric_limits<uint8_t>::max();
-    return AllocateMemory(tenantId, needSize, populate, pointer, fd, offset, mmapSize, numaId, serviceType,
-                          cacheType);
+    AllocationLocation location;
+    return AllocateMemory(tenantId, needSize, populate, pointer, fd, offset, mmapSize, location,
+                          serviceType, cacheType);
 }
 
 Status Allocator::AllocateMemory(const std::string &tenantId, uint64_t needSize, bool populate, void *&pointer, int &fd,
-                                 ptrdiff_t &offset, uint64_t &mmapSize, uint8_t &numaId, ServiceType serviceType,
-                                 CacheType cacheType)
+                                 ptrdiff_t &offset, uint64_t &mmapSize, AllocationLocation &location,
+                                 ServiceType serviceType, CacheType cacheType)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(arenaManager_);
 #ifdef WITH_TESTS
@@ -360,7 +379,7 @@ Status Allocator::AllocateMemory(const std::string &tenantId, uint64_t needSize,
     uint64_t realSize;
     if (rc.IsOk()) {
         RETURN_RUNTIME_ERROR_IF_NULL(arenaGroup);
-        rc = arenaGroup->AllocateMemory(needSize, populate, realSize, pointer, fd, offset, mmapSize, numaId,
+        rc = arenaGroup->AllocateMemory(needSize, populate, realSize, pointer, fd, offset, mmapSize, location,
                                         serviceType);
     }
     auto stats = GetResourcePoolByType(serviceType, cacheType);

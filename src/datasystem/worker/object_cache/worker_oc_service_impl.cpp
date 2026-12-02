@@ -48,6 +48,7 @@
 #include "datasystem/common/constants.h"
 #include "datasystem/common/eventloop/timer_queue.h"
 #include "datasystem/common/flags/common_flags.h"
+#include "datasystem/common/flags/ascend_transfer_config.h"
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/inject/inject_point.h"
@@ -762,7 +763,9 @@ Status WorkerOCServiceImpl::Init()
     });
     workerDevOcManager_ = std::make_shared<WorkerDeviceOcManager>(this);
     lastReconTime_ = GetSteadyClockTimeStampMs();  // Record current timestamp in case we need reconciliation.
-    RETURN_IF_NOT_OK(StartDecreaseReferenceProcess());
+    if (WorkerOcServiceCrudCommonApi::ShmEnable()) {
+        RETURN_IF_NOT_OK(StartDecreaseReferenceProcess());
+    }
     auto kvEventConfig = BuildKvEventConfigFromJsonString(FLAGS_kv_events_config);
     if (kvEventConfig.enabled) {
         kvEventPublisher_ = std::make_shared<KvEventPublisher>(std::move(kvEventConfig));
@@ -2781,6 +2784,10 @@ void WorkerOCServiceImpl::TryUnlatch(void *pointer, int lockId)
 
 void WorkerOCServiceImpl::InitMetaSize()
 {
+    if (transfer::WorkerAscendType() == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
+        metadataSize_ = 0;
+        return;
+    }
     constexpr int alignment = 0x8;
     const uint32_t maxLockId = ClientManager::Instance().GetMaxShmLockId();
     metadataSize_ = maxLockId == 0 ? 0 : maxLockId / alignment + 1;

@@ -48,13 +48,28 @@ ds_cc_library(
 )
 
 ds_cc_library(
+    name = "hixl_device_batch",
+    hdrs = ["hixl_device_batch.h"],
+    visibility = ["//tests:__subpackages__", "//src/datasystem:__subpackages__"],
+    deps = [
+        "//include/datasystem/utils:utils_headers",
+        "//src/datasystem/common/device:device_payload",
+        "//src/datasystem/common/transfer/hixl:hixl_transport",
+        "//src/datasystem/common/util:net_util",
+        "//src/datasystem/common/util:status_helper",
+        "//src/datasystem/protos:object_posix_cc_proto",
+    ],
+)
+
+ds_cc_library(
     name = "object_client",
     srcs = glob(["*.cpp"], exclude = ["exist_handler.cpp", "object_control_rpc_client.cpp"]),
-    hdrs = glob(["*.h"], exclude = ["exist_handler.h", "object_control_rpc_client.h"]),
+    hdrs = glob(["*.h"], exclude = ["exist_handler.h", "object_control_rpc_client.h", "hixl_device_batch.h"]),
     visibility = ["//visibility:public"],
     alwayslink = True,
     deps = [
         ":exist_handler",
+        ":hixl_device_batch",
         ":object_control_rpc_client",
         "//include/datasystem:headers",
         "//include/datasystem/object:object_headers",
@@ -77,6 +92,7 @@ ds_cc_library(
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/metrics:common_metrics",
         "//src/datasystem/common/object_cache:buffer_composer",
+        "//src/datasystem/common/transfer/hixl:hixl_runtime",
         "//src/datasystem/common/os_transport_pipeline:os_transport_pipeline_api",
         "//src/datasystem/common/parallel:common_parallel",
         "//src/datasystem/common/perf:common_perf",

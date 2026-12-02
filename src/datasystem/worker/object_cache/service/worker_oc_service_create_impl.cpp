@@ -14,6 +14,7 @@
 /**
  * Description: Defines the worker service processing create buffer process.
  */
+#include <algorithm>
 #include <new>
 
 #include "datasystem/common/util/validator.h"
@@ -21,6 +22,7 @@
 
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/flags/common_flags.h"
+#include "datasystem/common/object_cache/hixl_object_info.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/parallel/parallel_for.h"
@@ -207,6 +209,8 @@ Status WorkerOcServiceCreateImpl::Create(const CreateReqPb &req, CreateRspPb &re
         access.Result(authRc).Record();
         return authRc;
     }
+    CHECK_FAIL_RETURN_STATUS(transfer::WorkerAscendType() != transfer::AscendTransferType::HCCS_FABRIC_MEM,
+                             K_NOT_SUPPORTED, "FabricMem allocations require an HIXL MultiCreate request");
     Status rc = CreateImpl(tenantId, ClientKey::Intern(req.client_id()), req.object_key(), req.data_size(),
                            req.request_timeout(), req.allocation_id(), resp);
     const auto totalUs = static_cast<uint64_t>(timer.ElapsedMicroSecond());
@@ -255,21 +259,35 @@ Status WorkerOcServiceCreateImpl::CreateImpl(const std::string &tenantId, const 
     return Status::OK();
 }
 
-Status WorkerOcServiceCreateImpl::AggregateAllocateHelper(const MultiCreateReqPb &req, const std::string &tenantId,
+Status WorkerOcServiceCreateImpl::AggregateAllocateHelper(const MultiCreateReqPb &req, const MultiCreateRspPb &resp,
+                                                          const std::string &tenantId,
                                                           std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
                                                           std::vector<uint32_t> &shmIndexMapping)
 {
     const size_t metaSz = GetMetadataSize();
+    const auto count = req.object_key_size() - std::count(resp.exists().begin(), resp.exists().end(), true);
     std::function<void(std::function<void(uint64_t, uint64_t, uint32_t)>, bool &)> traversalHelper =
-        [&req, &metaSz](const std::function<void(uint64_t, uint64_t, uint32_t)> &collector, bool &needAggregate) {
-            needAggregate = req.object_key_size() > 1;
+        [&](const std::function<void(uint64_t, uint64_t, uint32_t)> &collector, bool &needAggregate) {
+            needAggregate = count > 1;
             for (int i = 0; i < req.object_key_size(); i++) {
-                collector(req.data_size(i), req.data_size(i) + metaSz, i);
+                if (resp.exists().empty() || !resp.exists(i)) {
+                    collector(req.data_size(i), req.data_size(i) + metaSz, i);
+                }
             }
         };
     const auto firstObjectKey =
         TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, *req.object_key().begin());
-    return AggregateAllocate(firstObjectKey, traversalHelper, evictionManager_, shmOwners, shmIndexMapping);
+    uint64_t maxKeys = WORKER_BATCH_GET_AGGREGATE_KEY_MAX_COUNT;
+    if (req.has_physical_device_id()) {
+        auto worker = transfer::WorkerHixl();
+        if (worker && worker->options.registerOwnerOnly && worker->options.devices.size() > 1) {
+            // Keep small keys aggregated without confining an entire multi-device write to one arena.
+            size_t keysPerDevice = count / worker->options.devices.size();
+            maxKeys = std::clamp<uint64_t>(keysPerDevice, 1, maxKeys);
+        }
+    }
+    return AggregateAllocate(firstObjectKey, traversalHelper, evictionManager_, shmOwners, shmIndexMapping, true,
+                             false, maxKeys);
 }
 
 bool WorkerOcServiceCreateImpl::IsMultiCreateObjectExisting(const MultiCreateReqPb &req, int index,
@@ -316,6 +334,12 @@ Status WorkerOcServiceCreateImpl::FillMultiCreateShmUnits(
     std::vector<Status> &results, MultiCreateRspPb &resp)
 {
     const auto metadataSize = GetMetadataSize();
+    LocalHixlEndpointIndex targets;
+    auto appendTarget = [&resp](std::string endpoint) {
+        auto index = resp.hixl_endpoints_size();
+        resp.add_hixl_endpoints(std::move(endpoint));
+        return index;
+    };
     for (int index = 0; index < req.object_key_size(); ++index) {
         const auto objectKey =
             TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_key(index));
@@ -335,11 +359,23 @@ Status WorkerOcServiceCreateImpl::FillMultiCreateShmUnits(
             shmUnits[index]->id = requestShmIds[index];
         }
         point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_FILL_SUB_RSP);
-        results[index] = FillCreateResponse(clientId, shmUnits[index], metadataSize, subRsp[index]);
+        if (req.has_physical_device_id()) {
+            auto &unit = *shmUnits[index];
+            uint32_t targetIndex = 0;
+            RETURN_IF_NOT_OK(targets.Intern(req.physical_device_id(), unit, targetIndex, appendTarget));
+            RETURN_IF_NOT_OK(
+                SetHixlRegion(unit, metadataSize, req.data_size(index), *subRsp[index].mutable_hixl_region()));
+            subRsp[index].set_hixl_endpoint_index(targetIndex);
+            subRsp[index].set_shm_id(unit.GetId());
+        } else {
+            results[index] = FillCreateResponse(clientId, shmUnits[index], metadataSize, subRsp[index]);
+        }
         if (results[index].IsError()) {
             shmUnits[index].reset();
         }
     }
+    // Registrations are versioned per Worker. Snapshot after all allocations, including newly created arenas.
+    resp.mutable_hixl_registration_epoch()->Resize(resp.hixl_endpoints_size(), targets.RegistrationEpoch());
     return Status::OK();
 }
 
@@ -355,7 +391,7 @@ Status WorkerOcServiceCreateImpl::MultiCreateImpl(const MultiCreateReqPb &req, c
     RETURN_IF_NOT_OK(ReserveMultiAllocationIds(req, requestShmIds, reservations));
     std::vector<uint32_t> shmIndexMapping(req.object_key_size(), std::numeric_limits<uint32_t>::max());
     std::vector<std::shared_ptr<ShmOwner>> shmOwners;
-    RETURN_IF_NOT_OK(AggregateAllocateHelper(req, tenantId, shmOwners, shmIndexMapping));
+    RETURN_IF_NOT_OK(AggregateAllocateHelper(req, resp, tenantId, shmOwners, shmIndexMapping));
     std::vector<CreateRspPb> subRsp(objectSize);
     std::vector<Status> results(objectSize);
 
@@ -369,11 +405,8 @@ Status WorkerOcServiceCreateImpl::MultiCreateImpl(const MultiCreateReqPb &req, c
         RETURN_IF_NOT_OK(result);
     }
     point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_ADD_SHM_UNITS);
-    // Before this point, local shared_ptr owners release every allocation on error. AddShmUnits is the single
-    // ownership-transfer point, and no status-returning operation follows it, so the caller never needs to roll back
-    // memoryRefTable_ entries for a returned error.
     memoryRefTable_->AddShmUnits(clientAccessor, shmUnits, req.request_timeout(),
-                                 !ClientShmEnabled(clientAccessor->first));
+                                 !req.has_physical_device_id() && !ClientShmEnabled(clientAccessor->first));
 
     point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_FILL_ALL_RSP);
     resp.mutable_results()->Reserve(objectSize);
@@ -414,6 +447,9 @@ Status WorkerOcServiceCreateImpl::MultiCreate(const MultiCreateReqPb &req, Multi
     Status authRc = req.is_routed() ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
                                     : worker::Authenticate(requestAuthenticator_, req, tenantId);
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(authRc, "Authenticate failed.");
+    CHECK_FAIL_RETURN_STATUS(transfer::WorkerAscendType() != transfer::AscendTransferType::HCCS_FABRIC_MEM
+                                 || req.has_physical_device_id(),
+                             K_NOT_SUPPORTED, "FabricMem allocations require a matching HIXL peer");
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(Validator::IsBatchSizeUnderLimit(req.object_key_size()),
                                          StatusCode::K_INVALID, "invalid object size");
     CHECK_FAIL_RETURN_STATUS(req.object_key_size() == req.data_size_size(), K_INVALID,
@@ -423,7 +459,13 @@ Status WorkerOcServiceCreateImpl::MultiCreate(const MultiCreateReqPb &req, Multi
         CheckExistence(req, tenantId, resp);
     }
     point.RecordAndReset(PerfKey::WORKER_MULTI_CREATE_IMPL);
-    Status rc = MultiCreateImpl(req, tenantId, resp);
+    if (req.has_physical_device_id()) {
+        CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested(), K_NOT_SUPPORTED, "Worker is not configured for HIXL");
+        const bool boundDevice = !req.is_routed() && req.physical_device_id() >= 0;
+        CHECK_FAIL_RETURN_STATUS(boundDevice && !req.client_id().empty() && !req.object_key().empty(),
+                                 K_INVALID, "Invalid bound HIXL create request");
+    }
+    auto rc = MultiCreateImpl(req, tenantId, resp);
     if (rc.IsError()) {
         resp.Clear();
     }

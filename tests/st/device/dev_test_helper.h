@@ -468,8 +468,8 @@ protected:
         BINEXPECT_CALL(AclDeviceManager::Instance, ()).WillRepeatedly([]() {
             return AclDeviceManagerMock::Instance();
         });
-        // In special cases, wait () is trapped. This problem does not occur in mock ut and st.
-        BINEXPECT_CALL(&AclDeviceManager::Shutdown, ());
+        // Suppress the real plugin-thread join if the process-wide manager is destroyed while the mock is active.
+        BINEXPECT_CALL(&AclDeviceManager::Shutdown, ()).Times(::testing::AnyNumber());
     }
 
     AclDeviceManagerMock managerMock_;

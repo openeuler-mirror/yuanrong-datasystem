@@ -41,8 +41,6 @@
 #include "datasystem/protos/utils.pb.h"
 #include "datasystem/utils/status.h"
 
-DS_DECLARE_string(remote_h2d_device_ids);
-
 namespace datasystem {
 struct HostSegment {
     std::byte *data;
@@ -95,13 +93,13 @@ public:
     ~RemoteH2DManager();
 
     /**
-     * @brief Whether remote H2D is enabled according to FLAGS_enable_remote_h2d.
+     * @brief Whether this process has selected a RoCE device.
      * @return true if remote H2D is enabled.
      */
     static bool IsRemoteH2DEnabled();
 
     /**
-     * @brief Set NPU device index according to the specified devId, or FLAGS_remote_h2d_device_ids otherwise.
+     * @brief Set NPU device index according to the specified devId, or FLAGS_ascend_device_ids otherwise.
      * @param[in] devId Optional. Specify the device id to execute on.
      * @return Status of the call.
      */
@@ -122,7 +120,7 @@ public:
     Status GetClientDeviceId(int32_t &devId);
 
     /**
-     * @brief Get a vector of device ids the worker is allowed to use, as specified by the flag remote_h2d_device_ids.
+     * @brief Get the logical device IDs the Worker may use, as specified by ascend_device_ids.
      * @param[out] devIds The vector of device ids.
      * @return Status of the call.
      */
@@ -180,21 +178,6 @@ public:
     Status RegisterHostMemory(void *data, uint64_t dataSize);
 
     /**
-     * @brief Pre-register local device memory regions for RemoteH2D/HCCS transfers.
-     * @param[in] data Device memory addresses.
-     * @param[in] dataSize Sizes of the device memory regions.
-     * @return Status of the call.
-     */
-    Status PreRegisterDeviceMemory(const std::vector<void *> &data, const std::vector<uint64_t> &dataSize);
-
-    /**
-     * @brief Release pre-registered local device memory regions for RemoteH2D/HCCS transfers.
-     * @param[in] data Device memory addresses passed to PreRegisterDeviceMemory.
-     * @return Status of the call.
-     */
-    Status UnregisterDeviceMemory(const std::vector<void *> &data);
-
-    /**
      * @brief Initialization helper.
      * @return Status of the call.
      */
@@ -235,26 +218,7 @@ public:
      */
     Status GetDevIdForComm(const std::string &commId, int32_t &devId);
 
-    /**
-     * @brief Configure the local H2D endpoint IP for HCCS.
-     *        Called before RemoteH2DManager singleton is created. Only the IP is stored;
-     *        per-device ports are allocated lazily inside HixlTransport::Init().
-     * @param[in] localIp The local IP address to use as the endpoint base.
-     * @return Status of the call.
-     */
-    static Status SetRH2DLocalEndpointIp(const std::string &localIp);
-
-    /**
-     * @brief Client sets global remote h2d configurations according to connect options.
-     *        When localIp is provided, SetRH2DLocalEndpointIp is called internally
-     *        so callers do not have to make the second call separately. Worker processes call
-     *        SetRH2DLocalEndpointIp directly and do not call this function.
-     * @param[in] enableRemoteH2D Whether to enable remote host to device data transfer.
-     * @param[in] devId The NPU device id.
-     * @param[in] localIp Optional. Local IP address for HCCS endpoint.
-     * @return Status of the call.
-     */
-    static Status SetClientRemoteH2DConfig(bool enableRemoteH2D, uint32_t devId, const std::string &localIp = "");
+    static Status InitClientRoce(int32_t device);
 
     void AfterFork();
 
@@ -269,10 +233,6 @@ private:
     std::vector<std::string> CheckDisconnectedClients();
     void CleanupDisconnectedClients(const std::vector<std::string> &disconnected);
     void EnsureStateMaps();
-    static std::unique_ptr<RH2DTransportStrategy> CreateTransport();
-
-    static std::string hccsLocalEndpointIp_;
-    static bool isClient_;
 
     // Root info string to p2p communicator mapping.
     mutable std::shared_timed_mutex communicatorMutex_;
@@ -285,9 +245,7 @@ private:
     std::unique_ptr<RemoteSegmentMap> remoteSegmentMap_;
     // List of all device ids the worker is allowed to use
     std::vector<int32_t> workerDeviceIds_;
-    // Whether or not RemoteH2D is enabled
-    static bool enableRemoteH2D_;
-    static int32_t clientDeviceId_;
+    static std::atomic<int32_t> clientDeviceId_;
     // CommId to device id mapping
     tbb::concurrent_hash_map<std::string, int32_t> commDevIdMap_;
     // Index for next devId to use in worker device ids (round-robin for GetDevIdForComm)

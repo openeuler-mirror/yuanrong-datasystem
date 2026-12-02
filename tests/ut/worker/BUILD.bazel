@@ -162,6 +162,7 @@ ds_cc_test(
         "//src/datasystem/worker:metadata_route_resolver",
         "//src/datasystem/cluster:cluster_topology",
         "//src/datasystem/common/ak_sk:ak_sk_manager",
+        "//src/datasystem/common/flags:dynamic_flag_config_header",
         "//src/datasystem/common/inject:common_inject",
         "//src/datasystem/common/object_cache:common_object_cache",
         "//src/datasystem/common/rpc:rpc_server_stream_base",

@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/object_cache/hixl_source_table.h"
 #include "datasystem/common/object_cache/object_base.h"
 #include "datasystem/common/object_cache/object_ref_info.h"
 #include "datasystem/common/object_cache/peer_ub_admission.h"
@@ -47,6 +48,8 @@
 
 namespace datasystem {
 namespace object_cache {
+class LocalHixlSources;
+
 struct GetObjEntryParams {
     static std::unique_ptr<GetObjEntryParams> Create(const std::string &objectKey, SafeObjType &safeObj)
     {
@@ -60,6 +63,7 @@ struct GetObjEntryParams {
         params->lifeState = objShmUnit->GetLifeState();
         params->shmUnit = safeObj->GetShmUnit();
         params->version = safeObj->GetCreateTime();
+        params->hixlLocation = objShmUnit->GetHixlLocationInfo();
 #ifdef BUILD_HETERO
         params->remoteH2DHostInfo = safeObj->GetRemoteHostInfo();
 #endif
@@ -68,6 +72,7 @@ struct GetObjEntryParams {
         return params;
     }
 
+    // A local refill can be fanned out; a source Worker's per-reader reference cannot.
     std::unique_ptr<GetObjEntryParams> Clone() const
     {
         auto params = std::make_unique<GetObjEntryParams>();
@@ -92,6 +97,7 @@ struct GetObjEntryParams {
     std::shared_ptr<ShmUnit> shmUnit;
     uint64_t version;
     std::shared_ptr<RemoteH2DHostInfoMap> remoteH2DHostInfo;
+    std::shared_ptr<HixlReadLocationPb> hixlLocation;
 };
 
 struct GetObjInfo {
@@ -196,9 +202,12 @@ public:
     size_t GetReadyCount() const;
     size_t GetNotReadyCount() const;
     bool AlreadyReturn() const;
+    bool NeedsObject(const ObjectKey &key);
     const std::string &GetClientId() const;
     bool NoQueryL2Cache() const;
     const std::string &GetClientCommUuid() const;
+    const HixlReaderPb *HixlReader() const { return hixlReader_.get(); }
+    bool RequiresPerReaderFetch() const { return hixlReader_ != nullptr; }
     H2DChunkManager &GetH2DChunkManager();
 
     std::vector<ObjectKey> GetUniqueObjectkeys() const;
@@ -211,6 +220,8 @@ private:
     Status MarkSuccessImpl(const ObjectKey &objectKey, std::unique_ptr<GetObjEntryParams> params);
     Status ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::vector<RpcMessage> &payloads,
                              std::map<std::string, uint64_t> &needDeleteObjects);
+    Status AddHixlObjectToResponse(size_t index, GetObjEntryParams &params, LocalHixlSources &localSources,
+                                   HixlSourceTable &sources, GetRspPb &resp);
 
     Status AddObjectToResponse(const ObjectKey &objectKeyUri, GetObjInfo &objectInfo, size_t index, bool shmEnable,
                                bool useUbGet, uint64_t &ubWriteOffset, GetRspPb &resp,
@@ -262,6 +273,7 @@ private:
     bool enableReturnObjectIndex_ = false;
     std::shared_ptr<ThreadPool> threadPool_;
     std::string clientCommId_;
+    std::unique_ptr<HixlReaderPb> hixlReader_;
     bool hasUbGetInfo_ = false;
     UrmaRemoteAddrPb ubUrmaInfo_;
     uint64_t ubBufferSize_ = 0;
@@ -296,6 +308,8 @@ public:
      * @return Status of the call.
      */
     Status NotifyPendingGetRequest(ObjectKV &objectKV);
+    // A shared refill can serve mixed waiters; return individual requests only when all need reader-owned ranges.
+    std::vector<std::shared_ptr<GetRequest>> GetWaitersForPerReaderFetch(const std::string &key);
 
     /**
      * @brief Set DeleteObject function for deleting local cache when object is from other AZ.

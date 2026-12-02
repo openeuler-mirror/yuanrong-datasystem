@@ -36,6 +36,7 @@
 #include "datasystem/utils/coordinator_discovery.h"
 #include "datasystem/common/l2cache/persistence_api.h"
 #include "datasystem/common/flags/dynamic_flag_config.h"
+#include "datasystem/common/transfer/hixl/hixl_runtime.h"
 #include "datasystem/common/util/thread_pool.h"
 #include "datasystem/common/util/thread.h"
 #include "datasystem/common/util/wait_post.h"
@@ -827,6 +828,7 @@ private:
     // ResourceManager's rebalance scheduler borrows MembershipEndpointView from this engine. The destructor must reset
     // resourceManager_ before resetting topologyEngine_; declaration order provides the same fallback ordering.
     std::unique_ptr<cluster::TopologyEngine> topologyEngine_{ nullptr };
+    std::shared_ptr<transfer::HixlSession> hixlSession_;
     std::atomic<bool> topologyRuntimeStarted_{ false };
     std::unique_ptr<MetadataRouteResolver> metadataRouteResolver_{ nullptr };
     std::unique_ptr<object_cache::ObjectEndpointPolicy> objectEndpointPolicy_{ nullptr };

@@ -1321,7 +1321,7 @@ RH2D（Remote Host to Device）是一种基于昇腾 NPU 的跨节点数据传�
 
 **2. 服务端（openYuanrong Worker）开启 RH2D**
 
-在 `run_yr_worker.sh` 的 `dscli start` 命令中调整超时时间，添加 `--remote_h2d_device_ids` 、`arena_per_tenant`、`enable_huge_tlb`参数：
+在 `run_yr_worker.sh` 的 `dscli start` 命令中调整超时时间，添加 `--ascend_device_ids`、`arena_per_tenant`、`enable_huge_tlb` 参数：
 
 ```bash
 export NODE_TIMEOUT=300
@@ -1330,7 +1330,7 @@ export NODE_DEAD_TIMEOUT=600
 dscli start -t 600 -w \
   ......
   --arena_per_tenant 1 \
-  --remote_h2d_device_ids "0,1,2,3,4,5,6,7" \
+  --ascend_device_ids "0,1,2,3,4,5,6,7" \
   --enable_huge_tlb true
 ```
 
@@ -1339,7 +1339,7 @@ dscli start -t 600 -w \
 | 参数 | 示例值 | 说明 |
 |------|--------|------|
 | arena_per_tenant | 1 | 每个 tenant 的 arena 数量，初始建议值为 1，在保证功能的前提下提供最快的启动速度 |
-| remote_h2d_device_ids | "0,1,2,3,4,5,6,7" | Worker 使用的 NPU 设备 ID 列表，逗号分隔。赋值即启用 RH2D，默认为空表示不启用。建议配置所有可用 NPU 以轮询建立传输连接，提高总传输带宽 |
+| ascend_device_ids | "0,1,2,3,4,5,6,7" | Worker 使用的逻辑 NPU 设备 ID 列表，逗号分隔。赋值即启用，默认为空表示不启用。 |
 | enable_huge_tlb | true | 开启共享内存大页内存，可有效提升内存的分配与拷贝性能。共享内存大于 21G 时需开启，并需提前配置系统大页 |
 
 完整的 openYuanrong worker启动脚本 `run_yr_worker.sh`如下：
@@ -1364,7 +1364,7 @@ dscli start -t 600 -w \
   --node_dead_timeout_s ${NODE_DEAD_TIMEOUT} \
   --health_check_path ${WORKER_PROBE_PATH} \
   --arena_per_tenant 1 \
-  --remote_h2d_device_ids "0,1,2,3,4,5,6,7" \
+  --ascend_device_ids "0,1,2,3,4,5,6,7" \
   --enable_huge_tlb true
 
 echo "Yuanrong service start finished!"
@@ -1372,14 +1372,14 @@ echo "Yuanrong service start finished!"
 
 **3. 客户端（vLLM）开启 RH2D**
 
-在 Prefill 和 Decode 节点的启动脚本中添加环境变量`export DS_ENABLE_REMOTE_H2D=1`, 启用客户端侧 RH2D 功能, 该环境变量需在启动 vLLM 服务之前设置，修改P节点/D节点`run_dp_template.sh` 模板。完整的 openYuanrong 相关环境变量配置如下：
+在 Prefill 和 Decode 节点的 `run_dp_template.sh` 中指定与 Worker 匹配的传输类型，在 vLLM 启动前生效：
 
 ```bash
 
 # openYuanrong Datasystem
 
 export DS_WORKER_ADDR="${local_ip}:18481"
-export DS_ENABLE_REMOTE_H2D=1
+export DS_ASCEND_TRANSFER_TYPE=ROCE
 unset GOOGLE_LOGTOSTDERR GOOGLE_ALSOLOGTOSTDERR
 ```
 

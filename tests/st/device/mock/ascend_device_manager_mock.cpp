@@ -120,11 +120,7 @@ class PipeCommunicator {
 public:
     PipeCommunicator(std::string rootInfo)
     {
-        // create to fd
-        const ::testing::TestInfo *curTest = ::testing::UnitTest::GetInstance()->current_test_info();
-        std::string caseName = std::string(curTest->test_case_name());
-        std::string name = std::string(curTest->name());
-        rootInfo_ = std::string(LLT_BIN_PATH) + "/ds/" + caseName + "." + name + "/" + rootInfo;
+        rootInfo_ = st::GetTestCaseDataDir() + "/" + rootInfo;
         LOG(ERROR) << "Init rootInfo_ is : " << rootInfo_;
     }
 

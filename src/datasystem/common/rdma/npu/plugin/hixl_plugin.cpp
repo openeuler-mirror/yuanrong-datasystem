@@ -15,6 +15,9 @@
 
 #include <hixl/hixl.h>
 #include <hixl/hixl_types.h>
+#ifdef ASCEND_HIXL_FABRIC_MEM_AVAILABLE
+#include <adxl/adxl_engine.h>
+#endif
 
 #include <exception>
 #include <limits>
@@ -29,7 +32,6 @@ namespace {
 struct HixlEngineContext {
     std::unique_ptr<hixl::Hixl> engine;
     bool initialized = false;
-    std::vector<hixl::TransferOpDesc> transferDescriptors;
 };
 
 bool IsValidString(DsHixlStringView value, bool allowEmpty)
@@ -119,7 +121,6 @@ DsHixlResult FinalizeEngine(DsHixlEngineHandle engine) noexcept
             context->engine->Finalize();
             context->initialized = false;
         }
-        context->transferDescriptors.clear();
         return DS_HIXL_OK;
     });
 }
@@ -260,28 +261,54 @@ DsHixlResult TransferSync(DsHixlEngineHandle engine, const DsHixlTransferRequest
             return DS_HIXL_INVALID_ARGUMENT;
         }
 
-        context->transferDescriptors.clear();
-        context->transferDescriptors.reserve(request->descriptorCount);
+        std::vector<hixl::TransferOpDesc> transferDescriptors;
+        transferDescriptors.reserve(request->descriptorCount);
         for (uint32_t i = 0; i < request->descriptorCount; ++i) {
             const auto &descriptor = request->descriptors[i];
             if (descriptor.localAddr == 0 || descriptor.remoteAddr == 0 || descriptor.length == 0
                 || !FitsSizeT(descriptor.length)) {
-                context->transferDescriptors.clear();
                 return DS_HIXL_INVALID_ARGUMENT;
             }
-            context->transferDescriptors.push_back(hixl::TransferOpDesc{ descriptor.localAddr, descriptor.remoteAddr,
-                                                                         static_cast<size_t>(descriptor.length) });
+            transferDescriptors.push_back(hixl::TransferOpDesc{ descriptor.localAddr, descriptor.remoteAddr,
+                                                                 static_cast<size_t>(descriptor.length) });
         }
 
         hixl::TransferOp transferOperation =
             request->operation == DS_HIXL_TRANSFER_READ ? hixl::READ : hixl::WRITE;
         hixl::Status status = context->engine->TransferSync(ToAscendString(request->remoteEndpoint), transferOperation,
-                                                            context->transferDescriptors, request->timeoutMs);
-        context->transferDescriptors.clear();
+                                                            transferDescriptors, request->timeoutMs);
         SetVendorStatus(vendorStatus, status);
         return ToDsResult(status);
     });
 }
+
+#ifdef ASCEND_HIXL_FABRIC_MEM_AVAILABLE
+DsHixlResult MallocMemory(uint32_t memoryType, uint64_t length, void **ptr, uint32_t *vendorStatus) noexcept
+{
+    return InvokeNoexcept([=]() {
+        if (ptr == nullptr || memoryType != DS_HIXL_MEMORY_HOST || length == 0 || !FitsSizeT(length)) {
+            return DS_HIXL_INVALID_ARGUMENT;
+        }
+        *ptr = nullptr;
+        auto rc = adxl::AdxlEngine::MallocMem(adxl::MEM_HOST, static_cast<size_t>(length), ptr);
+        SetVendorStatus(vendorStatus, static_cast<hixl::Status>(rc));
+        return rc == adxl::SUCCESS && *ptr == nullptr ? DS_HIXL_RUNTIME_ERROR
+                                                     : ToDsResult(static_cast<hixl::Status>(rc));
+    });
+}
+
+DsHixlResult FreeMemory(void *ptr, uint32_t *vendorStatus) noexcept
+{
+    return InvokeNoexcept([=]() {
+        if (ptr == nullptr) {
+            return DS_HIXL_INVALID_ARGUMENT;
+        }
+        auto rc = adxl::AdxlEngine::FreeMem(ptr);
+        SetVendorStatus(vendorStatus, static_cast<hixl::Status>(rc));
+        return ToDsResult(static_cast<hixl::Status>(rc));
+    });
+}
+#endif
 
 const DsHixlApi HIXL_API_V1 = {
     DS_HIXL_ABI_VERSION_1,
@@ -295,6 +322,13 @@ const DsHixlApi HIXL_API_V1 = {
     &RegisterMemory,
     &DeregisterMemory,
     &TransferSync,
+#ifdef ASCEND_HIXL_FABRIC_MEM_AVAILABLE
+    &MallocMemory,
+    &FreeMemory,
+#else
+    nullptr,
+    nullptr,
+#endif
 };
 
 }  // namespace

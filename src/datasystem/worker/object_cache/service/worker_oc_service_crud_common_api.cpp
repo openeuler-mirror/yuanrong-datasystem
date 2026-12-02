@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
@@ -499,6 +500,11 @@ Status WorkerOcServiceCrudCommonApi::AttachShmUnitToObject(const ClientKey &clie
                 return status;
             }
         }
+        CHECK_FAIL_RETURN_STATUS(shmUnit->GetTenantId() == TenantAuthManager::ExtractTenantId(objectKey),
+                                 K_NOT_AUTHORIZED, "Allocation does not belong to object tenant");
+        const auto metadataSize = GetMetadataSize();
+        CHECK_FAIL_RETURN_STATUS(metadataSize <= shmUnit->GetSize() && dataSize <= shmUnit->GetSize() - metadataSize,
+                                 K_INVALID, "Published object exceeds its allocation");
     } else {
         uint64_t metaDataSz = GetMetadataSize();
         RETURN_IF_NOT_OK(AllocateNewShmUnit(objectKey, dataSize, metaDataSz, false, evictionManager_, shmUnit));

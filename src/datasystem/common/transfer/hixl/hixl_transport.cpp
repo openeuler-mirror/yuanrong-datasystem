@@ -1,0 +1,149 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ * Licensed under the Apache License, Version 2.0.
+ */
+#include "datasystem/common/transfer/hixl/hixl_transport.h"
+
+#include "datasystem/common/util/raii.h"
+#include "datasystem/common/util/status_helper.h"
+
+namespace datasystem {
+namespace transfer {
+namespace {
+std::future<Status> Completed(Status status)
+{
+    std::promise<Status> promise;
+    promise.set_value(std::move(status));
+    return promise.get_future();
+}
+}  // namespace
+
+HixlTransport::HixlTransport(HixlOptions options, const DsHixlApi &api, HixlDeviceBinder bind)
+    : transferExecutor_(std::make_unique<HixlTransferExecutor>(std::move(options), api, std::move(bind)))
+{
+}
+
+HixlTransport::~HixlTransport()
+{
+    LOG_IF_ERROR(Shutdown(), "Failed to shut down HIXL transport");
+}
+
+Status HixlTransport::Init()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    CHECK_FAIL_RETURN_STATUS(!stopping_, K_NOT_READY, "HIXL transport is stopping");
+    RETURN_IF_NOT_OK(transferExecutor_->Init());
+    if (transferExecutor_->Options().client && !pool_) {
+        limit_ = transferExecutor_->Options().threads;
+        pool_ = std::make_unique<ThreadPool>(1, limit_, "hixl_transfer");
+    }
+    return Status::OK();
+}
+
+Status HixlTransport::AllocateHostArena(int32_t arenaDevice, size_t bytes, void *&address)
+{
+    return transferExecutor_->AllocateHostArena(arenaDevice, bytes, address);
+}
+
+Status HixlTransport::RegisterMemory(void *address, size_t bytes)
+{
+    return transferExecutor_->RegisterMemory(address, bytes);
+}
+
+Status HixlTransport::UnregisterMemory(void *address)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    available_.wait(lock, [this] { return inFlight_ == 0; });
+    return transferExecutor_->UnregisterMemory(address);
+}
+
+Status HixlTransport::GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const
+{
+    return transferExecutor_->GetLocalEndpoint(physicalDevice, arenaDevice, endpoint);
+}
+
+std::future<Status> HixlTransport::Submit(HixlTransferTask task)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!pool_ || stopping_) {
+        return Completed(Status(K_NOT_READY, "HIXL transfer pool unavailable"));
+    }
+    if (!available_.wait_until(lock, task.deadline, [this] { return stopping_ || inFlight_ < limit_; })) {
+        return Completed(Status(K_RPC_DEADLINE_EXCEEDED, "HIXL admission deadline expired"));
+    }
+    if (stopping_) {
+        return Completed(Status(K_NOT_READY, "HIXL transport is stopping"));
+    }
+    ++inFlight_;
+    try {
+        return pool_->Submit([this, task = std::move(task)] {
+            Raii done([this] {
+                std::lock_guard<std::mutex> guard(mutex_);
+                --inFlight_;
+                available_.notify_all();
+            });
+            return transferExecutor_->Execute(task);
+        });
+    } catch (const std::exception &e) {
+        --inFlight_;
+        available_.notify_one();
+        return Completed(Status(K_RUNTIME_ERROR, e.what()));
+    }
+}
+
+Status HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline)
+{
+    std::vector<std::future<Status>> pending;
+    pending.reserve(batches.size());
+    // A packaged_task future does not join on destruction. Keep every caller-owned buffer live on early exit.
+    Raii join([&pending] {
+        for (auto &future : pending) {
+            if (future.valid()) {
+                future.wait();
+            }
+        }
+    });
+    for (auto &batch : batches) {
+        pending.emplace_back(Submit({ op, batch.first, std::move(batch.second.segments), deadline,
+                                      batch.second.registrationEpoch }));
+    }
+    for (auto &future : pending) {
+        try {
+            RETURN_IF_NOT_OK(future.get());
+        } catch (const std::exception &e) {
+            return Status(K_RUNTIME_ERROR, e.what());
+        }
+    }
+    return Status::OK();
+}
+
+bool HixlTransport::IsQuarantined() const
+{
+    return transferExecutor_->IsQuarantined();
+}
+
+size_t HixlTransport::FabricMemoryBytes() const
+{
+    return transferExecutor_->FabricMemoryBytes();
+}
+
+uint64_t HixlTransport::RegistrationEpoch() const
+{
+    return transferExecutor_->RegistrationEpoch();
+}
+
+Status HixlTransport::Shutdown()
+{
+    std::lock_guard<std::mutex> shutdown(shutdownMutex_);
+    std::unique_ptr<ThreadPool> pool;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+        pool.swap(pool_);
+        available_.notify_all();
+    }
+    pool.reset();
+    return transferExecutor_->Shutdown();
+}
+}  // namespace transfer
+}  // namespace datasystem

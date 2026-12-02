@@ -132,8 +132,8 @@ public:
 
     Status DecreaseReference(const DecreaseReferenceRequest &req, DecreaseReferenceResponse &rsp) override
     {
-        (void)req;
         (void)rsp;
+        releasedAllocations_.fetch_add(req.object_keys_size(), std::memory_order_relaxed);
         return Status::OK();
     }
 
@@ -275,8 +275,17 @@ public:
 
     Status MultiCreate(const MultiCreateReqPb &req, MultiCreateRspPb &rsp) override
     {
-        (void)req;
-        (void)rsp;
+        if (req.has_physical_device_id()) {
+            return Status(K_INVALID, "Expected ordinary shared-memory MultiCreate");
+        }
+        for (int i = 0; i < req.object_key_size(); ++i) {
+            auto *item = rsp.add_results();
+            item->set_shm_id(req.object_key(i));
+            item->set_store_fd(1);
+            item->set_mmap_size(req.data_size(i));
+            item->set_offset(invalidCreateRange_.load(std::memory_order_relaxed) ? 1 : 0);
+            rsp.add_exists(false);
+        }
         return Status::OK();
     }
 
@@ -393,6 +402,8 @@ public:
     }
 
     std::atomic<uint32_t> publishCount_{ 0 };
+    std::atomic<bool> invalidCreateRange_{ false };
+    std::atomic<uint32_t> releasedAllocations_{ 0 };
     std::atomic<StatusCode> getStatus_{ K_OK };
 };
 
@@ -578,6 +589,28 @@ TEST_F(ClientWorkerRemoteApiReconnectTest, PublishFailsFastWhenWorkerDown)
 
     ASSERT_EQ(rc.GetCode(), StatusCode::K_RPC_PEER_DEAD) << rc.ToString();
     ASSERT_LT(elapsedMs, kRequestTimeoutMs + 500) << rc.ToString();
+}
+
+TEST_F(ClientWorkerRemoteApiReconnectTest, MultiCreateUsesOrdinaryShmAndReleasesInvalidRanges)
+{
+    ScopedRequestContext ctx;
+    ApiDeadlineGuard deadline(kRequestTimeoutMs);
+    GetRequestContext()->reqTimeoutDuration.Init(kRequestTimeoutMs);
+    api_->shmEnableType_ = ShmEnableType::UDS;
+    const std::string good = "valid-shm", bad = "bad-shm";
+    constexpr size_t size = 64;
+    std::vector<object_cache::MultiCreateParam> valid{ { 0, good, size } }, invalid{ { 0, bad, size } };
+    uint32_t version = 0;
+    std::vector<bool> exists;
+    bool usesShm = false;
+    DS_ASSERT_OK(api_->MultiCreate(false, valid, version, exists, usesShm));
+    EXPECT_TRUE(usesShm);
+    EXPECT_EQ(valid.front().shmBuf->id, ShmKey::Intern(good));
+    EXPECT_EQ(ocService_->releasedAllocations_.load(), 0u);
+
+    ocService_->invalidCreateRange_ = true;
+    EXPECT_EQ(api_->MultiCreate(false, invalid, version, exists, usesShm).GetCode(), K_INVALID);
+    EXPECT_EQ(ocService_->releasedAllocations_.load(), 1u);
 }
 
 TEST_F(ClientWorkerRemoteApiReconnectTest, GetSeparatesServerStatusFromIngressFailure)

@@ -291,8 +291,10 @@ Status AggregateAllocate(
     const std::string &firstObjectKey,
     std::function<void(std::function<void(uint64_t, uint64_t, uint32_t)>, bool &)> &traversalHelper,
     std::shared_ptr<WorkerOcEvictionManager> evictionManager, std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
-    std::vector<uint32_t> &shmIndexMapping, bool retryOnOOM, bool includeLargeObjects)
+    std::vector<uint32_t> &shmIndexMapping, bool retryOnOOM, bool includeLargeObjects, uint64_t maxKeysPerGroup)
 {
+    CHECK_FAIL_RETURN_STATUS(maxKeysPerGroup > 0 && maxKeysPerGroup <= WORKER_BATCH_GET_AGGREGATE_KEY_MAX_COUNT,
+                             K_INVALID, "Invalid key limit for aggregate allocation");
     // Pre-allocate aggregated chunks of shared memory as ShmOwner, to reduce the number of allocation calls.
     // By default only aggregate small objects (< 1MB), and batch up to 1024 keys and configured total size.
     // Slot migration can opt in to include large objects as well.
@@ -310,7 +312,7 @@ Status AggregateAllocate(
 
         // Seal the last batch and start the new batch.
         uint64_t ceilingSize = Align4BitsCeiling(shmSize);
-        if (currentKeyCount >= WORKER_BATCH_GET_AGGREGATE_KEY_MAX_COUNT
+        if (currentKeyCount >= maxKeysPerGroup
             || ((currentBatchSize + ceilingSize) > WORKER_BATCH_GET_AGGREGATE_GROUP_MAX_SIZE
                 && currentBatchSize > 0)) {
             aggreatedSizes.emplace_back(currentBatchSize);

@@ -567,16 +567,20 @@
         "value": "",
         "description": "File path of tls pwd, optional for yuanrong iam. Use standard characters only. if ca , cert, key is all empty, connect with yuanrong iam without tls."
     },
-    "remote_h2d_device_ids": {
+    "ascend_device_ids": {
         "value": "",
-        "description": "The NPU device ids to be used for Remote H2D purposes given as a list of comma seperated values, default is none. Assigning values enables RemoteH2D."
+        "description": "Comma-separated logical Ascend NPU IDs in endpoint selection order. Empty disables ROCE; both HCCS types require a non-empty list."
     },
-    "remote_h2d_link_type": {
+    "ascend_transfer_type": {
         "value": "ROCE",
-        "description": "Link type for Remote H2D: ROCE or HCCS. Default is ROCE."
+        "description": "Ascend transfer type: ROCE, HccsFabricMem or HccsBufferPool. Configure ascend_device_ids to enable it. FabricMem requires shared_memory_size_mb to be a positive multiple of the device count times 1024 MiB."
     },
-    "remote_h2d_hccs_buffer_pool": {
+    "ascend_fabric_mem_register_owner_only": {
+        "value": "false",
+        "description": "In HccsFabricMem, register each arena only on its owning device's engine. By default all engines register every arena. Ignored by other types."
+    },
+    "ascend_hccs_buffer_pool": {
         "value": "0:0",
-        "description": "HIXL buffer-pool spec for RH2D, format \"<count>:<size>\" (both positive), or \"0:0\" to disable the buffer pool. Only used when remote_h2d_link_type=HCCS."
+        "description": "0:0 or empty means no pool. HccsBufferPool requires positive <count>:<size> (for example 4:8). Ignored by other types."
     }
 }

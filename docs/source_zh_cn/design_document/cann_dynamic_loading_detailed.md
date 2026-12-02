@@ -336,13 +336,9 @@ sequenceDiagram
 `RemoteH2DManager` 构造函数不能返回 `Status`，因此不再使用 `LOG_IF_ERROR(Init())` 吞掉失败，而是把事务结果
 保存到 `initStatus_`。错误传播链固定如下：
 
-1. 客户端先写入 `enableRemoteH2D_`、device ID 和 HCCS 本地地址；当 Remote H2D 已启用时，
-   `SetClientRemoteH2DConfig` 随即构造 Manager 并返回 `GetInitStatus()`。当前 `ObjectClientImpl` 已在
-   `MGetH2D`、`PreRegisterDeviceMemory` 等首次需要设备号的操作中传播该返回值，因此不要求无设备上下文的
-   `HeteroClient::Init()` 提前加载插件。
-2. Worker 在 `WorkerOCServer::InitRpcAndMemoryRuntime` 设置本地 HCCS 地址后、调用共享内存 allocator 前，调用
-   Common/RDMA 内部 `InitializeRemoteH2DManager()`；它在非 NPU 或 Remote H2D 未启用时直接成功，否则返回
-   `RemoteH2DManager::Instance().GetInitStatus()`。初始化失败终止本次 Worker 启动。
+1. 客户端在设备操作时使用实际 NPU 和注册响应中的 Worker 类型检查配置，RoCE 才调用 `InitClientRoce`。
+   `HeteroClient::Init()` 不要求应用已绑定 NPU。
+2. Worker 在 `WorkerOCServer::InitRpcAndMemoryRuntime` 中按有效传输类型选择后端。HIXL 的配置、容量和插件初始化在共享内存分配前完成；失败终止启动。
 3. `SetDeviceIdx`、连接、注册、导入和传输等 Manager 操作在 Remote H2D 已启用时先返回 `initStatus_` 中的
    错误，防止未来调用方漏掉显式初始化检查后访问半初始化 transport。
 4. `AfterFork` 先使继承状态失效，再执行清理和重建；它以重建结果覆盖 `initStatus_`。pthread callback 无法
@@ -853,10 +849,8 @@ public:
 | `Status HeteroClient::PreRegisterDeviceMemory(const std::vector<void *> &, const std::vector<uint64_t> &)` | HCCS 客户端 | 每内存池生命周期 | 注册语义不变，内部句柄改为 opaque token |
 | `Status HeteroClient::MGetH2D(...)` | HCCS 客户端 | 请求路径 | 首次 HCCS 配置阶段可返回插件加载或 ABI 错误；传输行为保持兼容 |
 
-内部配置边界 `Status RemoteH2DManager::SetClientRemoteH2DConfig(bool, uint32_t, const std::string &)` 的签名和
-调用顺序不变，但启用 Remote H2D 时增加 `GetInitStatus()` 返回。新增内部 wrapper
-`Status InitializeRemoteH2DManager()` 供 Worker 启动使用，在非 NPU 构建中返回成功。`DsHixlGetApi` 属于同一
-发行物内部 ABI，不属于公开 SDK。
+RoCE 客户端使用 `InitClientRoce`，Worker 启用 RoCE 设备时使用 `InitializeRemoteH2DManager()`；非 NPU
+构建无法启动配置了设备的 RoCE 后端。`DsHixlGetApi` 属于同一发行物内部 ABI，不属于公开 SDK。
 
 ### 5.2 部署参数
 
@@ -872,7 +866,7 @@ public:
 
 | 变量变化 | 默认值 | 说明 |
 |---|---|---|
-| 无 | 不变 | 现有 `DS_RH2D_LINK_TYPE` 与 `DS_HIXL_CS_ENABLE` 语义不变 |
+| 插件加载无独立开关 | — | SDK 用 `DS_ASCEND_TRANSFER_TYPE` 选择类型；`DS_HIXL_CS_ENABLE` 仅配置 HIXL 通信资源 |
 
 ### 5.4 发布产物约定
 

@@ -72,7 +72,7 @@ struct MultiCreateParam {
     size_t index;
     const std::string &objectKey;
     size_t dataSize;
-    size_t metadataSize;
+    size_t metadataSize = 0;
     std::shared_ptr<ShmUnitInfo> shmBuf;
 #ifdef USE_URMA
     std::shared_ptr<UrmaRemoteAddrPb> urmaDataInfo = nullptr;  // For SendBufferViaUb in MSet MultiCreate path
@@ -90,6 +90,19 @@ struct PublishParam {
     ExistenceOpt existence;
     uint32_t ttlSecond;
     bool returnLocalPublishedIndexes = false;
+
+    static PublishParam ForDeviceSet(const SetParam &param, bool reportLocal)
+    {
+        return { true, param.existence, param.ttlSecond, reportLocal };
+    }
+
+    void ApplyTo(MultiPublishReqPb &req) const
+    {
+        req.set_is_replica(isReplica);
+        req.set_existence(static_cast<uint32_t>(existence));
+        req.set_ttl_second(ttlSecond);
+        req.set_return_local_published_indexes(returnLocalPublishedIndexes);
+    }
 };
 
 struct GetParam {
@@ -105,6 +118,7 @@ struct GetParam {
     // The caller owns this type-erased UB handle and must keep it alive until the synchronous Get returns.
     const void *ubPreAllocHandle = nullptr;
     int32_t requestTimeoutMs = 0;  // Optional per-call RPC budget; 0 uses the configured business timeout.
+    int32_t hixlPhysicalDevice = -1;
 };
 
 struct PiplnRh2dParam {

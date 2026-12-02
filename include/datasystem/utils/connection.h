@@ -54,7 +54,6 @@ struct ConnectOptions {
     bool enableLocalCache = true;
     // Controls routed write placement, including fallback when the preferred same-node worker is unavailable.
     DataPlacementPolicy dataPlacementPolicy = DataPlacementPolicy::PREFERRED_SAME_NODE;
-    bool enableRemoteH2D = false;
     bool enableClientDirectPipelineH2D = false;
     int32_t clientDirectPipelineH2DThreadNum = 64;
     std::shared_ptr<IServiceDiscovery> serviceDiscovery = nullptr;

@@ -413,8 +413,7 @@ Status ShmSession::Get(const DataGetBatchRequest &inputs, GetRspPb &response, st
     return rpcClient_->InvokeClientGet(request, response, payloads);
 }
 
-Status ShmSession::ValidateObjectInfo(const GetRspPb::ObjectInfoPb &info, uint64_t &offset, uint64_t &metadataSize,
-                                      uint64_t &dataSize, uint64_t &mmapSize) const
+Status ValidateGetShmObject(const GetRspPb::ObjectInfoPb &info)
 {
     CHECK_FAIL_RETURN_STATUS(info.store_fd() > 0, K_NOT_FOUND,
                              "WorkerOCService Get did not return shared memory");
@@ -423,10 +422,10 @@ Status ShmSession::ValidateObjectInfo(const GetRspPb::ObjectInfoPb &info, uint64
     CHECK_FAIL_RETURN_STATUS(info.offset() >= 0 && info.data_size() >= 0 && info.metadata_size() >= 0
                                  && info.mmap_size() > 0,
                              K_RUNTIME_ERROR, "WorkerOCService Get returned invalid shared-memory bounds");
-    offset = static_cast<uint64_t>(info.offset());
-    metadataSize = static_cast<uint64_t>(info.metadata_size());
-    dataSize = static_cast<uint64_t>(info.data_size());
-    mmapSize = static_cast<uint64_t>(info.mmap_size());
+    const auto offset = static_cast<uint64_t>(info.offset());
+    const auto metadataSize = static_cast<uint64_t>(info.metadata_size());
+    const auto dataSize = static_cast<uint64_t>(info.data_size());
+    const auto mmapSize = static_cast<uint64_t>(info.mmap_size());
     CHECK_FAIL_RETURN_STATUS(offset <= mmapSize && metadataSize <= mmapSize - offset
                                  && dataSize <= mmapSize - offset - metadataSize,
                              K_RUNTIME_ERROR, "WorkerOCService Get shared-memory range exceeds mmap size");
@@ -551,17 +550,13 @@ Status ShmSession::BuildResult(const GetRspPb::ObjectInfoPb &info, const DataGet
     RETURN_RUNTIME_ERROR_IF_NULL(owner);
     CHECK_FAIL_RETURN_STATUS(IsAlive(), K_RPC_UNAVAILABLE, "Shared-memory session is closed");
     CHECK_FAIL_RETURN_STATUS(input.context != nullptr, K_INVALID, "Transport read context is missing");
-    uint64_t offset = 0;
-    uint64_t metadataSize = 0;
-    uint64_t dataSize = 0;
-    uint64_t mmapSize = 0;
-    RETURN_IF_NOT_OK(ValidateObjectInfo(info, offset, metadataSize, dataSize, mmapSize));
+    RETURN_IF_NOT_OK(ValidateGetShmObject(info));
 
     auto unit = std::make_shared<ShmUnitInfo>();
     unit->fd = static_cast<int>(info.store_fd());
-    unit->mmapSize = mmapSize;
+    unit->mmapSize = static_cast<uint64_t>(info.mmap_size());
     unit->offset = static_cast<ptrdiff_t>(info.offset());
-    unit->size = dataSize;
+    unit->size = static_cast<uint64_t>(info.data_size());
     // OwnReadReference is the factory for owners passed to this SHM-only builder.
     auto *shmOwner = static_cast<ShmReceiveBufferOwner *>(owner.get());
     unit->id = shmOwner->ShmId();
@@ -569,17 +564,17 @@ Status ShmSession::BuildResult(const GetRspPb::ObjectInfoPb &info, const DataGet
     auto mmapEntry = mmapManager_->GetMmapEntryByFd(unit->fd);
     CHECK_FAIL_RETURN_STATUS(mmapEntry != nullptr && unit->pointer != nullptr, K_RUNTIME_ERROR,
                              "Shared-memory mmap entry is unavailable");
-    CHECK_FAIL_RETURN_STATUS(mmapEntry->GetMmapSize() == mmapSize, K_RUNTIME_ERROR,
+    CHECK_FAIL_RETURN_STATUS(mmapEntry->GetMmapSize() == unit->mmapSize, K_RUNTIME_ERROR,
                              "WorkerOCService Get mmap size does not match the cached fd");
 
     DataGetResult built;
     built.response.mutable_error()->set_error_code(K_OK);
     built.response.set_data_size(info.data_size());
     built.response.set_data_source(DataTransferSource::DATA_ALREADY_TRANSFERRED);
-    built.externalData = static_cast<const uint8_t *>(unit->pointer) + offset;
-    built.externalSize = dataSize;
+    built.externalData = static_cast<const uint8_t *>(unit->pointer) + unit->offset;
+    built.externalSize = unit->size;
     ExternalBufferMeta meta;
-    meta.metadataSize = metadataSize;
+    meta.metadataSize = static_cast<uint32_t>(info.metadata_size());
     meta.shmId = unit->id;
     meta.lockId = lockId_;
     meta.mode.SetWriteMode(WriteMode(info.write_mode()));

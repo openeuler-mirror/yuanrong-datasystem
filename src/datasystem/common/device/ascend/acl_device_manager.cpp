@@ -141,6 +141,7 @@ void AclDeviceManager::DlsymFuncObj()
     DLSYM_FUNC_OBJ(MemCopyD2D, pluginHandle_);
 
     DLSYM_FUNC_OBJ(GetDeviceIdx, pluginHandle_);
+    DLSYM_FUNC_OBJ(GetPhysicalDeviceId, pluginHandle_);
     DLSYM_FUNC_OBJ(SetDeviceIdx, pluginHandle_);
     DLSYM_FUNC_OBJ(RtCreateStream, pluginHandle_);
     DLSYM_FUNC_OBJ(RtSynchronizeStream, pluginHandle_);
@@ -284,6 +285,13 @@ Status AclDeviceManager::GetDeviceIdx(int32_t &deviceIdx)
                 aclRet));
     }
     return Status::OK();
+}
+
+Status AclDeviceManager::GetPhysicalDeviceId(int32_t deviceIdx, int32_t &physicalDeviceIdx)
+{
+    RETURN_IF_NOT_OK(CheckPluginOk());
+    RETURN_RUNTIME_ERROR_IF_NULL(GetPhysicalDeviceIdFunc_);
+    RETURN_ACL_RESULT(GetPhysicalDeviceIdFunc_(deviceIdx, physicalDeviceIdx));
 }
 
 Status AclDeviceManager::SetDeviceIdx(int32_t deviceId)
@@ -447,6 +455,24 @@ Status AclDeviceManager::aclInit(const char *configPath)
     RETURN_IF_NOT_OK(CheckPluginOk());
     RETURN_RUNTIME_ERROR_IF_NULL(DSAclInitFunc_);
     RETURN_ACL_RESULT(DSAclInitFunc_(configPath));
+}
+
+Status AclDeviceManager::EnsureAclInitialized(bool *initializedHere)
+{
+    if (initializedHere) {
+        *initializedHere = false;
+    }
+    RETURN_IF_NOT_OK(CheckPluginOk());
+    RETURN_RUNTIME_ERROR_IF_NULL(DSAclInitFunc_);
+    constexpr int alreadyInitialized = 100002;
+    int rc = DSAclInitFunc_(nullptr);
+    if (rc == alreadyInitialized) {
+        return Status::OK();
+    }
+    if (initializedHere && rc == 0) {
+        *initializedHere = true;
+    }
+    RETURN_ACL_RESULT(rc);
 }
 
 Status AclDeviceManager::aclrtSetDevice(int deviceId)

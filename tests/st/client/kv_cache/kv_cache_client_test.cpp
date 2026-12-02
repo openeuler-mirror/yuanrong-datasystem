@@ -1634,16 +1634,22 @@ TEST_F(KVCacheClientTest, TestSetGetDelTheSameKeyConcurrently)
 
 TEST_F(KVCacheClientTest, TestDelKeyMeetsRPCDeadLineExceeded)
 {
-    std::string key = "key";
-    std::string val = "value";
+    constexpr uint32_t metadataOwner = 0;
+    constexpr char injectName[] = "master.DeleteAllCopyMeta.begin";
+    std::string key;
+    DS_ASSERT_OK(FindKeyRoutedToWorker(metadataOwner, "delete_deadline_", key));
+    DS_ASSERT_OK(client_->Set(key, "value"));
 
-    DS_ASSERT_OK(client_->Set(key, val));
+    std::shared_ptr<KVClient> deleteClient;
+    InitTestKVClient(1, deleteClient);
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, metadataOwner, injectName, "1*return(K_RPC_DEADLINE_EXCEEDED)->off"));
+    DS_ASSERT_OK(deleteClient->Del(key));
 
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "worker.DeleteAllCopyMeta", "1*return(K_RPC_DEADLINE_EXCEEDED)"));
-
-    std::shared_ptr<KVClient> client1;
-    InitTestKVClient(1, client1);
-    DS_ASSERT_OK(client1->Del(key));
+    uint64_t attempts = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, metadataOwner, injectName, attempts));
+    EXPECT_GE(attempts, 2u);
+    std::string value;
+    EXPECT_EQ(client_->Get(key, value).GetCode(), K_NOT_FOUND);
 }
 
 TEST_F(KVCacheClientTest, TestPRAMSetAndDelTheSameKeyConcurrently)

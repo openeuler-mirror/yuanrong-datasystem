@@ -8,6 +8,7 @@ ds_cc_library(
         "device_buffer.h",
         "device_util.h",
     ],
+    visibility = ["//src/datasystem:__subpackages__", "//tests/st/device:__pkg__"],
     deps = [
         "//include/datasystem/hetero:hetero_headers",
         "//include/datasystem/object:object_headers",

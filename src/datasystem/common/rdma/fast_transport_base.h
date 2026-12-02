@@ -70,7 +70,7 @@ Status RegisterHostMemory(void *segAddress, const uint64_t &segSize);
 bool IsFastTransportEnabled();
 
 /**
- * @brief Whether remote H2D is enabled according to FLAGS_enable_remote_h2d.
+ * @brief Whether the process uses the RoCE RemoteH2D backend.
  * @return true if remote H2D is enabled.
  */
 bool IsRemoteH2DEnabled();

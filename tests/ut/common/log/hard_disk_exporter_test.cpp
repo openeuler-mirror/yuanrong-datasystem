@@ -351,9 +351,10 @@ TEST_F(HardDiskExporterTest, ResourceCollectorWritesKvResourceLogJsonLines)
 
     ResMetricCollector collector;
     DS_ASSERT_OK(collector.Init());
-    // SHARED_MEMORY: 6 slash-separated fields; ods records first 4, drops sc_memory_*.
+    // Memory and FabricMem backing are recorded; Stream Cache sub-fields are filtered.
     collector.RegisterCollectHandler(ResMetricName::SHARED_MEMORY,
                                      [] { return "73814/80000/1073741824/0.069/100/200"; });
+    collector.RegisterCollectHandler(ResMetricName::FABRIC_MEMORY, [] { return "2097152"; });
     // Single-field group, flattens to a scalar.
     collector.RegisterCollectHandler(ResMetricName::ACTIVE_CLIENT_COUNT, [] { return "3"; });
     collector.Start();
@@ -373,6 +374,7 @@ TEST_F(HardDiskExporterTest, ResourceCollectorWritesKvResourceLogJsonLines)
     // ods-dropped sub-fields must not appear.
     EXPECT_FALSE(FileContains(jsonPath, "sc_memory_usage"));
     EXPECT_FALSE(FileContains(jsonPath, "sc_memory_limit"));
+    EXPECT_TRUE(FileContains(jsonPath, "\"fabric_memory\":2097152"));
     // ods-dropped groups must not appear at all.
     EXPECT_FALSE(FileContains(jsonPath, "sc_local_cache"));
     EXPECT_FALSE(FileContains(jsonPath, "stream_count"));

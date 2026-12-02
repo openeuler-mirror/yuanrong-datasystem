@@ -110,6 +110,9 @@ public:
      */
     virtual Status GetDeviceIdx(int32_t &deviceIdx);
 
+    /** Map a process-visible logical NPU ID to the physical ID used for remote engine selection. */
+    Status GetPhysicalDeviceId(int32_t deviceIdx, int32_t &physicalDeviceIdx);
+
     /**
      * @brief Verify if devices ID is valid
      * @param[in] deviceId Device ID to verify
@@ -295,6 +298,8 @@ public:
     virtual Status DSHcclGetCommAsyncError(HcclComm comm);
 
     virtual Status aclInit(const char *configPath);
+    /** Accept an already initialized ACL runtime. Only a caller that initialized it here owns finalization. */
+    Status EnsureAclInitialized(bool *initializedHere = nullptr);
 
     virtual Status aclrtSetDevice(int deviceId);
 
@@ -515,6 +520,7 @@ private:
     REG_METHOD(MallocDeviceMemory, int, size_t, void *&);
     REG_METHOD(FreeDeviceMemory, int, void *);
     REG_METHOD(GetDeviceIdx, int, int32_t &);
+    REG_METHOD(GetPhysicalDeviceId, int, int32_t, int32_t &);
     REG_METHOD(MemCopyD2H, int, void *, size_t, const void *, size_t);
     REG_METHOD(MemCopyH2D, int, void *, size_t, const void *, size_t);
     REG_METHOD(MemCopyD2D, int, void *, size_t, const void *, size_t);

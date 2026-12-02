@@ -1,0 +1,4 @@
+add_library(common_hixl_transport STATIC hixl_transport.cpp hixl_transfer_executor.cpp)
+target_link_libraries(common_hixl_transport PUBLIC common_util common_log PRIVATE common_metrics)
+add_library(common_hixl_runtime STATIC hixl_runtime.cpp)
+target_link_libraries(common_hixl_runtime PUBLIC common_hixl_transport PRIVATE common_flags common_inject)

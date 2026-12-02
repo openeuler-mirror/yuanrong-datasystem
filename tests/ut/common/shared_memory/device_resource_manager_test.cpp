@@ -78,6 +78,54 @@ protected:
 
 };
 
+TEST_F(MemMgrBaseTest, ExternalHostBackingSplitsCapacityAndReleasesEachAllocationOnce)
+{
+    auto sizes = std::make_shared<std::vector<size_t>>();
+    auto releases = std::make_shared<unsigned>(0);
+    memory::SharedArenaBacking backing{ { 5, 2 }, MB, {}, {} };
+    backing.createFunc = [sizes](int32_t device, void **ptr, size_t size) {
+        EXPECT_EQ(device, sizes->empty() ? 5 : 2);
+        *ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (*ptr == MAP_FAILED) {
+            *ptr = nullptr;
+            return Status(K_OUT_OF_MEMORY, "test mmap failed");
+        }
+        sizes->push_back(size);
+        return Status::OK();
+    };
+    backing.destroyFunc = [releases](void *ptr, size_t size) {
+        ++*releases;
+        return munmap(ptr, size) == 0 ? Status::OK() : Status(K_RUNTIME_ERROR, "test munmap failed");
+    };
+    auto *allocator = Allocator::Instance();
+    DS_ASSERT_OK(allocator->Init(16 * MB, false, true, 5000, 100, 100, backing));
+    EXPECT_EQ(allocator->Init(16 * MB, false, true, 5000, 100, 100, backing).GetCode(), K_NOT_READY);
+    std::shared_ptr<memory::ArenaGroup> group;
+    EXPECT_EQ(allocator->CreateArenaGroup(15 * MB, group).GetCode(), K_INVALID);
+    EXPECT_TRUE(sizes->empty());
+    DS_ASSERT_OK(allocator->CreateArenaGroup("tenant", 16 * MB, group));
+    EXPECT_EQ(*sizes, (std::vector<size_t>{ 8 * MB, 8 * MB }));
+    const auto fds = group->GetAllFds();
+    ASSERT_EQ(fds.size(), 2u);
+    EXPECT_GE(fds[0], 0);
+    EXPECT_GE(fds[1], 0);
+    EXPECT_NE(fds[0], fds[1]);
+    {
+        auto owner = std::make_shared<ShmOwner>();
+        ShmUnit slice, standalone;
+        DS_ASSERT_OK(owner->AllocateMemory("tenant", 4096, false));
+        DS_ASSERT_OK(owner->DistributeMemory(32, slice));
+        DS_ASSERT_OK(standalone.AllocateMemory("tenant", 32, false));
+        EXPECT_EQ(owner->GetDeviceId(), 5);
+        EXPECT_EQ(slice.GetDeviceId(), owner->GetDeviceId());
+        EXPECT_EQ(standalone.GetDeviceId(), 2);
+        EXPECT_NE(slice.GetFd(), standalone.GetFd());
+    }
+    DS_ASSERT_OK(group->DestroyAll());
+    DS_ASSERT_OK(group->DestroyAll());
+    EXPECT_EQ(*releases, 2u);
+}
+
 TEST_F(MemMgrBaseTest, AllocationAndRetryRules)
 {
     struct Case {

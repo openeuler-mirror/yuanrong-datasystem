@@ -56,6 +56,16 @@ class ResourceReportSchemaTest(unittest.TestCase):
     def test_legacy_queue_column_does_not_shift_metrics(self):
         self.assertEqual(self.parse_record(True), self.parse_record(False))
 
+    def test_fabricmem_column_keeps_optional_group_positions(self):
+        values = ["1/2/3/0.5/0/0", "8", "9", "10", "5/6/7/8/0.4", "15/16/17/18/19", "0", "0",
+                  "1/2/3/4/5/6/1/8/9/10/11"]
+        prefix = ["field"] * report._RESOURCE_LOG_PREFIX_FIELD_COUNT
+        before = report._parse_resource_metrics(prefix + values)
+        self.assertEqual(before["oc_miss"], 19)
+        after = report._parse_resource_metrics(prefix + values + ["2147483648"])
+        self.assertEqual(after.pop("fabricmem_physical_memory_usage"), 2147483648)
+        self.assertEqual(before, after)
+
 
 if __name__ == "__main__":
     unittest.main()

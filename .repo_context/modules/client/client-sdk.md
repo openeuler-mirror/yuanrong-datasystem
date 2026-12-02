@@ -668,7 +668,23 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   and moves the selected Buffer owners instead of deep-copying `DeviceBlobList::blobs`; async calls build the same
   views from `AsyncMSetD2HState`'s owning copy. The D2H composer and ACL/CUDA resource managers consume these refs,
   while local/remote `MultiPublish` serializes protobuf `blob_sizes` directly from them with pre-reserved
-  `RepeatedField` capacity. D2H does not initialize RH2D/HIXL configuration.
+  `RepeatedField` capacity on the ordinary D2H path. HCCS device I/O requires bound placement. Writes target the
+  bound Worker. SDK constructors have no device-transfer enable switch. SDK init parses `DS_ASCEND_TRANSFER_TYPE`
+  without binding an NPU; device I/O checks the requested type against the bound Worker's effective type
+  from registration, including after reconnect. An unspecified type can use RoCE on an NPU when advertised.
+  On a device Get the bound Worker obtains remote ranges and endpoints through its existing
+  worker-to-worker Get flow. One response maps each range to the source table. HCCS stores contiguous bytes;
+  only the SDK walks the current call's lengths for gather/scatter.
+  The write and read splits may differ if their totals match. MultiCreate and Get associate each range with
+  the engine exposing its arena. MultiCreate indexes paired endpoint and registration-epoch arrays on the bound
+  Worker; Get indexes sources that also identify the Worker to which each read reference must be returned.
+  Owner-only FabricMem can use multiple endpoints on a single Worker within
+  one request; SDKs consume the response table, not the worker's registration policy. BufferPool copies local objects
+  via `MemCopyBetweenDevAndHost` only with a verified bound SHM channel; a same-host topology hint alone is not enough.
+  For HIXL the SDK defaults its endpoint IP to the bound worker's host; a client binding a remote worker supplies
+  its own reachable IPv4 via `DS_HIXL_D2RH_LOCAL_IP`. Endpoint selection does not probe the network or select a replica.
+  Only the HIXL engines consume the relay-pool specification. FabricMem and BufferPool transfers not using SHM
+  group descriptors by **target engine endpoint**. `MultiPublish` follows the confirmed copy in both paths.
 - Python exposes both ETCD-backed `ServiceDiscovery` and coordinator-backed `CoordinatorServiceDiscovery`. When a
   `KVClient` is constructed with either discovery wrapper, the Python layer passes the native `IServiceDiscovery`
   object from the wrapper's public `native_discovery` property into the pybind `KVClient` constructor so the C++

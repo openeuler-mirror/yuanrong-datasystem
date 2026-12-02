@@ -37,6 +37,8 @@
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/object_cache/provider_ub_failure_detail.h"
+#include "datasystem/common/object_cache/hixl_object_info.h"
+#include "datasystem/common/object_cache/hixl_source_table.h"
 #include "datasystem/common/object_cache/ub_health_summary_codec.h"
 #include "datasystem/common/object_cache/shm_guard.h"
 #include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
@@ -99,6 +101,20 @@ void AttachPublishedSelfUbHealth(const std::shared_ptr<WorkerOCServiceImpl> &ser
 void MovePayload(std::vector<RpcMessage> &src, std::vector<RpcMessage> &dst)
 {
     dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+}
+
+void RefreshHixlSourceEpoch(BatchGetObjectRemoteRspPb &rsp)
+{
+    if (rsp.hixl_sources().empty()) {
+        return;
+    }
+    // Refilling a spilled object may have registered an arena after endpoint selection.
+    if (auto worker = transfer::WorkerHixl()) {
+        const auto epoch = worker->transport.RegistrationEpoch();
+        for (auto &source : *rsp.mutable_hixl_sources()) {
+            source.set_hixl_registration_epoch(epoch);
+        }
+    }
 }
 
 std::string GetRemoteAddressForLog(const GetObjectRemoteReqPb &req)
@@ -1026,11 +1042,7 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
     // No nested scope here: workerTimeCost is a value member not inherited by inner scopes.
     PerfPoint batchImplPoint(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE_IMPL);
     const std::string &objectKey = req.object_key();
-    const bool tryLock = req.try_lock();
     const uint64_t version = req.version();
-    const uint64_t offset = req.read_offset();
-    const uint64_t size = req.read_size();
-    const uint64_t expectedDataSize = req.data_size();
     std::shared_ptr<SafeObjType> safeEntry;
 
     Status rc = Status::OK();
@@ -1046,8 +1058,16 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
     });
     RETURN_IF_NOT_OK(rc);
 
-    RETURN_IF_NOT_OK(LockEntryForRemoteGetWithTiming(objectKey, tryLock, version, safeEntry));
-    Raii raii([safeEntry]() { safeEntry->RUnlock(); });
+    RETURN_IF_NOT_OK(LockEntryForRemoteGetWithTiming(objectKey, req.try_lock(), version, safeEntry));
+    const auto *batchReader = batchRh2dContext ? batchRh2dContext->hixlReader : nullptr;
+    const auto *reader = req.has_hixl_reader() ? &req.hixl_reader() : batchReader;
+    bool writeLocked = false;
+    if (reader && (*safeEntry)->IsSpilled() && !(*safeEntry)->IsShmUnitExistsAndComplete()) {
+        safeEntry->RUnlock();
+        RETURN_IF_NOT_OK(safeEntry->WLock());
+        writeLocked = true;
+    }
+    Raii raii([&]() { writeLocked ? safeEntry->WUnlock() : safeEntry->RUnlock(); });
     auto &entry = *safeEntry;
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(!entry->stateInfo.IsCacheInvalid() && !entry->IsInvalid(), K_INVALID,
                                          FormatString("[ObjectKey %s] is invalid", objectKey));
@@ -1057,23 +1077,61 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
     const bool isUrmaFastTransport = IsUrmaEnabled() && req.has_urma_info();
     const bool isPipelineH2DRequest = isUrmaFastTransport && OsXprtPipln::IsPiplnH2DRequest(req.urma_info());
     bool isFastTransportEnabled = isUrmaFastTransport || (IsUcpEnabled() && req.has_ucp_info());
-    RETURN_IF_NOT_OK(CheckFastTransportSize(entry, expectedDataSize, objectKey, isFastTransportEnabled, rsp));
+    RETURN_IF_NOT_OK(CheckFastTransportSize(entry, req.data_size(), objectKey, isFastTransportEnabled, rsp));
 
     // Read before LoadPayloadAndFillResponse: the spill branch may change the entry state. countHit keeps
     // the in-process QueryMeta inline pull (try_lock=true from the master) out of the hit-info counters so
     // bound-mode hit_info stays unchanged; only client data-plane reads count.
-    const bool countHit = tryLock && fromClientRead;
+    const bool countHit = req.try_lock() && fromClientRead;
     const bool fromSpill = countHit && entry->IsSpilled() && entry->GetShmUnit() == nullptr;
-    Status loadRc = LoadPayloadAndFillResponse(req, rsp, entry, outPayload, objectKey, offset, size, blocking,
-                                               eventKeys, batchPtr, batchRootInfo, batchRh2dContext, fallbackStatus,
-                                               isFastTransportEnabled, isUrmaFastTransport, isPipelineH2DRequest,
-                                               batchImplPoint);
+    if (reader) {
+        return FillHixlReadLocation(objectKey, *reader, batchRh2dContext ? batchRh2dContext->hixlSources : nullptr,
+                                    writeLocked, entry, rsp);
+    }
+    Status loadRc = LoadPayloadAndFillResponse(req, rsp, entry, outPayload, objectKey, req.read_offset(),
+                                               req.read_size(), blocking, eventKeys, batchPtr, batchRootInfo,
+                                               batchRh2dContext, fallbackStatus, isFastTransportEnabled,
+                                               isUrmaFastTransport, isPipelineH2DRequest, batchImplPoint);
     if (loadRc.IsOk() && countHit) {
         // Staged here and committed by the RPC layer only after the response is delivered: a local
         // delivery failure (Write/SendPayload error) must not count keys the client never received.
         pendingHit = fromSpill ? HitSource::kDisk : HitSource::kMemory;
     }
     return loadRc;
+}
+
+Status WorkerWorkerOCServiceImpl::FillHixlReadLocation(const std::string &objectKey, const HixlReaderPb &reader,
+                                                       LocalHixlSources *batchSources, bool writeLocked,
+                                                       SafeObjType &entry, GetObjectRemoteRspPb &rsp)
+{
+    const bool validReader = !reader.client_id().empty() && reader.physical_device_id() >= 0;
+    CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested() && validReader, K_NOT_SUPPORTED, "Invalid HIXL reader");
+    if (writeLocked && entry->IsSpilled()) {
+        ReadObjectKV kv(ReadKey(objectKey), entry);
+        RETURN_IF_NOT_OK(LoadSpilledObjectToMemory(kv, ocClientWorkerSvc_->evictionManager_));
+    }
+    const bool available = !entry->stateInfo.IsMigrationUnconfirmed() && !entry->stateInfo.IsNeedToDelete();
+    CHECK_FAIL_RETURN_STATUS(entry->IsPublished() && entry->HasCompleteMigrationPayload() && available,
+                             K_NOT_FOUND, "HIXL source is not readable");
+    auto unit = entry->GetShmUnit();
+    auto *location = rsp.mutable_hixl_location();
+    if (batchSources) {
+        uint32_t sourceIndex = 0;
+        RETURN_IF_NOT_OK(batchSources->Intern(reader.physical_device_id(), *unit, sourceIndex));
+        rsp.set_hixl_source_index(sourceIndex);
+    } else {
+        RETURN_IF_NOT_OK(DescribeHixlSource(transfer::WorkerHixl(), reader.physical_device_id(), *unit, localAddress_,
+                                            *location->mutable_source()));
+    }
+    RETURN_IF_NOT_OK(SetHixlRegion(*unit, entry->GetMetadataSize(), entry->GetDataSize(), *location->mutable_region()));
+    location->set_shm_id(unit->GetId());
+    const auto client = ClientKey::Intern(reader.client_id());
+    RETURN_IF_NOT_OK(ocClientWorkerSvc_->memoryRefTable_->AddReadReference(client, unit));
+    rsp.set_data_source(DATA_DELAY_TRANSFER);
+    rsp.set_data_size(entry->GetDataSize());
+    rsp.set_create_time(entry->GetCreateTime());
+    rsp.set_life_state(static_cast<uint32_t>(entry->GetLifeState()));
+    return Status::OK();
 }
 
 Status WorkerWorkerOCServiceImpl::CheckCoordinatorState(const CheckCoordinatorStateReqPb &,
@@ -1264,6 +1322,7 @@ Status WorkerWorkerOCServiceImpl::BatchGetObjectRemoteImpl(BatchGetObjectRemoteR
                                                            BatchRh2dContext &batchTransportContext)
 {
     PerfPoint point(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE);
+    batchTransportContext.hixlReader = req.has_hixl_reader() ? &req.hixl_reader() : nullptr;
     if (IsUrmaEnabled() && !batchTransportContext.IsUrmaTcpFallback()) {
         for (const auto &subReq : req.requests()) {
             if (subReq.has_urma_info()) {
@@ -1309,6 +1368,8 @@ Status WorkerWorkerOCServiceImpl::BatchGetObjectRemoteImpl(BatchGetObjectRemoteR
         parallelRes.resize(parallelSize);
         PerfPoint loopPoint(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE_IMPL_LOOP_SERIAL);
         BatchRh2dContext batchRh2dContext = batchTransportContext;
+        LocalHixlSources sources(localAddress_, parallelRes.front().hixlSources);
+        batchRh2dContext.hixlSources = &sources;
         if (req.requests_size() > 0) {
             auto *firstReq = req.mutable_requests(0);
             *(firstReq->mutable_comm_id()) = req.comm_id();
@@ -1337,8 +1398,19 @@ Status WorkerWorkerOCServiceImpl::MergeParallelBatchGetResult(const BatchGetObje
                                                               std::vector<HitSource> &stagedHits)
 {
     uint64_t index = 0;
+    HixlSourceTable sources;
     for (auto &loc : parallelRes) {
+        std::vector<uint32_t> sourceIndexes;
+        sourceIndexes.reserve(loc.hixlSources.size());
+        for (const auto &source : loc.hixlSources) {
+            sourceIndexes.push_back(sources.Intern(source, rsp));
+        }
         for (auto &resp : loc.respPbs) {
+            if (resp.data_source() == DATA_DELAY_TRANSFER && resp.has_hixl_location()) {
+                const bool mapped = resp.has_hixl_source_index() && resp.hixl_source_index() < sourceIndexes.size();
+                CHECK_FAIL_RETURN_STATUS(mapped, K_INVALID, "Missing partition HIXL source for remote range");
+                resp.set_hixl_source_index(sourceIndexes[resp.hixl_source_index()]);
+            }
             rsp.add_responses()->Swap(&resp);
         }
         // Same order as the responses swapped above; committed by the RPC layer after delivery.
@@ -1379,6 +1451,7 @@ Status WorkerWorkerOCServiceImpl::MergeParallelBatchGetResult(const BatchGetObje
         loc.fallbackPayloads.clear();
         loc.fallbackStatuses.clear();
     }
+    RefreshHixlSourceEpoch(rsp);
     return Status::OK();
 }
 
@@ -1528,6 +1601,8 @@ Status WorkerWorkerOCServiceImpl::ParallelBatchGetObject(
                     batchPtr->localSgeInfos.reserve(endPos - startPos);
                 }
                 BatchRh2dContext batchRh2dContext = batchTransportContext;
+                LocalHixlSources sources(localAddress_, parallelRes[i].hixlSources);
+                batchRh2dContext.hixlSources = &sources;
                 auto *firstReq = req.mutable_requests(startPos);
                 *(firstReq->mutable_comm_id()) = req.comm_id();
                 LOG_IF_ERROR(PrepareBatchRh2dContext(*firstReq, batchRh2dContext), "PrepareBatchRh2dContext failed");
