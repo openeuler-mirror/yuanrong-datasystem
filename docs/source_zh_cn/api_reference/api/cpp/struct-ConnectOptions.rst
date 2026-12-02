@@ -80,10 +80,6 @@ ConnectOptions
         默认值为 ``PREFERRED_SAME_NODE``，不受同一进程中其他 ``KVClient`` 的初始化顺序影响。
         该配置不改变 Get/MGet 的 metadata owner 路由和传输行为。
 
-    .. cpp:member:: bool enableRemoteH2D = false;
-        
-        如果为 true，开启 RH2D 功能，该功能需要服务端同步开启 ``enable_remote_h2d`` 能力。默认值：false
-
     .. cpp:member:: bool enableClientDirectPipelineH2D = false;
 
         是否开启 Client 无本地 Worker 场景的 Pipeline H2D 能力。默认值：``false``。开启后，Client 可复用

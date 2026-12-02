@@ -16,9 +16,9 @@
 
 #include "datasystem/common/flags/common_flags.h"
 
-#include <sstream>
 #include <string>
 
+#include "datasystem/common/flags/ascend_transfer_config.h"
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/rdma/urma_send_lane.h"
 #include "datasystem/common/util/validator.h"
@@ -87,48 +87,13 @@ bool ValidateEnableRdma(const char *flagName, bool value)
 #endif
 }
 
-bool ValidateRemoteH2DLinkType(const char *flagName, const std::string &value)
+bool ValidateAscendTransferType(const char *flagName, const std::string &value)
 {
-    if (value == "ROCE" || value == "HCCS") {
+    if (datasystem::transfer::ParseAscendTransferType(value) != datasystem::transfer::AscendTransferType::INVALID) {
         return true;
     }
-    LOG(ERROR) << FormatString("Invalid %s: '%s'. Must be 'ROCE' or 'HCCS'.", flagName, value);
+    LOG(ERROR) << FormatString("Invalid %s: '%s'. Expected ROCE, HccsFabricMem or HccsBufferPool.", flagName, value);
     return false;
-}
-
-bool ValidateRemoteH2DHccsBufferPool(const char *flagName, const std::string &value)
-{
-    uint64_t count = 0;
-    uint64_t size = 0;
-    char colon = 0;
-    char trailing = 0;
-    std::istringstream iss(value);
-    iss >> count >> colon >> size;
-    const bool enabledConfig = count > 0 && size > 0;
-    const bool disabledConfig = value == "0:0";
-    if (!iss.fail() && colon == ':' && !(iss >> trailing) && (enabledConfig || disabledConfig)) {
-        return true;
-    }
-    LOG(ERROR) << FormatString(
-        "Invalid %s: '%s'. Expected \"<count>:<size>\" with both values positive, or \"0:0\" to disable it.",
-        flagName, value);
-    return false;
-}
-
-bool ValidateEnableRemoteH2D(const char *flagName, bool value)
-{
-    (void)flagName;
-#ifdef BUILD_HETERO
-    (void)value;
-    // Fixme: Conflict with URMA.
-    return true;
-#else
-    if (value) {
-        LOG(ERROR) << FormatString("Worker not build with Ascend support, but %s set to true", flagName);
-        return false;
-    }
-    return true;
-#endif
 }
 
 bool ValidatePercent(const char *flagName, uint32_t value)
@@ -178,9 +143,7 @@ DS_DEFINE_validator(ub_numa_src_chip_policy, &ValidateUbNumaSrcChipPolicy);
 DS_DEFINE_validator(urma_send_jetty_lane_pool_size, &Validator::ValidateUint32);
 DS_DEFINE_validator(urma_send_lane_count_per_peer, &Validator::ValidateUint32);
 DS_DEFINE_validator(shared_memory_distribution_policy, &ValidateSharedMemoryDistributionPolicy);
-DS_DEFINE_validator(enable_remote_h2d, &ValidateEnableRemoteH2D);
-DS_DEFINE_validator(remote_h2d_link_type, &ValidateRemoteH2DLinkType);
-DS_DEFINE_validator(remote_h2d_hccs_buffer_pool, &ValidateRemoteH2DHccsBufferPool);
+DS_DEFINE_validator(ascend_transfer_type, &ValidateAscendTransferType);
 DS_DEFINE_validator(enable_rdma, &ValidateEnableRdma);
 DS_DEFINE_validator(rebalance_source_usage_percent, &ValidatePercent);
 DS_DEFINE_validator(rebalance_usage_gap_percent, &ValidatePercent);

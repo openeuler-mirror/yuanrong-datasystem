@@ -135,7 +135,7 @@ def init_test_hetero_client():
     # Import in the forked worker so datasystem logging is initialized with the worker PID.
     from yr.datasystem.hetero_client import HeteroClient
 
-    client = HeteroClient(args.ip, args.port, enable_remote_h2d=True)
+    client = HeteroClient(args.ip, args.port)
     client.init()
     return client
 

@@ -263,8 +263,15 @@ public:
      */
     std::vector<std::shared_ptr<Request>> GetRequestsByObject(const std::string &objKey)
     {
+        return GetRequestsByObjectIf(objKey, [](const auto &) { return true; });
+    }
+
+    // Check the snapshot under the table accessor; callers do not copy a fan-out list they cannot use.
+    template <typename Predicate>
+    std::vector<std::shared_ptr<Request>> GetRequestsByObjectIf(const std::string &objKey, Predicate accepts)
+    {
         typename TbbRequestTable::const_accessor acc;
-        if (requestTable_.find(acc, objKey)) {
+        if (requestTable_.find(acc, objKey) && accepts(acc->second)) {
             return acc->second;
         }
         return {};

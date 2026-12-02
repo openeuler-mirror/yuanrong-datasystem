@@ -56,6 +56,9 @@ int FreeDeviceMemory(void *deviceData);
  */
 int GetDeviceIdx(int32_t &deviceIdx);
 
+/** Resolve a process-visible logical device to a physical NPU ID; return the ACL error if mapping is unavailable. */
+int GetPhysicalDeviceId(int32_t deviceIdx, int32_t &physicalDeviceIdx);
+
 /**
  * @brief Copy device memory from device to host.
  * @param[out] hostDst The destination host memory pointer.

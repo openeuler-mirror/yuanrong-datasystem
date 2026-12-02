@@ -32,8 +32,6 @@
 
 namespace datasystem {
 
-enum class HixlMemoryMode { BUFFER_POOL, ROCE_DIRECT, FABRIC_MEM };
-
 class HixlTransport : public RH2DTransportStrategy {
 public:
     HixlTransport() = default;
@@ -74,6 +72,7 @@ private:
         DsHixlMemHandle handle;
     };
 
+    Status InitEngines(const std::vector<int32_t> &devices, const std::string &bufferPool);
     Status InitializeSingleDevice(int32_t devId, const std::string &bufferPool, DsHixlEngineHandle &engine,
                                   std::string &endpoint);
     void DestroyEngine(DsHixlEngineHandle engine) const;
@@ -98,7 +97,6 @@ private:
     // Next engine index for round-robin identity selection
     std::atomic<unsigned int> nextEngineIndex_{ 0 };
     bool initialized_ = false;
-    HixlMemoryMode hixlMemoryMode_ = HixlMemoryMode::BUFFER_POOL;
     bool bufferPoolEnabled_ = false;
     std::unordered_set<std::string> activeEndpoints_;
     std::mutex connMutex_;

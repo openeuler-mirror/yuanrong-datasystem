@@ -18,15 +18,18 @@
  * Description: Defines the worker class to communicate with the worker service.
  */
 #include "datasystem/worker/object_cache/worker_request_manager.h"
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <mutex>
 
 #include "datasystem/common/iam/tenant_auth_manager.h"
+#include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/log/latency_phase.h"
 #include "datasystem/common/log/trace.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/object_cache/object_base.h"
+#include "datasystem/common/object_cache/hixl_object_info.h"
 #include "datasystem/common/object_cache/provider_ub_failure_detail.h"
 #include "datasystem/common/object_cache/shm_guard.h"
 #include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
@@ -82,6 +85,17 @@ Status GetRequest::Init(const std::string &tenantId, const GetReqPb &req,
     noQueryL2Cache_ = req.no_query_l2cache();
     enableReturnObjectIndex_ = req.return_object_index();
     clientCommId_ = req.comm_id();
+    if (req.has_physical_device_id()) {
+        CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested(), K_NOT_SUPPORTED, "Worker is not configured for HIXL");
+        const bool hasOtherTransport = !req.comm_id().empty() || req.has_urma_info()
+                                       || !req.pipeline_rh2d_reqids().empty();
+        CHECK_FAIL_RETURN_STATUS(req.physical_device_id() >= 0 && !req.client_id().empty() && readOffsetCount == 0
+                                 && !hasOtherTransport,
+                                 K_INVALID, "Invalid device Get request");
+        hixlReader_ = std::make_unique<HixlReaderPb>();
+        hixlReader_->set_physical_device_id(req.physical_device_id());
+        hixlReader_->set_client_id(req.client_id());
+    }
     const bool isPipelineH2D = OsXprtPipln::IsPiplnH2DRequest(req);
     const bool needResponseObjectKeys = !enableReturnObjectIndex_ && !isPipelineH2D;
     hasUbGetInfo_ = req.has_urma_info();
@@ -156,8 +170,7 @@ Status GetRequest::UpdateAfterLocalGet(Status rc, size_t remoteObjectCount)
 Status GetRequest::MarkSuccess(const ObjectKey &objectKey, SafeObjType &safeObj)
 {
     VLOG(1) << "MarkSuccess for object key " << objectKey;
-    auto params = GetObjEntryParams::Create(objectKey, safeObj);
-    return MarkSuccessImpl(objectKey, std::move(params));
+    return MarkSuccessImpl(objectKey, GetObjEntryParams::Create(objectKey, safeObj));
 }
 
 Status GetRequest::MarkFailed(const ObjectKey &objectKey, const Status &rc)
@@ -241,6 +254,13 @@ size_t GetRequest::GetNotReadyCount() const
 bool GetRequest::AlreadyReturn() const
 {
     return isReturn_;
+}
+
+bool GetRequest::NeedsObject(const ObjectKey &key)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = objects_.find(key);
+    return !AlreadyReturn() && it != objects_.end() && it->second.NotFound();
 }
 
 const std::string &GetRequest::GetClientId() const
@@ -477,6 +497,37 @@ Status GetRequest::ReturnToClient(const Status &rc)
     return Status::OK();
 }
 
+Status GetRequest::AddHixlObjectToResponse(size_t index, GetObjEntryParams &params, LocalHixlSources &localSources,
+                                           HixlSourceTable &sources, GetRspPb &resp)
+{
+    if (!params.hixlLocation) {
+        CHECK_FAIL_RETURN_STATUS(params.shmUnit && !params.objectState.IsMigrationUnconfirmed()
+                                     && !params.objectState.IsCacheInvalid() && !params.objectState.IsIncomplete(),
+                                 K_NOT_FOUND, "Device Get has no complete resident allocation");
+        uint32_t sourceIndex = 0;
+        RETURN_IF_NOT_OK(localSources.Intern(hixlReader_->physical_device_id(), *params.shmUnit, sourceIndex));
+        auto location = std::make_shared<HixlReadLocationPb>();
+        RETURN_IF_NOT_OK(SetHixlRegion(*params.shmUnit, params.metaSize, params.dataSize, *location->mutable_region()));
+        *location->mutable_source() = localSources.At(sourceIndex);
+        location->set_shm_id(params.shmUnit->GetId());
+        RETURN_IF_NOT_OK(shmRefTable_->AddReadReference(clientId_, params.shmUnit, requestTimeoutMs_));
+        params.hixlLocation = std::move(location);
+    }
+    auto &location = *params.hixlLocation;
+    auto *item = resp.add_objects();
+    if (enableReturnObjectIndex_) {
+        item->set_object_index(index);
+    } else {
+        item->set_object_key(responseObjectKeys_[index]);
+    }
+    *item->mutable_hixl_region() = location.region();
+    item->set_data_size(location.region().size());
+    item->set_hixl_source_index(sources.Intern(location.source(), resp));
+    // Get deduplicates keys internally. Return the single acquired ref exactly once across duplicate output slots.
+    item->mutable_shm_id()->swap(*location.mutable_shm_id());
+    return Status::OK();
+}
+
 Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::vector<RpcMessage> &payloads,
                                      std::map<std::string, uint64_t> &needDeleteObjects)
 {
@@ -496,6 +547,10 @@ Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::v
     }
     Status lastRc;
     uint64_t shmBytes = 0;
+    HixlSourceTable sources;
+    LocalHixlSources::Entries localEntries;
+    LocalHixlSources localSources(operatorWorkerAddress_, localEntries);
+    const bool fabric = hixlReader_ && transfer::WorkerAscendType() == transfer::AscendTransferType::HCCS_FABRIC_MEM;
 
     for (size_t objectIndex = 0; objectIndex < rawObjectKeys_.size(); objectIndex++) {
         auto &objectKeyUri = rawObjectKeys_[objectIndex];
@@ -509,9 +564,11 @@ Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::v
         }
         const auto &params = objectInfo->params;
         totalSize += params->dataSize;
-        rc = AddObjectToResponse(objectKeyUri, *objectInfo, objectIndex, shmEnabled, useUbGet, ubWriteOffset, resp,
-                                 payloads, shmBytes);
-        if (shmEnabled
+        const bool useHixl = hixlReader_ && (params->hixlLocation || !shmEnabled || fabric);
+        rc = useHixl ? AddHixlObjectToResponse(objectIndex, *params, localSources, sources, resp)
+                     : AddObjectToResponse(objectKeyUri, *objectInfo, objectIndex, shmEnabled, useUbGet, ubWriteOffset,
+                                           resp, payloads, shmBytes);
+        if (!useHixl && shmEnabled
             && !(IsRemoteH2DEnabled() && params->shmUnit == nullptr && params->remoteH2DHostInfo
                  && !params->remoteH2DHostInfo->empty())) {
             // If object is shm, we increase the refCnt for client.
@@ -775,7 +832,16 @@ Status WorkerRequestManager::NotifyPendingGetRequest(ObjectKV &objectKV)
     CHECK_FAIL_RETURN_STATUS(safeObj.Get() != nullptr, K_INVALID,
                              "The pointer of entry and memoryRefApi for UpdateRequest is null.");
     auto params = GetObjEntryParams::Create(objectKV.GetObjKey(), safeObj);
+    CHECK_FAIL_RETURN_STATUS(!params->hixlLocation, K_INVALID, "Cannot broadcast a reader-owned HIXL reference");
     return requestTable_.NotifyPendingGetRequest(objectKV.GetObjKey(), std::move(params));
+}
+
+std::vector<std::shared_ptr<GetRequest>> WorkerRequestManager::GetWaitersForPerReaderFetch(const std::string &key)
+{
+    return requestTable_.GetRequestsByObjectIf(key, [](const auto &requests) {
+        return std::all_of(requests.begin(), requests.end(),
+                           [](const auto &request) { return request->RequiresPerReaderFetch(); });
+    });
 }
 
 void WorkerRequestManager::RemoveGetRequest(const std::shared_ptr<GetRequest> &request)

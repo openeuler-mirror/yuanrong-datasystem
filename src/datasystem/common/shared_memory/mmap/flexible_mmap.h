@@ -32,7 +32,7 @@ namespace datasystem {
 namespace memory {
 class FlexibleMmap : public BaseMmap {
 public:
-    FlexibleMmap(AllocatorFuncRegister funcRegister);
+    explicit FlexibleMmap(AllocatorFuncRegister funcRegister, bool needsFdIdentity = false);
 
     ~FlexibleMmap();
 
@@ -83,6 +83,7 @@ public:
     }
 
 private:
+    bool needsFdIdentity_;
     std::function<Status(void **, size_t)> createFunc_;
     std::function<Status(void *, size_t)> destroyFunc_;
 };

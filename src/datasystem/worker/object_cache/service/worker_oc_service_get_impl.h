@@ -263,6 +263,21 @@ private:
         master::QueryMetaInfoPb *queryMeta = nullptr;
     };
 
+    // The object is write-locked for this scope. Never leave an SDK's source reference on the entry after the snapshot.
+    struct ForwardedHixlRead {
+        explicit ForwardedHixlRead(const HixlReaderPb *reader = nullptr) : reader(reader) {}
+        ~ForwardedHixlRead();
+        ForwardedHixlRead(const ForwardedHixlRead &) = delete;
+        ForwardedHixlRead &operator=(const ForwardedHixlRead &) = delete;
+        Status StageLocation(SafeObjType &entry, std::shared_ptr<HixlReadLocationPb> location);
+        const HixlReaderPb *const reader;
+    private:
+        SafeObjType *stagedEntry_ = nullptr;
+    };
+
+    Status FetchPublishedObject(const ReadKey &readKey, const master::QueryMetaInfoPb &queryMeta,
+                                std::vector<RpcMessage> &payloads, const std::shared_ptr<GetRequest> &request);
+
     /**
      * @brief Async update location function, it deal only one objectKey.
      * @param[in] task The update location task.
@@ -401,14 +416,14 @@ private:
     void DeleteObjectsMetaUnacked(const std::unordered_map<std::string, uint64_t> &deleteKeyVersions);
 
     /**
-     * @brief Preprocess for get one object.
-     * @param[in] objectKey The object key.
-     * @param[out] request The request object.
-     * @param[out] objectsNeedGetRemote These objects not exist in local.
-     * @param[out] localExistKeys vector of keys which exists in local mem.
-     * @return Status of the call
+     * @brief Check for a local hit before resolving missing keys together.
+     * @param[in] readKey Requested key and range.
+     * @param[out] info Holds the snapshot on a local hit.
+     * @param[in,out] remoteObjectKeys Misses that need a metadata lookup.
+     * @param[in] allowPrimaryRefill Whether to refresh an expired local copy directly from its recorded primary.
      */
-    Status PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys);
+    Status PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys,
+                               bool allowPrimaryRefill);
 
     /**
      * @brief Preprocess for get one object from memory, in this case, we only hold RLock instead of WLock, because the
@@ -444,7 +459,7 @@ private:
      * @return Status of the call.
      */
     Status GetObjectFromRemoteWorkerWithoutDump(const std::string &address, const std::string &primaryAddress,
-                                                uint64_t dataSize, ReadObjectKV &objectKV);
+                                                uint64_t dataSize, ReadObjectKV &objectKV, ForwardedHixlRead &read);
 
     /**
      * @brief Get object data from remote worker based on object meta.
@@ -456,7 +471,8 @@ private:
      * @return Status of the call.
      */
     Status GetObjectFromRemoteWorkerAndDump(const std::string &address, const std::string &primaryAddress,
-                                            uint64_t dataSize, ReadObjectKV &objectKV, bool isAsyncBatchGet);
+                                            uint64_t dataSize, ReadObjectKV &objectKV, bool isAsyncBatchGet,
+                                            ForwardedHixlRead &read);
 
     /**
      * @brief Helper function to process entry and sync metadata after successful pull.
@@ -505,7 +521,8 @@ private:
      * @param[out] kv The reserved and locked safe object and its corresponding objectKey.
      * @return Status of the call.
      */
-    Status PullObjectDataFromRemoteWorker(const std::string &address, uint64_t dataSize, ReadObjectKV &kv);
+    Status PullObjectDataFromRemoteWorker(const std::string &address, uint64_t dataSize, ReadObjectKV &kv,
+                                          ForwardedHixlRead &read);
 
     /**
      * @brief Part two of bypassing memory copy and put remote payload directly into shared memory or private memory
@@ -854,9 +871,10 @@ private:
      * @param[out] dataSizeChange Whether the object data size is changed.
      * @return Status of the call.
      */
-    Status HandleBatchSubResponse(const GetObjectRemoteRspPb &subResp, const RemoteH2DRootInfoPb &batchRootInfo,
+    Status HandleBatchSubResponse(const GetObjectRemoteRspPb &subResp, const BatchGetObjectRemoteRspPb &batch,
                                   ObjectMetaPb *meta, ReadObjectKV &objectKV, std::vector<RpcMessage> &payloads,
-                                  uint64_t &payloadIndex, bool &tryGetFromElsewhere, bool &dataSizeChange);
+                                  uint64_t &payloadIndex, bool &tryGetFromElsewhere, bool &dataSizeChange,
+                                  ForwardedHixlRead &read);
 
     /**
      * @brief Helper function to process the sub response from batched response, part 2.
@@ -869,7 +887,7 @@ private:
      */
     void HandleBatchSubResponsePart2(Status &subRc, const std::string &address, ObjectMetaPb *meta,
                                      ReadObjectKV &objectKV, const Status &checkConnectStatus,
-                                     bool &tryGetFromElsewhere,
+                                     bool &tryGetFromElsewhere, ForwardedHixlRead &read,
                                      std::vector<EvictionTouch> &needEvictIds);
 
     /**

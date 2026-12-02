@@ -85,7 +85,8 @@ public:
      * received buffer.
      */
     Status PrepareRefs(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                       const std::vector<Buffer *> &bufferList, MemcpyKind copyKind)
+                       const std::vector<Buffer *> &bufferList, MemcpyKind copyKind,
+                       HostBufferLayout layout = HostBufferLayout::COMPOSED)
     {
         Reset();
         CHECK_FAIL_RETURN_STATUS(!deviceBlobRefs.empty(), K_INVALID, "The devBlobList is empty.");
@@ -105,7 +106,7 @@ public:
         }
         return PrepareImpl(deviceBlobRefs.size(), [&deviceBlobRefs](size_t index) {
             return *deviceBlobRefs[index];
-        }, bufferList, copyKind);
+        }, bufferList, copyKind, layout);
     }
 
     void PrintGetPerfInfo(DeviceBatchCopyHelper &helper)
@@ -165,13 +166,22 @@ private:
         size_t &batchSize;
     };
 
+    static void AppendBlob(const Blob &blob, void *host, PrepareAccumulators &acc)
+    {
+        acc.deviceBuffers.emplace_back(BufferView{ blob.pointer, blob.size });
+        acc.hostPointerList.emplace_back(host);
+        acc.devPointerList.emplace_back(blob.pointer);
+        acc.dataSizeList.emplace_back(blob.size);
+        ++acc.batchSize;
+    }
+
     // Parses one composed buffer's metadata prefix and per-blob offsets, validates the device/host size match, and
     // appends the resulting views and pointers to the flat arrays. Extracted from PrepareImpl to keep that function
     // within the codecheck 50-line limit; both value and reference inputs share this path.
     template <typename BlobListGetter>
     static Status PrepareObjectEntry(size_t i, const std::vector<Buffer *> &bufferList,
                                      BlobListGetter blobListGetter, size_t keyStartInBlobs,
-                                     PrepareAccumulators acc)
+                                     PrepareAccumulators acc, HostBufferLayout layout)
     {
         const auto &blobs = blobListGetter(i).blobs;
         if (bufferList[i] == nullptr) {
@@ -185,6 +195,16 @@ private:
         CHECK_FAIL_RETURN_STATUS(rawBufferSize >= 0, K_INVALID,
                                  FormatString("bufferList[%zu] size is negative: %ld", i, rawBufferSize));
         const size_t bufferSize = static_cast<size_t>(rawBufferSize);
+        if (layout == HostBufferLayout::CONTIGUOUS) {
+            uint64_t bytes;
+            RETURN_IF_NOT_OK(VisitDevicePayload(blobs, bufferSize, bytes, [&](const Blob &blob, uint64_t offset) {
+                AppendBlob(blob, static_cast<uint8_t *>(rawData) + offset, acc);
+            }));
+            CHECK_FAIL_RETURN_STATUS(bytes == bufferSize, K_INVALID, "Device payload size does not match host object");
+            acc.bufferMetas.emplace_back(BufferMetaInfo{ blobs.size(), keyStartInBlobs, bufferSize });
+            acc.hostBuffers.emplace_back(BufferView{ rawData, bufferSize });
+            return Status::OK();
+        }
         uint8_t *hostRawPointer = nullptr;
         uint64_t *offsets = nullptr;
         size_t dataSize = 0;
@@ -246,18 +266,14 @@ private:
             }
             CHECK_FAIL_RETURN_STATUS(static_cast<size_t>(hostDataSize) == deviceDataSize, K_RUNTIME_ERROR,
                                      "The data size of device and host is not equal.");
-            acc.deviceBuffers.emplace_back(BufferView{ .ptr = devicePointer, .size = hostDataSize });
-            acc.hostPointerList.emplace_back(hostPointer);
-            acc.devPointerList.emplace_back(devicePointer);
-            acc.dataSizeList.emplace_back(hostDataSize);
-            acc.batchSize++;
+            AppendBlob(blobs[j], hostPointer, acc);
         }
         return Status::OK();
     }
 
     template <typename BlobListGetter>
     Status PrepareImpl(size_t objectCount, BlobListGetter blobListGetter, const std::vector<Buffer *> &bufferList,
-                       MemcpyKind copyKind)
+                       MemcpyKind copyKind, HostBufferLayout layout = HostBufferLayout::COMPOSED)
     {
         std::vector<void *> hostPointerList;
         std::vector<void *> devPointerList;
@@ -296,7 +312,7 @@ private:
                                  hostPointerList,   devPointerList,     dataSizeList,
                                  batchSize };
         for (size_t i = 0; i < objectCount; i++) {
-            RETURN_IF_NOT_OK(PrepareObjectEntry(i, bufferList, blobListGetter, keyStartInBlobs, acc));
+            RETURN_IF_NOT_OK(PrepareObjectEntry(i, bufferList, blobListGetter, keyStartInBlobs, acc, layout));
             if (bufferList[i] != nullptr) {
                 keyStartInBlobs += blobListGetter(i).blobs.size();
             }

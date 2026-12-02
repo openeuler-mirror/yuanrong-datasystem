@@ -89,7 +89,7 @@ class AllocatorTest : public CommonTest {
 public:
     void TearDown() override
     {
-        datasystem::memory::Allocator::Instance()->Shutdown();
+        datasystem::memory::Allocator::Instance()->ResetForTest();
     }
 
     Status Init(const AllocatorConfig &config)
@@ -629,6 +629,8 @@ TEST_F(AllocatorTest, TestTenantAllocMemory)
     ShmUnit shm2;
     DS_ASSERT_OK(shm1.AllocateMemory("tenant1", allocSize, false));
     DS_ASSERT_OK(shm2.AllocateMemory("tenant2", allocSize, false));
+    EXPECT_EQ(shm1.GetDeviceId(), -1);
+    EXPECT_EQ(shm2.GetDeviceId(), -1);
     shm1.FreeMemory();
     shm2.FreeMemory();
     allocator->Shutdown();
@@ -1363,7 +1365,7 @@ class AllocatorHybridTest : public CommonTest {
 public:
     void TearDown() override
     {
-        datasystem::memory::Allocator::Instance()->Shutdown();
+        datasystem::memory::Allocator::Instance()->ResetForTest();
     }
 
     Status AllocateMemory(uint64_t needSize, ShmUnitInfo &unit, const std::string &tenantId = DEFAULT_TENANT_ID)

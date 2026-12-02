@@ -38,6 +38,7 @@
 #include "re2/re2.h"
 
 #include "datasystem/utils/device_blob.h"
+#include "datasystem/common/transfer/hixl/hixl_runtime.h"
 #include "datasystem/utils/cuda_funcs.h"
 #include "datasystem/client/client_state_manager.h"
 #include "datasystem/client/worker_api/listen_worker.h"
@@ -110,6 +111,7 @@ using P2PPeerTable = tbb::concurrent_hash_map<std::string, P2PPeer>;
 class __attribute((visibility("default"))) ObjectClientImpl : public std::enable_shared_from_this<ObjectClientImpl> {
     friend class WorkerFailover;
 public:
+    enum class ClientKind { HOST, HETERO };
     explicit ObjectClientImpl(const ConnectOptions &connectOptions);
 
     ~ObjectClientImpl();
@@ -132,7 +134,8 @@ public:
      * @param[in] clientConfig Optional initialization config from public client API.
      * @return K_OK on success; the error code otherwise.
      */
-    Status Init(bool &needRollbackState, bool enableHeartbeat = true, const KVClientConfig *clientConfig = nullptr);
+    Status Init(bool &needRollbackState, bool enableHeartbeat = true, const KVClientConfig *clientConfig = nullptr,
+                ClientKind kind = ClientKind::HOST);
 
     /**
      * @brief  Publish the object.
@@ -750,7 +753,7 @@ private:
      * @brief The core synchronous implementation shared by MGetH2D and AsyncMGetH2D.
      */
     Status MGetH2DImpl(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
-                       uint64_t timeoutMs, std::vector<std::string> &failedKeys);
+                       uint64_t timeoutMs, std::vector<std::string> &failedKeys, transfer::AscendTransferType type);
 
     /**
      * @brief Validate MGetH2D input arguments.
@@ -768,6 +771,8 @@ private:
      */
     Status MSetD2HImpl(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
                        const SetParam &setParam, std::vector<std::string> *outLocalSetKeys);
+    Status MSetD2HViaBuffers(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
+                            const SetParam &setParam, std::vector<std::string> *outLocalSetKeys, bool requireBoundShm);
 
     /**
      * @brief Validate MSetD2H input arguments.
@@ -782,7 +787,8 @@ private:
      * @param[in] existBufferList The tmp buffer list which will be decrease after memory copy
      * @return Status of the result.
      */
-    Status HostDataCopy2Device(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &existBufferList);
+    Status HostDataCopy2Device(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &existBufferList,
+                               bool remoteRoce);
 
     /**
      * @brief Multiple shared memory and copy data from device.
@@ -794,11 +800,15 @@ private:
      * in the same filtered order as bufferList. Used by MultiPublish to serialize blob sizes without a
      * DeviceBlobList copy. Pointers are valid for the lifetime of devBlobList (synchronous caller or
      * AsyncMSetD2HState ownership copy).
+     * @param[in] requireBoundShm Copy only into the bound worker's mapped buffers.
      * @return Status of the result.
      */
     Status DeviceDataCreate(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
                             const SetParam &setParam, std::vector<std::shared_ptr<Buffer>> &bufferList,
-                            std::vector<bool> &exists, std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs);
+                            std::vector<bool> &exists, std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs,
+                            bool requireBoundShm);
+
+    Status CopyDeviceDataToBoundShm(const std::vector<D2HObjectView> &objects);
 
     /**
      * @brief Create multiple objects at a time to the worker.
@@ -808,11 +818,14 @@ private:
      * @param[in] skipCheckExistence Whether skip check existence of key.
      * @param[out] bufferList The buffer list needs to store data information.
      * @param[out] exists The exist list of key.
+     * @param[in] requireBoundShm True only for a bound, same-host HCCS BufferPool device write:
+     * require worker SHM rather than routing to another worker or allocating a client payload.
      * @return Status of the result.
      */
     Status MultiCreate(const std::vector<std::string> &objectKeyList, const std::vector<uint64_t> &dataSizeList,
                        const FullParam &param, const bool skipCheckExistence,
-                       std::vector<std::shared_ptr<Buffer>> &bufferList, std::vector<bool> &exists);
+                       std::vector<std::shared_ptr<Buffer>> &bufferList, std::vector<bool> &exists,
+                       bool requireBoundShm = false);
 
     /**
      * @brief Publish multiple objects at a time to the worker.
@@ -1092,12 +1105,23 @@ private:
      */
     Status CheckDeviceValid(std::vector<uint32_t> deviceId);
 
-    /**
-     * @brief Update the client's remoteH2D config
-     * @param[in] devId The device id used by the client
-     * @return K_OK on success; an error code otherwise.
-     */
-    Status UpdateClientRemoteH2DConfig(int32_t devId);
+    Status PrepareDeviceTransfer(int32_t device, transfer::AscendTransferType &type,
+                                 MemcpyKind direction = MemcpyKind::HOST_TO_DEVICE);
+    Status InitClientHixl(int32_t device);
+    bool UseShmForHccsTransfer(const HostPort &worker) const;
+    struct HixlReadResult {
+        GetRspPb response;
+        std::vector<RpcMessage> payload;
+        uint32_t version = 0;
+        bool safeToRelease = true;
+    };
+    Status CopyHixlReadResult(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                              const IClientWorkerApi &api, HixlReadResult &result,
+                              std::vector<std::shared_ptr<Buffer>> &buffers, std::vector<std::string> &failed);
+    Status BondGetWithHixlTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                                    uint64_t timeoutMs, std::vector<std::string> &failed);
+    Status BondSetWithHixlTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                                    const SetParam &param, std::vector<std::string> *confirmed);
 
     void StartPerfThread();
     void ShutdownPerfThread();
@@ -1429,10 +1453,12 @@ private:
     std::unique_ptr<ClientDeviceObjectManager> devOcImpl_{ nullptr };
     std::mutex preRegisteredDeviceMemoryMutex_;
     std::vector<void *> preRegisteredDeviceMemoryAddrs_;
-    bool enableRemoteH2D_;
+    std::optional<transfer::HixlOptions> hixlOptions_;
+    std::shared_ptr<transfer::HixlSession> hixl_;
+    transfer::AscendTransferType requestedAscendType_ = transfer::AscendTransferType::NONE;
     bool enableClientDirectPipelineH2D_ = false;
     int32_t clientDirectPipelineH2DThreadNum_ = 64;
-    int32_t devId_ = -1;
+    // Worker registration metadata from ConnectOptions, not the device selected by a blob operation.
     std::string deviceId_;
 
     // Protect tbb map globalRefCount_, use unique_lock in for/while loop.

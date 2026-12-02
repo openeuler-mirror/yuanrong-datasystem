@@ -26,6 +26,20 @@ import "datasystem/protos/share_memory.proto";
 
 option cc_enable_arenas = true;
 
+message HixlReaderPb {
+  int32 physical_device_id = 1;
+  // The data Worker holds the allocation for the SDK reader, not for the forwarding Worker.
+  string client_id = 2;
+}
+
+message HixlReadLocationPb {
+  HixlRegionPb region = 1;
+  // Inline on a single Get; a batch identifies the source by index instead.
+  HixlSourcePb source = 2;
+  // Allocation reference returned to the owning Worker when this read finishes.
+  string shm_id = 3;
+}
+
 message GetObjectRemoteReqPb {
   string object_key = 1;
   string request_id = 2;
@@ -38,6 +52,7 @@ message GetObjectRemoteReqPb {
   UcpRemoteInfoPb ucp_info = 9;
   string comm_id = 10;
   string urma_instance_id = 11;
+  HixlReaderPb hixl_reader = 12;
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
@@ -53,6 +68,8 @@ message GetObjectRemoteRspPb {
   ErrorInfoPb error = 6;
   RemoteH2DHostInfoPb host_info = 7;
   ProviderUbFailureDetailPb provider_ub_failure_detail = 8;
+  HixlReadLocationPb hixl_location = 9;
+  oneof batch_source { uint32 hixl_source_index = 10; }
   repeated uint32 latency_phase_us = 20;
   // Stores total dropped tick+phase count. See FormatLatencySummary for breakdown.
   uint32 latency_tick_dropped_count = 21;
@@ -68,6 +85,7 @@ message BatchGetObjectRemoteReqPb {
   bool allow_aggregate_gather = 4;
   // Metadata headroom included by the attesting producer. Zero is a valid attested size.
   uint64 aggregate_gather_metadata_size = 5;
+  HixlReaderPb hixl_reader = 6;
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
@@ -78,6 +96,7 @@ message BatchGetObjectRemoteReqPb {
 message BatchGetObjectRemoteRspPb {
   repeated GetObjectRemoteRspPb responses = 1;
   RemoteH2DRootInfoPb root_info = 2;
+  repeated HixlSourcePb hixl_sources = 3;
   repeated uint32 latency_phase_us = 20;
   // Stores total dropped tick+phase count. See FormatLatencySummary for breakdown.
   uint32 latency_tick_dropped_count = 21;

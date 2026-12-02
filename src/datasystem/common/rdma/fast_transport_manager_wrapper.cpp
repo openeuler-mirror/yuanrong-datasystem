@@ -50,34 +50,23 @@ Status GetClientCommUuid(std::string &commId)
     return Status::OK();
 }
 
-Status SetClientRemoteH2DConfig(bool enableRemoteH2D, uint32_t devId, const std::string &localIp)
+Status InitClientRoce(int32_t device)
 {
-    (void)enableRemoteH2D;
-    (void)devId;
-    (void)localIp;
 #ifdef USE_NPU
-    RETURN_IF_NOT_OK(RemoteH2DManager::SetClientRemoteH2DConfig(enableRemoteH2D, devId, localIp));
+    return RemoteH2DManager::InitClientRoce(device);
+#else
+    (void)device;
+    RETURN_STATUS(K_NOT_SUPPORTED, "RoCE Ascend transfer requires an NPU build");
 #endif
-    return Status::OK();
-}
-
-Status SetRH2DLocalEndpointIp(const std::string &localIp)
-{
-    (void)localIp;
-#ifdef USE_NPU
-    RETURN_IF_NOT_OK(RemoteH2DManager::SetRH2DLocalEndpointIp(localIp));
-#endif
-    return Status::OK();
 }
 
 Status InitializeRemoteH2DManager()
 {
 #ifdef USE_NPU
-    if (RemoteH2DManager::IsRemoteH2DEnabled()) {
-        RETURN_IF_NOT_OK(RemoteH2DManager::Instance().GetInitStatus());
-    }
+    return RemoteH2DManager::Instance().GetInitStatus();
+#else
+    RETURN_STATUS(K_NOT_SUPPORTED, "RoCE worker devices require an NPU build");
 #endif
-    return Status::OK();
 }
 
 uint64_t GenerateReqId()

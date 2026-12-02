@@ -22,14 +22,17 @@
 
 #include <sys/mman.h>
 #include <memory>
+#include <utility>
 
 #include "datasystem/common/object_cache/object_base.h"
 #include "datasystem/common/shared_memory/shm_unit.h"
 #include "datasystem/common/rpc/rpc_message.h"
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
+#include "datasystem/worker/object_cache/worker_oc_constants.h"
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/protos/object_posix.pb.h"
+#include "datasystem/protos/worker_object.pb.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -120,6 +123,16 @@ public:
         shmUnit_ = shmUnit;
     }
 
+    std::shared_ptr<HixlReadLocationPb> GetHixlLocationInfo() const
+    {
+        return hixlLocation_;
+    }
+
+    void SetHixlLocationInfo(std::shared_ptr<HixlReadLocationPb> location)
+    {
+        hixlLocation_ = std::move(location);
+    }
+
     /**
      * @brief Set MetaDataSize.
      * @param[in] size new MetaDataSize.
@@ -167,6 +180,9 @@ private:
     ObjectLifeState lifeState_ = ObjectLifeState::OBJECT_INVALID;
     // This means the data is not local, and only metadata is here. So the shm unit shall be nullptr.
     std::shared_ptr<RemoteH2DHostInfoMap> remoteH2DHostInfoMap_{ nullptr };
+    // Visible only under the entry write lock, until the forwarding Get has taken its snapshot.
+    // The source Worker charged this read reference to one SDK; it is not a reusable cache location.
+    std::shared_ptr<HixlReadLocationPb> hixlLocation_;
 };
 
 /**
@@ -217,13 +233,15 @@ Status DistributeMemoryForObject(const std::string &objectKey, const uint64_t da
  * @param[out] shmIndexMapping The object id to shmOwners index mapping.
  * @param[in] retryOnOOM Indicate need retry on OOM or not.
  * @param[in] includeLargeObjects Indicate whether include large objects in aggregate allocation.
+ * @param[in] maxKeysPerGroup Maximum object count sharing an allocation.
  * @return Status of the call.
  */
 Status AggregateAllocate(
     const std::string &firstObjectKey,
     std::function<void(std::function<void(uint64_t, uint64_t, uint32_t)>, bool &)> &traversalHelper,
     std::shared_ptr<WorkerOcEvictionManager> evictionManager, std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
-    std::vector<uint32_t> &shmIndexMapping, bool retryOnOOM = true, bool includeLargeObjects = false);
+    std::vector<uint32_t> &shmIndexMapping, bool retryOnOOM = true, bool includeLargeObjects = false,
+    uint64_t maxKeysPerGroup = WORKER_BATCH_GET_AGGREGATE_KEY_MAX_COUNT);
 
 /**
  * @brief Allocate Shm unit and init its id.

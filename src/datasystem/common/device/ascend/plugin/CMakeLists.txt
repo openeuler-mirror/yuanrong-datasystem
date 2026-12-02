@@ -2,6 +2,7 @@ message("Build Ascend plugin with ${ASCEND_LIBRARY}")
 set(ACL_PLUGIN_DEPEND_LIBS
     ${ASCEND_LIBRARY}
     ${HCCL_LIBRARY}
+    ${CMAKE_DL_LIBS}
     p2p-transfer::p2ptransfer
     protobuf::libprotobuf
 )

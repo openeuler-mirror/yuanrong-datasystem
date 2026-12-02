@@ -133,9 +133,11 @@ public:
     Status MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &bufferList) override;
     Status MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &bufferList) override;
     Status MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                          const std::vector<Buffer *> &bufferList) override;
+                          const std::vector<Buffer *> &bufferList,
+                          HostBufferLayout layout = HostBufferLayout::COMPOSED) override;
     Status MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                          const std::vector<Buffer *> &bufferList) override;
+                          const std::vector<Buffer *> &bufferList,
+                          HostBufferLayout layout = HostBufferLayout::COMPOSED) override;
 
     const ParallelH2DConfig &GetParallelH2DConfig() const
     {

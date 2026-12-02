@@ -30,8 +30,6 @@
 #include <thread>
 #include <unistd.h>
 
-#include "re2/re2.h"
-
 #include "datasystem/common/log/trace.h"
 #include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/rpc/rpc_constants.h"
@@ -45,19 +43,11 @@
 
 #include "datasystem/common/rdma/npu/rh2d_transport_strategy.h"
 #include "datasystem/common/rdma/npu/roce_transport.h"
-#ifdef ASCEND_HIXL_AVAILABLE
-#include "datasystem/common/rdma/npu/hixl_transport.h"
-#endif
 #include "datasystem/common/ak_sk/hasher.h"
-
-DS_DEFINE_string(remote_h2d_device_ids, "",
-                 "The NPU device ids to be used for Remote H2D purposes given as a list of comma seperated values");
+#include "datasystem/common/flags/ascend_transfer_config.h"
 
 namespace datasystem {
-bool RemoteH2DManager::enableRemoteH2D_ = false;
-int32_t RemoteH2DManager::clientDeviceId_ = -1;
-std::string RemoteH2DManager::hccsLocalEndpointIp_;
-bool RemoteH2DManager::isClient_ = false;
+std::atomic<int32_t> RemoteH2DManager::clientDeviceId_{ -1 };
 
 namespace {
 const char *InitStateToString(RemoteH2DContext::InitState state)
@@ -111,48 +101,20 @@ RemoteH2DManager &RemoteH2DManager::Instance()
     return manager;
 }
 
-Status RemoteH2DManager::SetClientRemoteH2DConfig(bool enableRemoteH2D, uint32_t devId, const std::string &localIp)
+Status RemoteH2DManager::InitClientRoce(int32_t device)
 {
-    // Note: The parameter needs to be consistent in the same client process.
-    LOG(INFO) << "[RH2D] Client config: enable=" << enableRemoteH2D << " devId=" << devId << " localIp=" << localIp;
-    isClient_ = true;
-    enableRemoteH2D_ = enableRemoteH2D;
-    clientDeviceId_ = static_cast<int32_t>(devId);
-    std::string errMsg;
-    const char *envLinkType = std::getenv("DS_RH2D_LINK_TYPE");
-    if (envLinkType && strlen(envLinkType) > 0) {
-        if (!SetCommandLineOption("remote_h2d_link_type", envLinkType, errMsg)) {
-            RETURN_STATUS_LOG_ERROR(K_INVALID, FormatString("Invalid DS_RH2D_LINK_TYPE: %s", errMsg));
-        }
-        LOG(INFO) << "[RH2D] link_type overridden by DS_RH2D_LINK_TYPE=" << envLinkType;
+    CHECK_FAIL_RETURN_STATUS(device >= 0, K_INVALID, "Missing client NPU device ID");
+    if (clientDeviceId_.load() != device) {
+        int32_t expected = -1;
+        CHECK_FAIL_RETURN_STATUS(clientDeviceId_.compare_exchange_strong(expected, device) || expected == device,
+                                 K_INVALID, "A RoCE client process must use a single NPU device");
     }
-    if (FLAGS_remote_h2d_link_type == "HCCS") {
-        const char *envHixlCsEnable = std::getenv("DS_HIXL_CS_ENABLE");
-        if (envHixlCsEnable && strlen(envHixlCsEnable) > 0) {
-            if (!SetCommandLineOption("hixl_cs_enable", envHixlCsEnable, errMsg)) {
-                RETURN_STATUS_LOG_ERROR(K_INVALID, FormatString("Invalid DS_HIXL_CS_ENABLE: %s", errMsg));
-            }
-            LOG(INFO) << "[RH2D] hixl_cs_enable overridden by DS_HIXL_CS_ENABLE=" << envHixlCsEnable;
-        }
-        const char *envBufferPool = std::getenv("DS_RH2D_HCCS_BUFFER_POOL");
-        if (envBufferPool && strlen(envBufferPool) > 0) {
-            if (!SetCommandLineOption("remote_h2d_hccs_buffer_pool", envBufferPool, errMsg)) {
-                RETURN_STATUS_LOG_ERROR(K_INVALID, FormatString("Invalid DS_RH2D_HCCS_BUFFER_POOL: %s", errMsg));
-            }
-            LOG(INFO) << "[RH2D] hccs_buffer_pool overridden by DS_RH2D_HCCS_BUFFER_POOL=" << envBufferPool;
-        }
-        // Configure the HCCS local IP for this client process.
-        RETURN_IF_NOT_OK(SetRH2DLocalEndpointIp(localIp));
-    }
-    if (enableRemoteH2D) {
-        RETURN_IF_NOT_OK(Instance().GetInitStatus());
-    }
-    return Status::OK();
+    return Instance().GetInitStatus();
 }
 
 bool RemoteH2DManager::IsRemoteH2DEnabled()
 {
-    return enableRemoteH2D_ || !FLAGS_remote_h2d_device_ids.empty();
+    return clientDeviceId_.load() >= 0 || transfer::WorkerAscendType() == transfer::AscendTransferType::ROCE;
 }
 
 Status RemoteH2DManager::SetDeviceIdx(std::optional<int32_t> specifiedDevId)
@@ -194,17 +156,12 @@ Status RemoteH2DManager::GetClientCommUuid(std::string &commId)
 
 Status RemoteH2DManager::GetClientDeviceId(int32_t &devId)
 {
-    if (clientDeviceId_ >= 0) {
-        devId = clientDeviceId_;
+    devId = clientDeviceId_.load();
+    if (devId >= 0) {
         return Status::OK();
     }
-    try {
-        devId = stoi(FLAGS_remote_h2d_device_ids);
-    } catch (const std::invalid_argument &e) {
-        RETURN_STATUS(StatusCode::K_INVALID, "Invalid RemoteH2D dev ids set: " + FLAGS_remote_h2d_device_ids);
-    } catch (const std::out_of_range &e) {
-        RETURN_STATUS(StatusCode::K_INVALID, "RemoteH2D dev id out of range: " + FLAGS_remote_h2d_device_ids);
-    }
+    RETURN_IF_NOT_OK(GetWorkerDeviceIds());
+    devId = workerDeviceIds_.front();
     return Status::OK();
 }
 
@@ -212,37 +169,15 @@ Status RemoteH2DManager::GetWorkerDeviceIds(std::vector<int32_t> *devIds)
 {
     // Parse gflag for worker device ids if empty
     if (workerDeviceIds_.empty()) {
-        std::string devIdStr = FLAGS_remote_h2d_device_ids;
-        RE2 pattern("^\\d+(,\\s*\\d+)*$");
-        if (!RE2::FullMatch(devIdStr, pattern)) {
-            RETURN_STATUS(K_INVALID,
-                          "remote_h2d_device_ids flag has invalid form: " + devIdStr + ". Must use form \"1, 2, 3\"");
-        }
-
-        size_t start = 0;
+        std::vector<int32_t> parsed;
+        RETURN_IF_NOT_OK(transfer::ParseAscendDevices(FLAGS_ascend_device_ids, parsed));
         uint32_t npuCount;
         RETURN_IF_NOT_OK(acl::AclDeviceManager::Instance()->aclrtGetDeviceCount(&npuCount));
-
-        while (start < devIdStr.size()) {
-            size_t end = devIdStr.find(',', start);
-            try {
-                workerDeviceIds_.push_back(std::stoi(devIdStr.substr(start, end - start)));
-            } catch (const std::invalid_argument &e) {
-                RETURN_STATUS(K_INVALID, "remote_h2d_device_ids flag has invalid form: " + devIdStr
-                                             + ". Must use form \"1, 2, 3\"");
-            } catch (const std::out_of_range &e) {
-                RETURN_STATUS(K_INVALID, "remote_h2d_device_ids flag contains out of range number: " + devIdStr);
-            }
-            if (end == std::string::npos) {
-                break;
-            }
-            if (workerDeviceIds_[workerDeviceIds_.size() - 1] >= int32_t(npuCount)) {
-                RETURN_STATUS(K_INVALID, "remote_h2d_device_ids flag has invalid id: "
-                                             + std::to_string(workerDeviceIds_[workerDeviceIds_.size() - 1])
-                                             + ". Total NPU count: " + std::to_string(npuCount));
-            }
-            start = end + 1;
+        for (auto device : parsed) {
+            CHECK_FAIL_RETURN_STATUS(static_cast<uint32_t>(device) < npuCount, K_INVALID,
+                                     FormatString("NPU device %d is not visible (count %u)", device, npuCount));
         }
+        workerDeviceIds_ = std::move(parsed);
     }
     if (devIds != nullptr) {
         *devIds = workerDeviceIds_;
@@ -458,16 +393,7 @@ Status RemoteH2DManager::RegisterHostMemory(void *data, uint64_t dataSize)
 {
     RETURN_OK_IF_TRUE(!IsRemoteH2DEnabled());
     RETURN_IF_NOT_OK(initStatus_);
-    LOG(INFO) << "RemoteH2DManager::RegisterHostMemory addr=" << data << " size=" << dataSize
-              << " link_type=" << FLAGS_remote_h2d_link_type;
-
-    // mlock is needed only for RoCE: DSP2PRegisterHostMem DMAs from these pages so they must be resident.
-    // HCCS bufferpool mode doesn't DMA from the worker's host buffer.
-    if (FLAGS_remote_h2d_link_type != "HCCS") {
-        CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(mlock(data, dataSize) == 0, K_RUNTIME_ERROR,
-                                             "Failed to lock physical pages.");
-        LOG(INFO) << "RemoteH2DManager::RegisterHostMemory mlock done";
-    }
+    CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(mlock(data, dataSize) == 0, K_RUNTIME_ERROR, "Failed to lock RoCE host pages");
 
     RETURN_IF_NOT_OK(GetWorkerDeviceIds());
 
@@ -519,44 +445,6 @@ Status RemoteH2DManager::RegisterHostMemory(void *data, uint64_t dataSize)
         }
     }
     RETURN_IF_NOT_OK(firstError);
-    return Status::OK();
-}
-
-Status RemoteH2DManager::PreRegisterDeviceMemory(const std::vector<void *> &data, const std::vector<uint64_t> &dataSize)
-{
-    CHECK_FAIL_RETURN_STATUS(IsRemoteH2DEnabled(), K_RUNTIME_ERROR,
-                             "RemoteH2D is not enabled for device memory pre-registration.");
-    CHECK_FAIL_RETURN_STATUS(FLAGS_remote_h2d_link_type == "HCCS", K_RUNTIME_ERROR,
-                             "RemoteH2D device memory pre-registration is only supported for HCCS.");
-    RETURN_IF_NOT_OK(initStatus_);
-    CHECK_FAIL_RETURN_STATUS(!data.empty(), K_INVALID, "Device memory address list cannot be empty.");
-    CHECK_FAIL_RETURN_STATUS(data.size() == dataSize.size(), K_INVALID,
-                             FormatString("Device memory address count %zu does not match size count %zu.",
-                                          data.size(), dataSize.size()));
-    for (size_t i = 0; i < data.size(); ++i) {
-        CHECK_FAIL_RETURN_STATUS(data[i] != nullptr, K_INVALID,
-                                 FormatString("Device memory address cannot be null, index: %zu.", i));
-        CHECK_FAIL_RETURN_STATUS(dataSize[i] > 0, K_INVALID,
-                                 FormatString("Device memory size must be greater than 0, index: %zu.", i));
-    }
-
-    RETURN_IF_NOT_OK(transport_->PreRegisterDeviceMemory(data, dataSize));
-    return Status::OK();
-}
-
-Status RemoteH2DManager::UnregisterDeviceMemory(const std::vector<void *> &data)
-{
-    CHECK_FAIL_RETURN_STATUS(IsRemoteH2DEnabled(), K_RUNTIME_ERROR,
-                             "RemoteH2D is not enabled for device memory unregistration.");
-    CHECK_FAIL_RETURN_STATUS(FLAGS_remote_h2d_link_type == "HCCS", K_RUNTIME_ERROR,
-                             "RemoteH2D device memory unregistration is only supported for HCCS.");
-    RETURN_IF_NOT_OK(initStatus_);
-    for (size_t i = 0; i < data.size(); ++i) {
-        CHECK_FAIL_RETURN_STATUS(data[i] != nullptr, K_INVALID,
-                                 FormatString("Device memory address cannot be null, index: %zu.", i));
-    }
-
-    RETURN_IF_NOT_OK(transport_->UnregisterDeviceMemory(data));
     return Status::OK();
 }
 
@@ -614,12 +502,13 @@ void RemoteH2DManager::EnsureStateMaps()
 Status RemoteH2DManager::Init()
 {
     LOG(INFO) << "RemoteH2DManager::Init enter, enabled=" << IsRemoteH2DEnabled()
-              << " device_ids=" << FLAGS_remote_h2d_device_ids;
+              << " ascend_device_ids=" << FLAGS_ascend_device_ids;
     interrupted_.store(false);
     EnsureStateMaps();
     RETURN_OK_IF_TRUE(!IsRemoteH2DEnabled());
 
     bool initCommitted = false;
+    CHECK_FAIL_RETURN_STATUS(transport_ != nullptr, K_NOT_SUPPORTED, "Legacy RemoteH2D requires the RoCE link");
     Raii rollback([this, &initCommitted]() {
         if (initCommitted) {
             return;
@@ -634,19 +523,10 @@ Status RemoteH2DManager::Init()
         }
     });
 
-    LOG(INFO) << "RemoteH2DManager::Init calling AclDeviceManager::aclInit";
-    Status rc = acl::AclDeviceManager::Instance()->aclInit(nullptr);
-    if (rc.IsError()) {
-        LOG(INFO) << "RemoteH2DManager acl init failed. Repeated init with error code 100002 is acceptable. "
-                  << rc.ToString();
-    }
-    aclInitialized_ = true;
-    LOG(INFO) << "RemoteH2DManager::Init aclInit returned";
+    RETURN_IF_NOT_OK(acl::AclDeviceManager::Instance()->EnsureAclInitialized(&aclInitialized_));
 
-    // Parse worker device IDs before initializing the transport, so that HCCS
-    // can create one HIXL engine per device for multi-device load balancing.
     std::vector<int32_t> workerDevIdsForInit;
-    if (!isClient_) {
+    if (clientDeviceId_.load() < 0) {
         RETURN_IF_NOT_OK(GetWorkerDeviceIds(&workerDevIdsForInit));
     } else {
         RETURN_IF_NOT_OK_PRINT_ERROR_MSG(SetDeviceIdx(), "RemoteH2DManager set device index failed.");
@@ -677,7 +557,7 @@ Status RemoteH2DManager::Uninit()
         heartbeatThread_.join();
     }
 
-    if (aclInitialized_) {
+    if (initStatus_.IsOk() && IsRemoteH2DEnabled()) {
         LOG_IF_ERROR(SetDeviceIdx(), "Set device index failed at RemoteH2DManager uninitialization");
     }
 
@@ -800,40 +680,6 @@ void RemoteH2DManager::AfterFork()
     LOG_IF_ERROR(initStatus_, "Initialize acl for Remote H2D at fork failed.");
 }
 
-Status RemoteH2DManager::SetRH2DLocalEndpointIp(const std::string &localIp)
-{
-    if (FLAGS_remote_h2d_link_type == "HCCS") {
-        if (localIp.empty()) {
-            RETURN_STATUS_LOG_ERROR(K_RUNTIME_ERROR, "SetRH2DLocalEndpointIp: local IP is empty.");
-        }
-        hccsLocalEndpointIp_ = localIp;
-        LOG(INFO) << "[HCCS] Local endpoint IP configured: " << hccsLocalEndpointIp_;
-    }
-    return Status::OK();
-}
-
-std::unique_ptr<RH2DTransportStrategy> RemoteH2DManager::CreateTransport()
-{
-    const std::string &type = FLAGS_remote_h2d_link_type;
-    if (type == "ROCE") {
-        return std::make_unique<RoCETransport>();
-    }
-    if (type == "HCCS") {
-#ifdef ASCEND_HIXL_AVAILABLE
-        auto transport = std::make_unique<HixlTransport>();
-        if (!hccsLocalEndpointIp_.empty()) {
-            transport->SetLocalEndpoint(hccsLocalEndpointIp_, isClient_);
-        }
-        return transport;
-#else
-        LOG(FATAL) << "remote_h2d_link_type=HCCS requested but datasystem was built without HIXL (cann_hixl) support";
-        return nullptr;
-#endif
-    }
-    LOG(FATAL) << "Unknown remote_h2d_link_type: " << type;
-    return nullptr;
-}
-
 void RemoteH2DManager::ManageHeartbeats()
 {
     INJECT_POINT("RH2D.ManageHeartbeats.heartbeat_interval_s",
@@ -914,9 +760,9 @@ void RemoteH2DManager::CleanupDisconnectedClients(const std::vector<std::string>
     }
 }
 
-RemoteH2DManager::RemoteH2DManager() : transport_(CreateTransport())
+RemoteH2DManager::RemoteH2DManager() : transport_(std::make_unique<RoCETransport>())
 {
-    LOG(INFO) << "RemoteH2DManager::Constructor start, link_type=" << FLAGS_remote_h2d_link_type;
+    LOG(INFO) << "RoCE RemoteH2DManager initialization";
     int rc = pthread_atfork(nullptr, nullptr, &RemoteH2DChildAfterFork);
     if (rc != 0) {
         LOG(WARNING) << "RemoteH2DManager: Constructor failure pthread_atfork.";

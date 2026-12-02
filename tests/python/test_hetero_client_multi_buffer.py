@@ -13,10 +13,12 @@
 # limitations under the License.
 """Unit tests for the HeteroClient synchronous multi-buffer APIs."""
 
+import os
 import unittest
+from unittest.mock import patch
 
 from yr.datasystem.hetero_client import HeteroClient
-from yr.datasystem.kv_client import SetParam
+from yr.datasystem.kv_client import DataPlacementPolicy, SetParam
 from yr.datasystem.lib import libds_client_py as ds
 
 
@@ -72,6 +74,35 @@ class TestHeteroClientMultiBuffer(unittest.TestCase):
             self.native_client.get_args,
             (self.keys, self.addrs, self.sizes, 1234),
         )
+
+    def test_placement_options_reach_native_constructor(self):
+        with patch.object(ds, "HeteroClient") as native:
+            HeteroClient("127.0.0.1", 31501, enable_local_cache=False,
+                         data_placement_policy=DataPlacementPolicy.PREFERRED_META_OWNER)
+            self.assertEqual(native.call_args.kwargs, {
+                "enableLocalCache": False, "dataPlacementPolicy": ds.DataPlacementPolicy.PREFERRED_META_OWNER,
+            })
+
+    def test_removed_positional_switch_cannot_change_worker_placement(self):
+        with patch.object(ds, "HeteroClient") as native:
+            with self.assertRaises(TypeError):
+                HeteroClient("127.0.0.1", 31501, 9000, "", "", "", "", "", "", "", 0, False)
+            native.assert_not_called()
+
+    def test_hccs_requires_bound_mode_before_connecting(self):
+        with patch.dict(os.environ, {"DS_ASCEND_TRANSFER_TYPE": "HccsBufferPool", "DS_ASCEND_HCCS_BUFFER_POOL": "4:8"}):
+            client = HeteroClient("127.0.0.1", 31501, enable_local_cache=False)
+            with self.assertRaisesRegex(RuntimeError, "require bound-worker mode"):
+                client.init()
+
+    def test_invalid_type_and_missing_pool_fail_before_connecting(self):
+        for env, message in [({"DS_ASCEND_TRANSFER_TYPE": "HCCS"}, "DS_ASCEND_TRANSFER_TYPE"),
+                             ({"DS_ASCEND_TRANSFER_TYPE": "HccsBufferPool"}, "empty and 0:0 mean no pool"),
+                             ({"DS_ASCEND_TRANSFER_TYPE": "HccsBufferPool", "DS_ASCEND_HCCS_BUFFER_POOL": "0:0"},
+                              "empty and 0:0 mean no pool")]:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    HeteroClient("127.0.0.1", 31501).init()
 
     def test_mget_preserves_failed_keys(self):
         self.native_client.get_result = (_Status(), ["key1"])

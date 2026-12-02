@@ -1327,11 +1327,14 @@ Status OCMetadataManager::QueryMetaFromMetaTable(const QueryMetaReqPb &req, cons
         size_t shardIdx = GetShardIndex(objectKey);
         if (metaShards_[shardIdx].table.find(accessor, objectKey) && accessor->second.multiSetState != PENDING) {
             getMetaInfo(accessor, info);
-            TryGetObjectData(objectKey, accessor, payloadSize, info, payloads);
-            // Existing ACK locations are ready, and existing UNACK locations already track an in-flight fetch.
-            if (!req.skip_add_location() && accessor->second.locations.find(address) == accessor->second.locations.end()) {
-                accessor->second.locations[address] = AckState::UNACK;
-                RETURN_IF_NOT_OK(objectStore_->AddObjectLocation(objectKey, address));
+            // A metadata-only reader needs the provider's address, not an inline copy of its bytes.
+            if (!req.skip_add_location()) {
+                TryGetObjectData(objectKey, accessor, payloadSize, info, payloads);
+                // Existing ACK locations are ready, and existing UNACK locations already track an in-flight fetch.
+                if (accessor->second.locations.find(address) == accessor->second.locations.end()) {
+                    accessor->second.locations[address] = AckState::UNACK;
+                    RETURN_IF_NOT_OK(objectStore_->AddObjectLocation(objectKey, address));
+                }
             }
         }
         if (!info.meta().object_key().empty()) {

@@ -109,6 +109,8 @@
 #include "datasystem/worker/stream_cache/worker_stream_services.h"
 #include "datasystem/common/log/log.h"
 
+DS_DECLARE_int32(sc_regular_socket_num);
+DS_DECLARE_int32(sc_stream_socket_num);
 DS_DECLARE_bool(enable_reconciliation);
 DS_DECLARE_string(coordinator_address);
 DS_DEFINE_bool(enable_p2p_transfer, false, "Heterogeneous object transfer protocol Enables p2ptransfer");
@@ -144,7 +146,10 @@ DS_DEFINE_string(tenant_secret_key, "", "The secret key for tenant AK/SK authent
 DS_DEFINE_uint32(request_expire_time_s, 300,
                  "When AK/SK authentication is used, if the duration from the client to the server is longer than the "
                  "value of this parameter, the authentication fails and the service is denied.");
-DS_DEFINE_validator(shared_memory_size_mb, &Validator::ValidateSharedMemSize);
+// Zero also violates FabricMem alignment. Diagnose it with the effective device count once all flags are parsed.
+DS_DEFINE_validator(shared_memory_size_mb, +[](const char *flag, uint64_t size) {
+    return size == 0 || Validator::ValidateSharedMemSize(flag, size);
+});
 DS_DEFINE_validator(sc_local_cache_memory_size_mb, &Validator::ValidateLocalCacheMemSize);
 DS_DEFINE_validator(page_size, &Validator::ValidatePageSize);
 DS_DECLARE_string(unix_domain_socket_dir);
@@ -614,6 +619,7 @@ WorkerOCServer::~WorkerOCServer()
     // All Engine threads and business borrowers are stopped. Destroy Engine while Store/Proxy and callback owners are
     // still alive, and before the process allocator is shut down.
     topologyEngine_.reset();
+    LOG_IF_ERROR(transfer::StopWorkerHixl(hixlSession_), "Failed to close HIXL before allocator destruction");
     datasystem::memory::Allocator::Instance()->Shutdown();
 }
 
@@ -2182,9 +2188,30 @@ Status WorkerOCServer::Init()
 
 Status WorkerOCServer::InitRpcAndMemoryRuntime()
 {
-    // Configure HCCS worker IP before any allocator/mmap path can trigger RemoteH2DManager::Instance()
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(SetRH2DLocalEndpointIp(hostPort_.Host()), "Failed to configure HCCS worker IP");
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(InitializeRemoteH2DManager(), "Remote H2D transport init failed");
+    const auto type = transfer::ParseAscendTransferType(FLAGS_ascend_transfer_type);
+    std::optional<memory::SharedArenaBacking> backing;
+    CHECK_FAIL_RETURN_STATUS(type != transfer::AscendTransferType::INVALID, K_INVALID, "Invalid ascend_transfer_type");
+    CHECK_FAIL_RETURN_STATUS(type == transfer::AscendTransferType::HCCS_FABRIC_MEM || FLAGS_shared_memory_size_mb > 0,
+                             K_INVALID, "shared_memory_size_mb must be greater than zero");
+    if (transfer::UsesHixl(type)) {
+        RETURN_IF_NOT_OK(transfer::StartWorkerHixl(type, hostPort_.Host(), FLAGS_shared_memory_size_mb, hixlSession_));
+        if (type == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
+            RETURN_RUNTIME_ERROR_IF_NULL(hixlSession_);
+            backing = memory::SharedArenaBacking{
+                hixlSession_->options.devices, transfer::FABRIC_ARENA_ALIGNMENT_MIB * MB_TO_BYTES,
+                [session = hixlSession_](int32_t device, void **ptr, size_t size) {
+                    return session->transport.AllocateHostArena(device, size, *ptr);
+                },
+                [session = hixlSession_](void *ptr, size_t) { return session->transport.UnregisterMemory(ptr); }
+            };
+            FLAGS_ipc_through_shared_memory = false;
+            FLAGS_sc_regular_socket_num = 0;
+            FLAGS_sc_stream_socket_num = 0;
+            FLAGS_enable_pipeline_h2d = false;
+        }
+    } else if (!FLAGS_ascend_device_ids.empty()) {
+        RETURN_IF_NOT_OK(InitializeRemoteH2DManager());
+    }
 
     int brpcPort = bindHostPort_.Port();
     builder_.SetBrpcAddr(bindHostPort_.Host(), brpcPort);
@@ -2204,8 +2231,14 @@ Status WorkerOCServer::InitRpcAndMemoryRuntime()
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
         datasystem::memory::Allocator::Instance()->Init(sharedMemoryBytes, FLAGS_shared_memory_populate, true, decayMs,
                                                         FLAGS_oc_shm_threshold_percentage,
-                                                        FLAGS_sc_shm_threshold_percentage),
+                                                        FLAGS_sc_shm_threshold_percentage, std::move(backing)),
         "Init allocator failed");
+    if (type == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
+        auto *allocator = memory::Allocator::Instance();
+        std::shared_ptr<memory::ArenaGroup> arenas;
+        RETURN_IF_NOT_OK(allocator->GetArenaManager()->GetOrCreateArenaGroup(
+            { DEFAULT_TENANT_ID, memory::CacheType::MEMORY }, sharedMemoryBytes, arenas));
+    }
     // Call base class to init common service
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CommonServer::Init(), "CommonServer init failed");
     return Status::OK();
@@ -2353,6 +2386,12 @@ void WorkerOCServer::RegisteringWorkerCommonCallbackFunc()
     // The usage of share memory
     instance.RegisterCollectHandler(ResMetricName::SHARED_MEMORY,
                                     []() { return memory::Allocator::Instance()->GetMemoryStatistics(); });
+    if (hixlSession_ && hixlSession_->options.mode == transfer::HixlMode::FabricMem) {
+        instance.RegisterCollectHandler(ResMetricName::FABRIC_MEMORY, [] {
+            auto session = transfer::WorkerHixl();
+            return std::to_string(session ? session->transport.FabricMemoryBytes() : 0);
+        });
+    }
     // The total number of clients
     instance.RegisterCollectHandler(ResMetricName::ACTIVE_CLIENT_COUNT,
                                     [] { return std::to_string(ClientManager::Instance().GetClientCount()); });
@@ -3275,6 +3314,7 @@ Status WorkerOCServer::Shutdown()
         objCacheMasterSvc_->Shutdown();
     }
     streamServices_->ShutdownMaster();
+    RETURN_IF_NOT_OK(transfer::StopWorkerHixl(hixlSession_));
     // Notify the pre-stop script to stop.
     errno = 0;
     std::ofstream ofs(checkFilePath_);

@@ -1,0 +1,55 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ * Licensed under the Apache License, Version 2.0.
+ */
+#ifndef DATASYSTEM_COMMON_TRANSFER_HIXL_TRANSPORT_H
+#define DATASYSTEM_COMMON_TRANSFER_HIXL_TRANSPORT_H
+
+#include <condition_variable>
+#include <future>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "datasystem/common/transfer/hixl/hixl_transfer_executor.h"
+#include "datasystem/common/util/thread_pool.h"
+
+namespace datasystem {
+namespace transfer {
+struct HixlEndpointBatch {
+    HixlSegments segments;
+    uint64_t registrationEpoch = 0;
+};
+using HixlEndpointBatches = std::map<std::string, HixlEndpointBatch>;
+
+class HixlTransport {
+public:
+    HixlTransport(HixlOptions options, const DsHixlApi &api, HixlDeviceBinder bind);
+    ~HixlTransport();
+
+    Status Init();
+    Status AllocateHostArena(int32_t arenaDevice, size_t bytes, void *&address);
+    Status RegisterMemory(void *address, size_t bytes);
+    Status UnregisterMemory(void *address);
+    Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
+    std::future<Status> Submit(HixlTransferTask task);
+    Status Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline);
+    bool IsQuarantined() const;
+    size_t FabricMemoryBytes() const;
+    uint64_t RegistrationEpoch() const;
+    Status Shutdown();
+
+private:
+    std::unique_ptr<HixlTransferExecutor> transferExecutor_;
+    std::unique_ptr<ThreadPool> pool_;
+    std::mutex mutex_;
+    std::mutex shutdownMutex_;
+    std::condition_variable available_;
+    size_t inFlight_ = 0;
+    size_t limit_ = 0;
+    bool stopping_ = false;
+};
+}  // namespace transfer
+}  // namespace datasystem
+#endif

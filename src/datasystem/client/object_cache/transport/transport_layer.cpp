@@ -800,7 +800,7 @@ Status TransportLayer::GetHashRing(const HostPort &workerAddr, uint64_t currentV
 
 bool TransportLayer::IsSameHostWorker(const HostPort &workerAddr) const
 {
-    if (workerAddr == boundWorker_ && boundWorkerShmEnabled_.load(std::memory_order_acquire)) {
+    if (HasBoundShmChannel(workerAddr)) {
         return true;
     }
     // Routed workers use the topology hint plus eligible, established SHM session state.
@@ -810,6 +810,11 @@ bool TransportLayer::IsSameHostWorker(const HostPort &workerAddr) const
     }
     return manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr))
            == TransportHint::SHM_CANDIDATE;
+}
+
+bool TransportLayer::HasBoundShmChannel(const HostPort &workerAddr) const
+{
+    return workerAddr == boundWorker_ && boundWorkerShmEnabled_.load(std::memory_order_acquire);
 }
 
 void TransportLayer::UpdateBoundWorkerShmCapability(bool enabled)

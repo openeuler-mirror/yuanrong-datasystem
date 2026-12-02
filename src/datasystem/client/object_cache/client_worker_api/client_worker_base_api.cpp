@@ -452,7 +452,9 @@ Status ClientWorkerBaseApi::PreGet(const GetParam &getParam, int64_t subTimeoutM
         std::max<int64_t>(subTimeoutMs * ONE_THOUSAND, ApiDeadline::Instance().ApiRemainingUs());
     req.set_request_timeout(TimeoutDuration::CeilUsToMs(requestTimeoutUs));
     // Add and fill the request with client communicator root info, if RH2D is both supported and enabled.
-    if (getParam.isRH2DSupported) {
+    if (getParam.hixlPhysicalDevice >= 0) {
+        req.set_physical_device_id(getParam.hixlPhysicalDevice);
+    } else if (getParam.isRH2DSupported) {
         RETURN_IF_NOT_OK(GetClientCommUuid(*req.mutable_comm_id()));
     }
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(SetTokenAndTenantId(req), "Fail to set token when get data.");

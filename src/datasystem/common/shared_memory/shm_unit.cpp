@@ -128,8 +128,11 @@ Status ShmUnit::AllocateMemory(const std::string &tenantId, uint64_t needSize, b
 {
     serviceType_ = serviceType;
     cacheType_ = cacheType;
+    memory::AllocationLocation location;
     RETURN_IF_NOT_OK(datasystem::memory::Allocator::Instance()->AllocateMemory(
-        tenantId, needSize, populate, pointer, fd, offset, mmapSize, numaId, serviceType_, cacheType_));
+        tenantId, needSize, populate, pointer, fd, offset, mmapSize, location, serviceType_, cacheType_));
+    numaId = location.numaId;
+    deviceId_ = location.deviceId;
     size = needSize;
     tenantId_ = tenantId;
     VLOG(1) << "[ShmUnit] AllocateMemory, Tenant: " << (tenantId.empty() ? "Default" : tenantId)
@@ -156,6 +159,7 @@ Status ShmOwner::DistributeMemory(uint64_t shmSize, ShmUnit &shmUnit)
     shmUnit.needHardFree_ = needHardFree_;
     shmUnit.shmOwner_ = shared_from_this();
     shmUnit.numaId = numaId;
+    shmUnit.deviceId_ = deviceId_;
     return Status::OK();
 }
 

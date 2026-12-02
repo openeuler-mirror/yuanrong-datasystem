@@ -99,6 +99,9 @@ public:
      */
     std::string GetTenantId();
 
+    // Logical device owning the backing arena, or -1 for ordinary shared memory.
+    int32_t GetDeviceId() const { return deviceId_; }
+
     /**
      * @brief Set a hard free memory flag to this shm unit. It usually occurs
      *        when non-populate memory is applied for and is not used.
@@ -127,6 +130,7 @@ private:
     std::string tenantId_;
 
     bool needHardFree_ = false;
+    int32_t deviceId_ = -1;
 
     std::shared_ptr<ShmOwner> shmOwner_{ nullptr };
 };

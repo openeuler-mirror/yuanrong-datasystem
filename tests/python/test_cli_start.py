@@ -207,6 +207,26 @@ class CliStartTest(unittest.TestCase):
                 self.assertEqual(args.worker_config_path, "worker_config.json")
                 self.assertIsNone(args.coordinator_config_path)
 
+    def test_ascend_worker_types_reach_worker_argv(self):
+        self.command._base_dir = str(START_PY.parent / "deploy" / "conf")
+        keys = self.command.get_default_config_keys("worker_config.json")
+        self.assertTrue({"ascend_transfer_type", "ascend_device_ids", "ascend_hccs_buffer_pool"}.issubset(keys))
+        config = json.loads((START_PY.parent / "deploy/conf/worker_config.json").read_text())
+        self.assertEqual(config["ascend_transfer_type"]["value"], "ROCE")
+        self.assertEqual(config["ascend_hccs_buffer_pool"]["value"], "0:0")
+        self.assertIn("ascend_fabric_mem_register_owner_only", keys)
+        self.assertEqual(config["ascend_fabric_mem_register_owner_only"]["value"], "false")
+        for kind in ("ROCE", "HccsFabricMem", "HccsBufferPool"):
+            params = {"ascend_transfer_type": kind, "ascend_device_ids": "0,1", "shared_memory_size_mb": "2048"}
+            if kind == "HccsBufferPool":
+                params["ascend_hccs_buffer_pool"] = "4:8"
+            elif kind == "HccsFabricMem":
+                params["ascend_fabric_mem_register_owner_only"] = "true"
+            with self.subTest(kind=kind):
+                command = self.command.build_command(params, use_ums=False)
+                for name, value in params.items():
+                    self.assertIn(f"--{name}={value}", command)
+
     def test_jemalloc_prof_conf_is_parsed_as_dscli_option(self):
         args = self.parse_start_args(
             [

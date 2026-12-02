@@ -20,7 +20,7 @@ from typing import List
 
 from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.util import Validator as validator
-from yr.datasystem.kv_client import SetParam
+from yr.datasystem.kv_client import DataPlacementPolicy, SetParam
 
 
 class Future:
@@ -90,7 +90,6 @@ class HeteroClient:
         tenant_id(str): The tenant ID.
         req_timeout_ms(int): The timeout of request, when req_timeout_ms<=0, req_timeout_ms is the same with
         connect_timeout_ms.
-        enable_remote_h2d(bool): Whether the remote h2d feature is enabled or not, default off.
 
     Raises:
         TypeError: Raise a type error if the input parameter is invalid.
@@ -109,7 +108,9 @@ class HeteroClient:
         secret_key="",
         tenant_id="",
         req_timeout_ms=0,
-        enable_remote_h2d=False
+        *,
+        enable_local_cache=True,
+        data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE,
     ):
         """Constructor of the HeteroClient class
 
@@ -126,7 +127,10 @@ class HeteroClient:
             tenant_id(str): The tenant ID.
             req_timeout_ms(int): The timeout of request, when req_timeout_ms<=0, req_timeout_ms is the same with
             connect_timeout_ms.
-            enable_remote_h2d(bool): Whether the remote h2d feature is enabled or not, default off.
+            enable_local_cache(bool): Keyword-only. Prefer the bound worker instead of routing directly.
+                Required for HCCS device transfers.
+            data_placement_policy(DataPlacementPolicy): Keyword-only. Select the target for routed writes,
+                including fallback when the preferred worker is unavailable; does not select the transfer backend.
 
         Raises:
             TypeError: Raise a type error if the input parameter is invalid.
@@ -142,7 +146,8 @@ class HeteroClient:
             ["access_key", access_key, str],
             ["secret_key", secret_key, str],
             ["tenant_id", tenant_id, str],
-            ["enable_remote_h2d", enable_remote_h2d, bool],
+            ["enable_local_cache", enable_local_cache, bool],
+            ["data_placement_policy", data_placement_policy, DataPlacementPolicy],
         ]
         validator.check_args_types(args)
         self._client = ds.HeteroClient(
@@ -157,7 +162,8 @@ class HeteroClient:
             secret_key,
             tenant_id,
             req_timeout_ms,
-            enable_remote_h2d
+            enableLocalCache=enable_local_cache,
+            dataPlacementPolicy=data_placement_policy.value,
         )
 
     @staticmethod
@@ -268,7 +274,8 @@ class HeteroClient:
         The device holding every destination address is discovered from the calling thread's
         current device context (the ACL context the caller, e.g. a vLLM rank worker, binds
         beforehand), so it does not need to be passed in. All addresses in one call must still
-        reside on the same device.
+        reside on the same device. In HCCS mode the destination lengths define the split
+        for each key and must add up to the stored byte count.
 
         Args:
             keys(list): Keys in the host. The number of keys cannot exceed 30,000.
@@ -295,7 +302,8 @@ class HeteroClient:
 
     def pre_register_device_memory(self, dev_ptrs: list, sizes: list) -> None:
         """
-        Pre-register device memory ranges for remote H2D.
+        Pre-register BufferPool write sources or frequently used read destinations for transfers over HIXL.
+        Copies through the bound worker's shared-memory channel and FabricMem transfers need no device registration.
 
         Args:
             dev_ptrs(list): The start addresses of the device memory ranges.
@@ -745,7 +753,8 @@ class HeteroClient:
 
     def get_meta_info(self, keys, is_dev_key) -> list:
         """
-        Get the meta info of keys.
+        Get the meta info of keys. HCCS host payloads have no per-blob metadata; retain the lengths
+        in the application if needed.
 
         Args:
             keys(list): The data list of string type. Constraint: The number of keys cannot exceed 10,000.

@@ -3,7 +3,7 @@ yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory
 
 .. py:method:: yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory(dev_ptrs, sizes)
 
-    为 RH2D over HIXL HCCS 预注册后续 MGetH2D 使用的 device 目标内存范围。
+    为 HccsBufferPool 的 HIXL 传输预注册显存。写入的源显存必须预注册；读取的目标显存可选择预注册。即使与绑定 Worker 同机，未建立共享内存通道时也遵循此规则。
 
     该接口仅支持启用 RH2D 且链路类型为 HCCS 的场景。调用前需完成 ACL 初始化并设置当前 device，且当前 device 应与后续 MGetH2D 的 :class:`yr.datasystem.hetero_client.DeviceBlobList` 中的 device id 一致。
 
@@ -27,7 +27,7 @@ yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory
         >>> acl.init()
         >>> device_id = 0
         >>> acl.rt.set_device(device_id)
-        >>> client = HeteroClient("127.0.0.1", 31501, enable_remote_h2d=True)
+        >>> client = HeteroClient("127.0.0.1", 31501)
         >>> client.init()
         >>> dev_ptr, _ = acl.rt.malloc(1024 * 1024, 0)
         >>> client.pre_register_device_memory([dev_ptr], [1024 * 1024])

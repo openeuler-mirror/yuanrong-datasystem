@@ -187,6 +187,13 @@
 
 - Startup:
   - parse and validate worker/bind addresses; the local metadata endpoint is the advertised `worker_address`
+  - for HCCS device access, parse Worker startup flags before creating the allocator. FabricMem initializes an engine
+    per configured device and pre-registers default arenas before serving objects. HIXL allocation and read references
+    stay in `SharedMemoryRefTable` until authenticated completion; ordinary SHM reclaim does not release them.
+    `common/object_cache/hixl_source_table.h` indexes source endpoints per Get response. A forwarded location is
+    stored on the Worker's locked `ObjCacheShmUnit` only until the Get takes its snapshot via
+    `GetObjEntryParams::Create`; it cannot be broadcast to another reader. On late publication a host waiter requires
+    a shared refill; if all waiters need remote ranges, the bound Worker fetches one reference per waiting Get instead.
   - initialize logs and worker flags; the Git commit/branch and non-default flag snapshot are emitted immediately after
     `Logging::Start()` and before `WorkerOCServer` construction
   - node-timeout flags are strictly validated after CLI/config parsing (`ValidateNodeTimeoutFlags` in

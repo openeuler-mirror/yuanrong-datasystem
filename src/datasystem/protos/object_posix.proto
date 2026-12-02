@@ -71,6 +71,17 @@ message WorkerRedirectPb {
   repeated string candidate_addresses = 2;
 }
 
+message HixlRegionPb {
+  uint64 address = 1;
+  uint64 size = 2;
+}
+
+message HixlSourcePb {
+  string hixl_endpoint = 1;
+  uint64 hixl_registration_epoch = 2;
+  string worker_address = 3; // Owner of the ordinary shm_id reference.
+}
+
 message CreateRspPb {
   WorkerRedirectPb worker_redirect = 7;
   // not set for noshm
@@ -80,6 +91,8 @@ message CreateRspPb {
   string shm_id = 4;
   uint64 metadata_size = 5;
   UrmaRemoteAddrPb urma_info = 6;
+  HixlRegionPb hixl_region = 8;
+  oneof target { uint32 hixl_endpoint_index = 9; } // Index into both target arrays in MultiCreateRspPb.
   repeated uint32 latency_phase_us = 20;
   uint32 latency_tick_dropped_count = 21; // Stores total dropped tick+phase count. See FormatLatencySummary for breakdown.
   UbHealthSummaryPb ub_health_summary = 22;
@@ -95,14 +108,13 @@ message MultiCreateReqPb {
   int64 request_timeout = 7;
   // Routed SDK requests are authenticated by signature and do not require registration on every target worker.
   bool is_routed = 8;
+  oneof device { int32 physical_device_id = 104; }
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
   string signature = 101;
   string access_key = 102;
   // Positional client-generated allocation UUIDs. Empty keeps the legacy worker-generated shm_id behavior.
-  // Compatibility invariant: future signed request fields must use numbers greater than 103 so old workers
-  // preserve the canonical AK/SK serialization order when they ignore unknown fields.
   repeated string allocation_ids = 103;
 }
 
@@ -110,6 +122,9 @@ message MultiCreateRspPb {
   repeated CreateRspPb results = 1;
   repeated bool exists = 2;
   UbHealthSummaryPb ub_health_summary = 3;
+  reserved 4 to 6;
+  repeated string hixl_endpoints = 7;
+  repeated uint64 hixl_registration_epoch = 8; // One entry per endpoint, in the same order.
 }
 
 // For the meaning of the value, see 'ExistenceOpt' enum class.
@@ -228,6 +243,7 @@ message GetReqPb {
   int64 request_timeout = 13;
 
   repeated uint64 pipeline_rh2d_reqids = 14;
+  oneof device { int32 physical_device_id = 15; }
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
@@ -253,6 +269,8 @@ message GetRspPb {
     uint32 object_index = 14;
     RemoteH2DHostInfoPb host_info = 15;
     int32 pipeline_done_step = 16;
+    HixlRegionPb hixl_region = 17;
+    oneof source { uint32 hixl_source_index = 18; } // Index in this response's hixl_sources.
   }
   message PayloadInfoPb {
   	string object_key = 1;
@@ -270,6 +288,7 @@ message GetRspPb {
   repeated PayloadInfoPb payload_info = 2;
   ErrorInfoPb last_rc = 3;
   ProviderUbFailureDetailPb provider_ub_failure_detail = 4;
+  repeated HixlSourcePb hixl_sources = 5;
   repeated uint32 latency_phase_us = 20;
   uint32 latency_tick_dropped_count = 21; // Stores total dropped tick+phase count. See FormatLatencySummary for breakdown.
   UbHealthSummaryPb ub_health_summary = 22;

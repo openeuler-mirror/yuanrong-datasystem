@@ -66,15 +66,15 @@ Status CudaResourceManager::MemcpyBatchH2D(const std::vector<DeviceBlobList> &de
 }
 
 Status CudaResourceManager::MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                           const std::vector<Buffer *> &bufferList)
+                                           const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
 {
-    return CudaMemcpyBatchRefs(deviceBlobRefs, bufferList, MemcpyKind::HOST_TO_DEVICE);
+    return CudaMemcpyBatchRefs(deviceBlobRefs, bufferList, MemcpyKind::HOST_TO_DEVICE, layout);
 }
 
 Status CudaResourceManager::MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                           const std::vector<Buffer *> &bufferList)
+                                           const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
 {
-    return CudaMemcpyBatchRefs(deviceBlobRefs, bufferList, MemcpyKind::DEVICE_TO_HOST);
+    return CudaMemcpyBatchRefs(deviceBlobRefs, bufferList, MemcpyKind::DEVICE_TO_HOST, layout);
 }
 
 void CudaResourceManager::SetPolicyByHugeTlb(bool enableHugeTlb)
@@ -112,7 +112,8 @@ Status CudaResourceManager::CudaMemcpyBatch(const std::vector<DeviceBlobList> &d
 }
 
 Status CudaResourceManager::CudaMemcpyBatchRefs(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                                const std::vector<Buffer *> &bufferList, MemcpyKind copyKind)
+                                                const std::vector<Buffer *> &bufferList, MemcpyKind copyKind,
+                                                HostBufferLayout layout)
 {
     CHECK_FAIL_RETURN_STATUS(!deviceBlobRefs.empty(), K_INVALID, "The devBlobList is empty.");
     CHECK_FAIL_RETURN_STATUS(!bufferList.empty(), K_INVALID, "The bufferList is empty.");
@@ -135,7 +136,7 @@ Status CudaResourceManager::CudaMemcpyBatchRefs(const std::vector<const DeviceBl
     DeviceBatchCopyHelper helper;
     PerfPoint preparePoint(copyKind == MemcpyKind::DEVICE_TO_HOST ? PerfKey::CLIENT_D2H_HELPER_PREPARE
                                                                   : PerfKey::CLIENT_H2D_HELPER_PREPARE);
-    RETURN_IF_NOT_OK(helper.PrepareRefs(deviceBlobRefs, bufferList, copyKind));
+    RETURN_IF_NOT_OK(helper.PrepareRefs(deviceBlobRefs, bufferList, copyKind, layout));
     preparePoint.Record();
     RETURN_OK_IF_TRUE(helper.batchSize == 0);
 

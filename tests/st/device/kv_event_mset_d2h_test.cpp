@@ -103,12 +103,7 @@ public:
 
     void SetUp() override
     {
-        const char *ascendRoot = std::getenv("ASCEND_HOME_PATH");
-        if (ascendRoot == nullptr) {
-            DS_ASSERT_OK(datasystem::inject::Set("NO_USE_FFTS", "call()"));
-            DS_ASSERT_OK(datasystem::inject::Set("client.GetOrCreateHcclComm.setIsSameNode", "call(0)"));
-            BINEXPECT_CALL(AclDeviceManager::Instance, ()).WillRepeatedly(Return(&managerMock_));
-        }
+        UseAclMockIfNoDeviceBackend(true);
         InitSubscriber();
         ExternalClusterTest::SetUp();
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -121,7 +116,7 @@ public:
         }
         subscriberContext_.Close(false);
         (void)unlink(IpcPath(endpoint_).c_str());
-        ExternalClusterTest::TearDown();
+        DevTestHelper::TearDown();
     }
 
 protected:

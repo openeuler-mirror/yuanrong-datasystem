@@ -54,6 +54,7 @@ Status BaseMmap::SetupFileMapping(size_t size, int flags, bool isSeal)
     pointer_ = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, fd_, 0);
     if (pointer_ == MAP_FAILED) {
         RETRY_ON_EINTR(close(fd_));
+        fd_ = -1;
         pointer_ = nullptr;
         RETURN_STATUS(StatusCode::K_RUNTIME_ERROR, FormatString("failed to mmap shared %s: %s", type_, StrErr(errno)));
     }
@@ -132,6 +133,9 @@ bool BaseMmap::Decommit(void *addr, size_t offset, size_t length)
 Optional<Allocation> BaseMmap::GetAllocation(void *pointer) const
 {
     PerfPoint point(PerfKey::ALLOCATE_GET_MAP);
+    if (pointer_ == nullptr) {
+        return {};
+    }
     auto *addr = reinterpret_cast<unsigned char *>(pointer);
     auto *head = reinterpret_cast<unsigned char *>(pointer_);
     auto *tail = head + static_cast<ptrdiff_t>(mmapSize_);

@@ -1,9 +1,9 @@
 yr.datasystem.hetero_client.HeteroClient
 ========================================
 
-.. py:class:: yr.datasystem.hetero_client.HeteroClient(host, port, connect_timeout_ms=9000, token="", client_public_key="", client_private_key="", server_public_key="", access_key="", secret_key="", tenant_id="", req_timeout_ms=0, enable_remote_h2d=False)
+.. py:class:: yr.datasystem.hetero_client.HeteroClient(host, port, connect_timeout_ms=9000, token="", client_public_key="", client_private_key="", server_public_key="", access_key="", secret_key="", tenant_id="", req_timeout_ms=0, *, enable_local_cache=True, data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE)
 
-    异构对象客户端。
+    异构对象客户端。Ascend 传输类型由 ``DS_ASCEND_TRANSFER_TYPE`` 指定，初始化不要求已绑定 NPU。
 
     参数：
         - **host** (str) - 数据系统 Worker 的主机 IP 地址。
@@ -17,7 +17,8 @@ yr.datasystem.hetero_client.HeteroClient
         - **secret_key** (str) - AK/SK 授权的密钥。默认值： ``""`` 。
         - **tenant_id** (str) - 租户 ID。默认值： ``""`` 。
         - **req_timeout_ms** (int) - 请求超时时间，单位为毫秒。当 req_timeout_ms<=0 时，req_timeout_ms 与 connect_timeout_ms 相同。默认值： ``0`` 。
-        - **enable_remote_h2d** (bool) - 如果为 ``True`` ，启用异构场景远端共享内存到NPU内存的数据传输功能。默认值： ``False`` 。
+        - **enable_local_cache** (bool) - 只能按名称传入。为 True 时优先使用绑定 Worker，为 False 时直接路由；两种 HIXL 模式均要求绑定。
+        - **data_placement_policy** (DataPlacementPolicy) - 只能按名称传入。决定需要路由的写入放在哪个 Worker，包括首选 Worker 不可用时的回退写入；不决定传输后端。
 
     输出：
         HeteroClient

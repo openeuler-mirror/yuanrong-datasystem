@@ -484,6 +484,7 @@ Status MasterOCServiceImpl::DeleteAllCopyMeta(
 {
     DeleteAllCopyMetaReqPb req;
     RETURN_IF_NOT_OK(serverApi->Read(req));
+    INJECT_POINT("master.DeleteAllCopyMeta.begin");
     std::shared_ptr<master::OCMetadataManager> ocMetadataManager;
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(metadataManagerHolder_->GetOcMetadataManager(ocMetadataManager),
                                      "GetOcMetadataManager failed");

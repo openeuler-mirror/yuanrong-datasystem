@@ -21,7 +21,12 @@
 #ifndef DATASYSTEM_COMMON_SHARED_MEMORY_ARENA_GROUP_KEY_H
 #define DATASYSTEM_COMMON_SHARED_MEMORY_ARENA_GROUP_KEY_H
 
+#include <cstdint>
 #include <functional>
+#include <limits>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "datasystem/utils/status.h"
 
@@ -51,6 +56,18 @@ struct ArenaGroupKey {
 struct AllocatorFuncRegister {
     std::function<Status(void **, size_t)> createFunc;
     std::function<Status(void *, size_t)> destroyFunc;
+};
+
+struct SharedArenaBacking {
+    std::vector<int32_t> devices;
+    uint64_t sizeAlignment;
+    std::function<Status(int32_t, void **, size_t)> createFunc;
+    std::function<Status(void *, size_t)> destroyFunc;
+};
+
+struct AllocationLocation {
+    uint8_t numaId = std::numeric_limits<uint8_t>::max();
+    int32_t deviceId = -1;
 };
 
 }  // namespace memory

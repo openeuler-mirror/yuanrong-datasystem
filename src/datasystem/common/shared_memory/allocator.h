@@ -56,10 +56,12 @@ public:
      * @param[in] decayMs Decay clean dirty pages milliseconds.
      * @param[in] objectThreshold A limit to restrict the memory usage of object cache / kv service.
      * @param[in] streamThreshold A limit to restrict the memory usage of stream cache service.
+     * @param[in] backing Optional provider of equal-sized host arenas instead of POSIX mappings.
      * @return Status of the call.
      */
     Status Init(uint64_t shmSize, bool populate = false, bool scaling = true,
-                ssize_t decayMs = 5'000, int objectThreshold = 100, int streamThreshold = 100);
+                ssize_t decayMs = 5'000, int objectThreshold = 100, int streamThreshold = 100,
+                std::optional<SharedArenaBacking> backing = std::nullopt);
 
     /**
      * @brief Pre allocate device memory size. The method will create a devHost mem and devDevice mem.
@@ -146,7 +148,7 @@ public:
                           CacheType cacheType = CacheType::MEMORY);
 
     Status AllocateMemory(const std::string &tenantId, uint64_t needSize, bool populate, void *&pointer, int &fd,
-                          ptrdiff_t &offset, uint64_t &mmapSize, uint8_t &numaId,
+                          ptrdiff_t &offset, uint64_t &mmapSize, AllocationLocation &location,
                           ServiceType serviceType = ServiceType::OBJECT,
                           CacheType cacheType = CacheType::MEMORY);
 
@@ -350,20 +352,7 @@ public:
      * @return Usage:
      * "memoryUsage/physicalMemoryUsage/totalLimit/workerShareMemoryUsage/streamMemoryUsage/streamMemoryLimit"
      */
-    std::string GetMemoryStatistics()
-    {
-        if (physicalMemoryStats_->FootprintLimit() == 0) {
-            return "0/0/0/0/0/0";
-        }
-        auto objectMemoryUsage = objectMemoryStats_->RealUsage();
-        auto streamMemoryUsage = streamMemoryStats_->RealUsage();
-        auto memoryUsage = objectMemoryUsage + streamMemoryUsage;
-        auto workerShareMemoryUsage = memoryUsage / static_cast<float>(physicalMemoryStats_->FootprintLimit());
-        auto streamMemoryLimit = GetTotalMemoryLimit(ServiceType::STREAM);
-        return FormatString("%lu/%lu/%lu/%.3f/%lu/%lu", memoryUsage, physicalMemoryStats_->RealUsage(),
-                            physicalMemoryStats_->FootprintLimit(), workerShareMemoryUsage, streamMemoryUsage,
-                            streamMemoryLimit);
-    }
+    std::string GetMemoryStatistics();
 
     /**
      * @brief Get all expired fds.

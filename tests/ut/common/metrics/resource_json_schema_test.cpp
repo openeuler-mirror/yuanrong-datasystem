@@ -58,8 +58,6 @@ TEST_F(ResourceJsonSchemaTest, SplitEmpty)
     EXPECT_EQ(tokens[0], "");
 }
 
-// GetResourceFieldDesc: SHARED_MEMORY has 6 fields, ods records the first 4 (memory/physical/total/usage)
-// and drops sc_memory_usage / sc_memory_limit.
 TEST_F(ResourceJsonSchemaTest, SharedMemoryWhitelist)
 {
     const auto &desc = GetResourceFieldDesc(ResMetricName::SHARED_MEMORY);
@@ -72,6 +70,17 @@ TEST_F(ResourceJsonSchemaTest, SharedMemoryWhitelist)
     EXPECT_TRUE(desc.recordMask[3]);
     EXPECT_FALSE(desc.recordMask[4]);  // sc_memory_usage
     EXPECT_FALSE(desc.recordMask[5]);  // sc_memory_limit
+    EXPECT_TRUE(desc.recordGroup);
+}
+
+TEST_F(ResourceJsonSchemaTest, FabricBackingIsSeparateFromSharedMemoryUsage)
+{
+    const auto &desc = GetResourceFieldDesc(ResMetricName::FABRIC_MEMORY);
+    EXPECT_EQ(desc.groupName, std::string("fabric_memory"));
+    ASSERT_EQ(desc.fieldNames.size(), 1u);
+    EXPECT_STREQ(desc.fieldNames[0], "fabricmem_physical_memory_usage");
+    ASSERT_EQ(desc.recordMask.size(), 1u);
+    EXPECT_TRUE(desc.recordMask[0]);
     EXPECT_TRUE(desc.recordGroup);
 }
 

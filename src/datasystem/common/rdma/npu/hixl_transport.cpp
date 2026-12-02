@@ -28,7 +28,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "datasystem/common/flags/flags.h"
+#include "datasystem/common/flags/ascend_transfer_config.h"
+#include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/device/ascend/acl_device_manager.h"
 #include "datasystem/common/rdma/npu/hixl_plugin_loader.h"
@@ -38,9 +39,6 @@
 #include "datasystem/common/util/validator.h"
 #include "datasystem/protos/utils.pb.h"
 #include "datasystem/common/util/status_helper.h"
-
-DS_DECLARE_string(remote_h2d_hccs_buffer_pool);
-DS_DECLARE_bool(hixl_cs_enable);
 
 namespace {
 
@@ -56,7 +54,6 @@ constexpr int K_MAX_PORT_ALLOC_ATTEMPTS = 5;
 constexpr int32_t K_HIXL_CONNECT_TIMEOUT_MS = 30 * 1000;
 constexpr int32_t K_HIXL_DISCONNECT_TIMEOUT_MS = 1000;
 constexpr int32_t K_HIXL_TRANSFER_TIMEOUT_MS = 10 * 1000;
-const std::string K_HCCL_INTRA_ROCE_ENABLE = "HCCL_INTRA_ROCE_ENABLE";
 const std::string K_HIXL_OPTION_BUFFER_POOL = "BufferPool";
 const std::string K_HIXL_OPTION_LOCAL_COMM_RES = "LocalCommRes";
 const std::string K_HIXL_CS_LOCAL_COMM_RES = R"({"version":"1.3"})";
@@ -65,28 +62,6 @@ const std::string K_HIXL_OPTION_GLOBAL_RESOURCE_CONFIG = "GlobalResourceConfig";
 // HCCL registration limit: keep a small reserve under the 256 MEM_DEVICE limit.
 // Long-lived pre-registrations and temporary fallback registrations share this budget.
 constexpr size_t MAX_DEVICE_REGISTRATIONS = 253;
-
-datasystem::HixlMemoryMode DetermineHixlMemoryMode()
-{
-    // FabricMem mode can be inserted here once its worker/client flag is available in this branch.
-    if (datasystem::GetBoolFromEnv(K_HCCL_INTRA_ROCE_ENABLE.c_str(), false)) {
-        return datasystem::HixlMemoryMode::ROCE_DIRECT;
-    }
-    return datasystem::HixlMemoryMode::BUFFER_POOL;
-}
-
-std::string HixlMemoryModeName(datasystem::HixlMemoryMode mode)
-{
-    switch (mode) {
-        case datasystem::HixlMemoryMode::ROCE_DIRECT:
-            return "roce_direct";
-        case datasystem::HixlMemoryMode::FABRIC_MEM:
-            return "fabric_mem";
-        case datasystem::HixlMemoryMode::BUFFER_POOL:
-        default:
-            return "buffer_pool";
-    }
-}
 
 datasystem::Status HixlResultToStatus(DsHixlResult result, uint32_t vendorStatus, const std::string &operation)
 {
@@ -266,13 +241,26 @@ Status HixlTransport::Init(const std::vector<int32_t> &deviceIds)
         targetDevIds.push_back(singleDevId);
     }
 
-    hixlMemoryMode_ = DetermineHixlMemoryMode();
-    const std::string &bufferPool = FLAGS_remote_h2d_hccs_buffer_pool;
-    bufferPoolEnabled_ = bufferPool != "0:0";
+    CHECK_FAIL_RETURN_STATUS(transfer::ParseAscendTransferType(FLAGS_ascend_transfer_type)
+                                 == transfer::AscendTransferType::HCCS_BUFFER_POOL,
+                             K_NOT_SUPPORTED, "This HIXL strategy only supports HccsBufferPool");
+    const auto &bufferPool = FLAGS_ascend_hccs_buffer_pool;
+    RETURN_IF_NOT_OK(transfer::ValidateAscendBufferPool(bufferPool));
+    bufferPoolEnabled_ = true;
+    RETURN_IF_NOT_OK(InitEngines(targetDevIds, bufferPool));
+    initialized_ = true;
+    LOG(INFO) << "[HCCS] Initialized with " << engines_.size() << " engine(s) on IP " << localIp_
+              << ", buffer pool enabled: " << bufferPoolEnabled_
+              << ", buffer pool config: " << bufferPool;
+    return Status::OK();
+}
+
+Status HixlTransport::InitEngines(const std::vector<int32_t> &devices, const std::string &bufferPool)
+{
     std::map<int32_t, DsHixlEngineHandle> pendingEngines;
     std::map<int32_t, std::string> pendingEndpoints;
     std::vector<DsHixlEngineHandle> pendingOrder;
-    pendingOrder.reserve(targetDevIds.size());
+    pendingOrder.reserve(devices.size());
     bool needRollback = true;
     Raii rollback([this, &pendingOrder, &needRollback]() {
         if (needRollback) {
@@ -281,7 +269,7 @@ Status HixlTransport::Init(const std::vector<int32_t> &deviceIds)
             }
         }
     });
-    for (int32_t devId : targetDevIds) {
+    for (int32_t devId : devices) {
         CHECK_FAIL_RETURN_STATUS(pendingEngines.find(devId) == pendingEngines.end(), K_INVALID,
                                  "Duplicate HCCS device id: " + std::to_string(devId));
         DsHixlEngineHandle engine = nullptr;
@@ -295,12 +283,7 @@ Status HixlTransport::Init(const std::vector<int32_t> &deviceIds)
 
     engines_ = std::move(pendingEngines);
     localEndpointById_ = std::move(pendingEndpoints);
-    initialized_ = true;
     needRollback = false;
-    LOG(INFO) << "[HCCS] Initialized with " << engines_.size() << " engine(s) on IP " << localIp_
-              << " with hixl memory mode: " << HixlMemoryModeName(hixlMemoryMode_)
-              << ", buffer pool enabled: " << bufferPoolEnabled_
-              << ", buffer pool config: " << bufferPool;
     return Status::OK();
 }
 
@@ -416,7 +399,6 @@ Status HixlTransport::DisconnectAll()
     }
     engines_.clear();
     localEndpointById_.clear();
-    hixlMemoryMode_ = HixlMemoryMode::BUFFER_POOL;
     bufferPoolEnabled_ = false;
     initialized_ = false;
     return Status::OK();

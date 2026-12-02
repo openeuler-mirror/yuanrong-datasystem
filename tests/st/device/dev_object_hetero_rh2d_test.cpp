@@ -18,12 +18,14 @@
  * Description: device rh2d test.
  */
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
 #include <unistd.h>
 #include <functional>
+#include <future>
 #include <memory>
 #include <random>
 #include <string>
@@ -40,6 +42,7 @@
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/common/shared_memory/arena_group_key.h"
 #include "datasystem/common/shared_memory/shm_unit.h"
+#include "datasystem/common/transfer/hixl/hixl_runtime.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/memory.h"
 #include "datasystem/common/util/random_data.h"
@@ -49,6 +52,8 @@
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/hetero_client.h"
+#include "datasystem/client/object_cache/client_worker_api/client_worker_remote_api.h"
+#include "datasystem/client/object_cache/transport/rpc/worker_rpc_client.h"
 #include "datasystem/client/hetero_cache/device_util.h"
 #include "datasystem/utils/status.h"
 #include "device/dev_test_helper.h"
@@ -72,7 +77,7 @@ int32_t GetDeviceIdWithOffset(int32_t startDeviceId, int32_t offset)
 
 std::string DevIdsFlag(std::initializer_list<int> offsets)
 {
-    std::string flag = " -remote_h2d_device_ids=";
+    std::string flag = " -ascend_device_ids=";
     bool first = true;
     for (int off : offsets) {
         if (!first) {
@@ -85,19 +90,16 @@ std::string DevIdsFlag(std::initializer_list<int> offsets)
     return flag;
 }
 
-// Translate the test's DS_RH2D_* env vars into the corresponding worker CLI flags.
-// All workers and clients in these tests share the same RH2D config via these env vars.
-// Returns an empty string when nothing is set (workers fall back to their built-in defaults).
 std::string Rh2dWorkerFlags()
 {
     std::string flags;
-    const char *linkType = std::getenv("DS_RH2D_LINK_TYPE");
+    const char *linkType = std::getenv("DS_ASCEND_TRANSFER_TYPE");
     if (linkType && strlen(linkType) > 0) {
-        flags += std::string(" -remote_h2d_link_type=") + linkType + " ";
+        flags += std::string(" -ascend_transfer_type=") + linkType + " ";
     }
-    const char *bufferPool = std::getenv("DS_RH2D_HCCS_BUFFER_POOL");
+    const char *bufferPool = std::getenv("DS_ASCEND_HCCS_BUFFER_POOL");
     if (bufferPool && strlen(bufferPool) > 0) {
-        flags += std::string(" -remote_h2d_hccs_buffer_pool=") + bufferPool + " ";
+        flags += std::string(" -ascend_hccs_buffer_pool=") + bufferPool + " ";
     }
     const char *hixlCsEnable = std::getenv("DS_HIXL_CS_ENABLE");
     if (hixlCsEnable && strlen(hixlCsEnable) > 0) {
@@ -108,11 +110,8 @@ std::string Rh2dWorkerFlags()
 
 bool IsHccsLinkType()
 {
-    const char *linkType = std::getenv("DS_RH2D_LINK_TYPE");
-    if (linkType == nullptr || strlen(linkType) == 0) {
-        return false;
-    }
-    return std::string(linkType) == "HCCS" || std::string(linkType) == "hccs";
+    const auto *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    return type && transfer::UsesHixl(transfer::ParseAscendTransferType(type));
 }
 }  // namespace
 
@@ -175,8 +174,8 @@ class DevObjectHeteroRH2DMismatchTest : public DevObjectHeteroRH2DTest {
         opts.numWorkers = DEFAULT_WORKER_NUM;
         opts.workerGflagParams =
             " -v=1 -authorization_enable=true -shared_memory_size_mb=4096 -enable_fallocate=false -arena_per_tenant=1 "
-            "-client_dead_timeout_s=15" + Rh2dWorkerFlags();
-        opts.workerSpecifyGflagParams[0] += DevIdsFlag({ 7 });
+            "-client_dead_timeout_s=15";
+        opts.workerSpecifyGflagParams[0] += Rh2dWorkerFlags() + DevIdsFlag({ 7 });
         opts.numEtcd = 1;
         opts.injectActions =
             "RH2D.ManageHeartbeats.heartbeat_interval_s:call(5);"
@@ -201,7 +200,7 @@ class DevObjectHeteroRH2DNoNpuTest : public DevObjectHeteroRH2DTest {
         opts.numWorkers = DEFAULT_WORKER_NUM;
         opts.workerGflagParams =
             " -v=1 -authorization_enable=true -shared_memory_size_mb=4096 -enable_fallocate=false -arena_per_tenant=1 "
-            "-client_dead_timeout_s=15" + Rh2dWorkerFlags();
+            "-client_dead_timeout_s=15";
         opts.numEtcd = 1;
         opts.injectActions =
             "RH2D.ManageHeartbeats.heartbeat_interval_s:call(5);"
@@ -258,12 +257,38 @@ class DevObjectHeteroRH2DMultiDevTest : public DevObjectHeteroRH2DTest {
     }
 };
 
+class FabricOwnerRegistrationTest : public DevObjectHeteroRH2DTest {
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        opts.numEtcd = 1;
+        opts.numWorkers = 2;
+        opts.workerGflagParams = " -shared_memory_size_mb=2048 -enable_fallocate=false"
+                                 " -ascend_fabric_mem_register_owner_only=true" + Rh2dWorkerFlags();
+        opts.workerSpecifyGflagParams[0] += DevIdsFlag({ 1, 2 });
+        opts.workerSpecifyGflagParams[1] += DevIdsFlag({ 3 });
+    }
+};
+
+TEST_F(FabricOwnerRegistrationTest, DISABLED_MSetAndLocalOrForwardedMGetAcrossTwoArenas)
+{
+    const char *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    if (!type || transfer::ParseAscendTransferType(type) != transfer::AscendTransferType::HCCS_FABRIC_MEM) {
+        GTEST_SKIP() << "Requires DS_ASCEND_TRANSFER_TYPE=HccsFabricMem and four visible NPUs";
+    }
+    InitAcl(deviceId_);
+    std::shared_ptr<HeteroClient> writer, peer;
+    InitTestHeteroClientForRemoteH2D(0, writer);
+    InitTestHeteroClientForRemoteH2D(1, peer);
+    for (const auto &reader : { writer, peer }) {
+        RunMGetH2DTest(writer, reader, { 4 }, { 4096 }, deviceId_, 2, 1);
+    }
+}
+
 void DevObjectHeteroRH2DTest::InitTestHeteroClientForRemoteH2D(uint32_t workerIndex, std::shared_ptr<HeteroClient> &client)
 {
     ConnectOptions connectOptions;
     const int32_t timeoutMs = 60000;
     InitConnectOpt(workerIndex, connectOptions, timeoutMs);
-    connectOptions.enableRemoteH2D = true;
     client = std::make_shared<HeteroClient>(connectOptions);
     DS_ASSERT_OK(client->Init());
     datasystem::inject::Set("RH2D.ManageHeartbeats.heartbeat_interval_s", "call(5)");
@@ -274,7 +299,6 @@ void DevObjectHeteroRH2DTest::InitTestKVClientForRemoteH2D(uint32_t workerIndex,
     ConnectOptions connectOptions;
     const int32_t timeoutMs = 60000;
     InitConnectOpt(workerIndex, connectOptions, timeoutMs);
-    connectOptions.enableRemoteH2D = true;
     client = std::make_shared<KVClient>(connectOptions);
     DS_ASSERT_OK(client->Init());
 }
@@ -470,11 +494,304 @@ TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTest1)
     RunMGetH2DTest(client1, client2, numObjChoices, blkSzChoices, deviceId_);
 }
 
+class BoundShmCopyTest : public DevObjectHeteroRH2DTest {
+    static constexpr auto hostIdEnv = "DS_TEST_BOUND_HCCS_HOST_ID";
+    bool addedHostId = false;
+
+    void SetUp() override
+    {
+        addedHostId = std::getenv(hostIdEnv) == nullptr;
+        ASSERT_EQ(setenv(hostIdEnv, "test-host", 0), 0);
+        DevObjectHeteroRH2DTest::SetUp();
+    }
+
+    void TearDown() override
+    {
+        DevObjectHeteroRH2DTest::TearDown();
+        if (addedHostId) {
+            unsetenv(hostIdEnv);
+        }
+    }
+
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        opts.numEtcd = 1;
+        opts.numWorkers = 2;
+        opts.workerGflagParams = " -authorization_enable=true -shared_memory_size_mb=128 -enable_fallocate=false";
+        opts.workerGflagParams += std::string(" -host_id_env_name=") + hostIdEnv;
+        opts.workerGflagParams += Rh2dWorkerFlags() + DevIdsFlag({ 0 });
+        if (ShouldUseAclMock()) {
+            opts.workerGflagParams += " -inject_actions=HixlRuntime.BeforeStartWorkerEngine:return(K_OK)";
+        }
+    }
+
+protected:
+    void CheckTwoSourceReply(const HostPort &a, const HostPort &b, const ConnectOptions &options,
+                             const std::shared_ptr<Signature> &signature, const std::vector<std::string> &keys,
+                             int32_t physicalDevice)
+    {
+        // An SDK without an FD channel needs DMA descriptors for A's own key as well as B's.
+        DS_ASSERT_OK(inject::Set("client.get_sock.fail", "1*return(K_OK)"));
+        Raii clear([] { (void)inject::Clear("client.get_sock.fail"); });
+        object_cache::ClientWorkerRemoteApi reader(a, HeartbeatType::RPC_HEARTBEAT, options.token, signature,
+                                                   options.tenantId);
+        DS_ASSERT_OK(reader.Init(30'000, 30'000));
+        Raii disconnect([&] { (void)reader.Disconnect(true); });
+        ASSERT_FALSE(reader.IsShmEnable());
+        object_cache::GetParam param{ .objectKeys = keys, .subTimeoutMs = 0, .readParams = {}, .queryL2Cache = false,
+                                     .hixlPhysicalDevice = physicalDevice };
+        GetRspPb reply;
+        std::vector<RpcMessage> payload;
+        uint32_t version = 0;
+        DS_ASSERT_OK(reader.Get(param, version, reply, payload));
+        ASSERT_EQ(reply.objects_size(), 2);
+        ASSERT_EQ(reply.hixl_sources_size(), 2);
+        EXPECT_TRUE(payload.empty());
+        EXPECT_NE(reply.hixl_sources(0).hixl_endpoint(), reply.hixl_sources(1).hixl_endpoint());
+        int i = 0;
+        for (const auto &worker : { a, b }) {
+            const auto &item = reply.objects(i);
+            ASSERT_TRUE(item.has_hixl_source_index());
+            ASSERT_LT(item.hixl_source_index(), 2u);
+            EXPECT_EQ(item.object_index(), static_cast<uint32_t>(i++));
+            EXPECT_EQ(item.hixl_region().size(), 8u);
+            EXPECT_EQ(reply.hixl_sources(item.hixl_source_index()).worker_address(), worker.ToString());
+            client::WorkerRpcClient owner(worker, signature);
+            DS_ASSERT_OK(owner.Init());
+            DS_ASSERT_OK(owner.InvokeDecreaseReference({ reader.clientId_, "", options.tenantId }, ShmKey::Intern(item.shm_id())));
+        }
+        client::WorkerRpcClient target(a, signature);
+        DS_ASSERT_OK(target.Init());
+        MultiCreateReqPb create;
+        create.set_client_id(reader.clientId_);
+        create.set_tenant_id(options.tenantId);
+        create.set_physical_device_id(physicalDevice);
+        create.add_object_key(GetStringUuid());
+        create.add_data_size(8);
+        MultiCreateRspPb allocation;
+        DS_ASSERT_OK(target.InvokeMultiCreate(30'000, create, allocation, version));
+        ASSERT_EQ(allocation.results_size(), 1);
+        ASSERT_EQ(allocation.hixl_endpoints_size(), 1);
+        ASSERT_EQ(allocation.hixl_registration_epoch_size(), 1);
+        ASSERT_TRUE(allocation.results(0).has_hixl_endpoint_index());
+        EXPECT_EQ(allocation.results(0).hixl_endpoint_index(), 0u);
+        const auto &source = reply.hixl_sources(reply.objects(0).hixl_source_index());
+        EXPECT_EQ(allocation.hixl_endpoints(0), source.hixl_endpoint());
+        EXPECT_EQ(allocation.hixl_registration_epoch(0), source.hixl_registration_epoch());
+        EXPECT_EQ(allocation.results(0).hixl_region().size(), 8u);
+        ASSERT_FALSE(allocation.results(0).shm_id().empty());
+        DS_ASSERT_OK(reader.DecreaseWorkerRef({ ShmKey::Intern(allocation.results(0).shm_id()) }));
+
+        std::shared_ptr<KVClient> publisher;
+        InitTestKVClientForRemoteH2D(1, publisher);
+        object_cache::ClientWorkerRemoteApi secondReader(a, HeartbeatType::RPC_HEARTBEAT, options.token, signature,
+                                                         options.tenantId);
+        DS_ASSERT_OK(secondReader.Init(30'000, 30'000));
+        Raii disconnectSecond([&] { (void)secondReader.Disconnect(true); });
+        ASSERT_NE(reader.clientId_, secondReader.clientId_);
+        const std::vector<std::string> lateKey{ GetStringUuid() };
+        const std::array readers{ &reader, &secondReader };
+        std::array<GetRspPb, readers.size()> replies;
+        std::vector<std::future<Status>> pending;
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "worker.after_query_meta", "print"));
+        Raii clearQuery([&] { (void)cluster_->ClearInjectAction(WORKER, 0, "worker.after_query_meta"); });
+        for (size_t i = 0; i < readers.size(); ++i) {
+            pending.emplace_back(std::async(std::launch::async, [&, i] {
+                ApiDeadlineGuard deadline(10'000);
+                object_cache::GetParam waiting{ .objectKeys = lateKey, .subTimeoutMs = 8'000, .readParams = {},
+                                                .queryL2Cache = false, .hixlPhysicalDevice = physicalDevice };
+                uint32_t localVersion = 0;
+                std::vector<RpcMessage> localPayload;
+                return readers[i]->Get(waiting, localVersion, replies[i], localPayload);
+            }));
+        }
+        auto subscribed = [&]() {
+            uint64_t count = 0;
+            RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, "worker.after_query_meta", count));
+            return count >= readers.size() ? Status::OK() : Status(K_NOT_READY, "Waiting for both subscriptions");
+        };
+        DS_ASSERT_OK(cluster_->WaitForExpectedResult(subscribed, 5, K_OK));
+        DS_ASSERT_OK(publisher->Set(lateKey.front(), "late-key"));
+        client::WorkerRpcClient lateOwner(b, signature);
+        DS_ASSERT_OK(lateOwner.Init());
+        for (size_t i = 0; i < readers.size(); ++i) {
+            DS_ASSERT_OK(pending[i].get());
+            const auto &reply = replies[i];
+            ASSERT_EQ(reply.hixl_sources_size(), 1);
+            ASSERT_EQ(reply.objects_size(), 1);
+            EXPECT_EQ(reply.hixl_sources(0).worker_address(), b.ToString());
+            EXPECT_EQ(reply.objects(0).hixl_region().size(), 8u);
+            ASSERT_FALSE(reply.objects(0).shm_id().empty());
+            DS_ASSERT_OK(lateOwner.InvokeDecreaseReference({ readers[i]->clientId_, "", options.tenantId },
+                                                           ShmKey::Intern(reply.objects(0).shm_id())));
+        }
+        EXPECT_EQ(replies[0].objects(0).shm_id(), replies[1].objects(0).shm_id());
+    }
+};
+
+TEST_F(BoundShmCopyTest, DISABLED_LocalBufferPoolRoundTripWithoutRegistration)
+{
+    const char *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    if (!type || transfer::ParseAscendTransferType(type) != transfer::AscendTransferType::HCCS_BUFFER_POOL) {
+        GTEST_SKIP() << "Set DS_ASCEND_TRANSFER_TYPE=HccsBufferPool and DS_ASCEND_HCCS_BUFFER_POOL=count:size.";
+    }
+    std::shared_ptr<HeteroClient> client, other;
+    InitTestHeteroClientForRemoteH2D(0, client);
+    InitTestHeteroClientForRemoteH2D(1, other);
+    InitAcl(deviceId_);  // The SDK connection is already ready; binding the application NPU must not require re-init.
+    const auto hit = GetStringUuid();
+    const auto otherHit = GetStringUuid();
+    const auto missing = GetStringUuid();
+    std::vector<DeviceBlobList> sources, destinations;
+    PrePareDevData(3, 2, 8, sources, destinations, deviceId_);
+    Raii releaseBuffers([&] {
+        for (const auto *batch : { &sources, &destinations }) {
+            for (const auto &object : *batch) {
+                for (const auto &blob : object.blobs) {
+                    DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(blob.pointer));
+                }
+            }
+        }
+    });
+    auto write = [&](HeteroClient &writer, const std::string &key, DeviceBlobList &object,
+                     const std::string &first, const std::string &second) {
+        object.blobs[0].size = first.size();
+        object.blobs[1].size = second.size();
+        SetContentToDevPtr(object.blobs[0].pointer, first.size(), first);
+        SetContentToDevPtr(object.blobs[1].pointer, second.size(), second);
+        return writer.MSetD2H({ key }, { object });
+    };
+    DS_ASSERT_OK(write(*client, hit, sources[1], "abc", "DEFGH"));
+    DS_ASSERT_OK(write(*other, otherHit, sources[2], "12", "345678"));
+    for (auto &dest : destinations) {
+        for (auto &blob : dest.blobs) {
+            blob.size = 4;
+        }
+    }
+
+    if (ShouldUseAclMock()) {
+        DS_ASSERT_OK(inject::Set("HixlRuntime.ClientPhysicalDevice", "return(0)"));
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "HixlRuntime.DescribeSource", "return(192.0.2.1:30001)"));
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "HixlRuntime.DescribeSource", "return(192.0.2.2:30002)"));
+    }
+    Raii clearDevice([] { (void)inject::Clear("HixlRuntime.ClientPhysicalDevice"); });
+    std::vector<std::string> failed;
+    DS_ASSERT_OK(client->MGetH2D({ missing, hit }, { destinations[0], destinations[1] }, failed, 0));
+    EXPECT_EQ(failed, (std::vector<std::string>{ missing }));
+    CheckDevPtrContent(destinations[0].blobs[0].pointer, 4, "bbbb");
+    CheckDevPtrContent(destinations[1].blobs[0].pointer, 4, "abcD");
+    CheckDevPtrContent(destinations[1].blobs[1].pointer, 4, "EFGH");
+    auto tooSmall = destinations[0];
+    tooSmall.blobs[0].size = 3;
+    EXPECT_EQ(client->MGetH2D({ hit }, { tooSmall }, failed, 0).GetCode(), K_INVALID);
+    CheckDevPtrContent(tooSmall.blobs[0].pointer, 4, "bbbb");
+    // Inspect one authenticated Get at A. Only the advertised vendor endpoint is mocked; A must fetch it from B.
+    HostPort a, b;
+    DS_ASSERT_OK(cluster_->GetWorkerAddr(0, a));
+    DS_ASSERT_OK(cluster_->GetWorkerAddr(1, b));
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    auto signature = std::make_shared<Signature>(options.accessKey, options.secretKey);
+    object_cache::ClientWorkerRemoteApi reader(a, HeartbeatType::NO_HEARTBEAT, options.token, signature, options.tenantId);
+    DS_ASSERT_OK(reader.Init(30'000, 30'000));
+    Raii disconnect([&] { (void)reader.Disconnect(true); });
+    const std::vector<std::string> keys{ otherHit, hit, otherHit };
+    object_cache::GetParam param{ .objectKeys = keys, .subTimeoutMs = 0, .readParams = {}, .queryL2Cache = false };
+    DS_ASSERT_OK(transfer::ClientPhysicalDevice(deviceId_, param.hixlPhysicalDevice));
+    GetRspPb reply;
+    std::vector<RpcMessage> payload;
+    uint32_t version = 0;
+    DS_ASSERT_OK(reader.Get(param, version, reply, payload));
+    ASSERT_EQ(reply.objects_size(), 3);
+    EXPECT_TRUE(payload.empty() && reply.payload_info().empty());
+    ASSERT_EQ(reply.hixl_sources_size(), 1);
+    EXPECT_EQ(reply.hixl_sources(0).worker_address(), b.ToString());
+    if (ShouldUseAclMock()) {
+        EXPECT_EQ(reply.hixl_sources(0).hixl_endpoint(), "192.0.2.2:30002");
+    }
+    EXPECT_GT(reply.objects(1).store_fd(), 0);
+    EXPECT_FALSE(reply.objects(1).has_hixl_region());
+    ASSERT_FALSE(reply.objects(0).shm_id().empty());
+    EXPECT_TRUE(reply.objects(2).shm_id().empty());
+    for (int i : { 0, 2 }) {
+        EXPECT_TRUE(reply.objects(i).has_hixl_source_index());
+        EXPECT_EQ(reply.objects(i).hixl_source_index(), 0u);
+        EXPECT_EQ(reply.objects(i).hixl_region().size(), 8u);
+        EXPECT_NE(reply.objects(i).hixl_region().address(), 0u);
+    }
+    DS_ASSERT_OK(reader.DecreaseWorkerRef({ ShmKey::Intern(reply.objects(1).shm_id()) }));
+    client::WorkerRpcClient owner(b, signature);
+    DS_ASSERT_OK(owner.Init());
+    client::TransportRequestContext context{ reader.clientId_, "", options.tenantId };
+    DS_ASSERT_OK(owner.InvokeDecreaseReference(context, ShmKey::Intern(reply.objects(0).shm_id())));
+    CheckTwoSourceReply(a, b, options, signature, { hit, otherHit }, param.hixlPhysicalDevice);
+    const std::string peerGet = "worker.BatchGetObjectRemote.afterRead";
+    const std::string sdkGet = "WorkerOCServiceImpl.Get.Retry";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, peerGet, "print"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, sdkGet, "print"));
+    auto read = client->MGetH2D({ missing, hit, otherHit }, destinations, failed, 0);
+    if (ShouldUseAclMock()) {
+        EXPECT_TRUE(read.IsError());  // The mock has no DMA engine; the Get control plane must still reach B via A.
+    } else {
+        DS_ASSERT_OK(read);
+        EXPECT_EQ(failed, (std::vector<std::string>{ missing }));
+        CheckDevPtrContent(destinations[2].blobs[0].pointer, 4, "1234");
+        CheckDevPtrContent(destinations[2].blobs[1].pointer, 4, "5678");
+    }
+    uint64_t fromPeer = 0, fromSdk = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, peerGet, fromPeer));
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, sdkGet, fromSdk));
+    EXPECT_GT(fromPeer, 0u);
+    EXPECT_EQ(fromSdk, 0u);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, peerGet));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, sdkGet));
+    std::shared_ptr<KVClient> kv;
+    InitTestKVClientForRemoteH2D(0, kv);
+    std::string value;
+    DS_ASSERT_OK(kv->Get(hit, value));
+    EXPECT_EQ(value, "abcDEFGH");
+    EXPECT_TRUE(kv->Get(missing, value).IsError());
+    DS_ASSERT_OK(kv->Get(otherHit, value));
+    EXPECT_EQ(value, "12345678");
+    DS_ASSERT_OK(client->Delete({ hit, otherHit }, failed));
+}
+
+TEST_F(BoundShmCopyTest, DISABLED_AscendMismatchRejectsReadAndWriteBeforeDataAccess)
+{
+    const auto *env = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    if (!env || transfer::ParseAscendTransferType(env) != transfer::AscendTransferType::HCCS_BUFFER_POOL) {
+        GTEST_SKIP() << "Start the worker fixture with HccsBufferPool";
+    }
+    const std::string saved = env;
+    Raii restore([&] { setenv("DS_ASCEND_TRANSFER_TYPE", saved.c_str(), 1); });
+    const auto key = GetStringUuid();
+    InitAcl(deviceId_);
+    std::vector<DeviceBlobList> sources, destinations;
+    PrePareDevData(1, 1, 8, sources, destinations, deviceId_);
+    Raii release([&] {
+        DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(sources[0].blobs[0].pointer));
+        DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(destinations[0].blobs[0].pointer));
+    });
+    for (const char *type : { "ROCE", "HccsFabricMem" }) {
+        ASSERT_EQ(setenv("DS_ASCEND_TRANSFER_TYPE", type, 1), 0);
+        std::shared_ptr<HeteroClient> client;
+        InitTestHeteroClientForRemoteH2D(0, client);
+        std::vector<std::string> failed;
+        EXPECT_EQ(client->MSetD2H({ key }, sources).GetCode(), K_NOT_SUPPORTED);
+        auto rc = client->MGetH2D({ key }, destinations, failed, 0);
+        EXPECT_EQ(rc.GetCode(), K_NOT_SUPPORTED);
+        EXPECT_NE(rc.GetMsg().find("worker=HccsBufferPool"), std::string::npos);
+        std::vector<bool> exists;
+        DS_ASSERT_OK(client->Exist({ key }, exists));
+        EXPECT_EQ(exists, (std::vector<bool>{ false }));
+    }
+}
+
 TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DPreRegisterDeviceMemory)
 {
     // HCCS-only path: pre-register one large destination device range, then MGetH2D into slices of it.
     if (!IsHccsLinkType()) {
-        GTEST_SKIP() << "PreRegisterDeviceMemory is only supported by RH2D over HCCS. Set DS_RH2D_LINK_TYPE=HCCS.";
+        GTEST_SKIP() << "Select HccsBufferPool or HccsFabricMem before pre-registration.";
     }
     InitAcl(deviceId_);
 
@@ -631,10 +948,9 @@ TEST_F(DevObjectHeteroRH2DMultiDevTest, DISABLED_RemoteH2DTestMultiProcess3)
 
 TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection1)
 {
-    // Test that MGetH2D still works with mismatching RH2D configurations.
-    // This testcases tests that the set worker enables RH2D,
-    // while the get worker disables RH2D.
-    // And also the client enables RH2D.
+    if (std::getenv("DS_ASCEND_TRANSFER_TYPE")) {
+        GTEST_SKIP() << "Tests automatic RoCE selection with a worker without Ascend devices";
+    }
     InitAcl(deviceId_);
 
     std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };
@@ -650,10 +966,9 @@ TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection1)
 
 TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection2)
 {
-    // Test that MGetH2D still works with mismatching RH2D configurations.
-    // This testcases tests that the get worker enables RH2D,
-    // while the set worker disables RH2D.
-    // And also the client enables RH2D.
+    if (std::getenv("DS_ASCEND_TRANSFER_TYPE")) {
+        GTEST_SKIP() << "Tests automatic RoCE selection with a worker without Ascend devices";
+    }
     InitAcl(deviceId_);
 
     std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };
@@ -750,8 +1065,9 @@ TEST_F(DevObjectHeteroRH2DDistributedTest, DISABLED_MSetD2HNxReturnsOnlyLocallyP
 
 TEST_F(DevObjectHeteroRH2DNoNpuTest, DISABLED_RemoteH2DTestNoNpu)
 {
-    // Test that Remote H2D is turned off when the workers have no npu's specified.
-    // Clients will also have RH2D enabled.
+    if (std::getenv("DS_ASCEND_TRANSFER_TYPE")) {
+        GTEST_SKIP() << "Tests ordinary copies without an explicit Ascend transfer type";
+    }
     InitAcl(deviceId_);
 
     std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };

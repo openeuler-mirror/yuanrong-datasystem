@@ -50,6 +50,16 @@ ds_cc_test(
 )
 
 ds_cc_test(
+    name = "hixl_endpoint_batch_test",
+    srcs = ["hixl_endpoint_batch_test.cpp"],
+    deps = [
+        "//src/datasystem/client/object_cache:hixl_device_batch",
+        "//src/datasystem/common/transfer/hixl:hixl_runtime",
+        "//src/datasystem/common/transfer/hixl:hixl_transport",
+    ],
+)
+
+ds_cc_test(
     name = "ub_port_health_test",
     srcs = ["ub_port_health_test.cpp"],
     deps = [

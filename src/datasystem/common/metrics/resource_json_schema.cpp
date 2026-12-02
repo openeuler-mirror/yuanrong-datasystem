@@ -71,6 +71,7 @@ const std::array<ResourceFieldDesc, DESC_COUNT> DESC_TABLE = {
         "warm_primary_bytes", "cold_within_primary_ratio", "warm_within_primary_ratio" },
         { true, true, true, true, true, true, true, true, true, true, true }, '/', true,
         "object_copy_watermark" },
+    ResourceFieldDesc{ { "fabricmem_physical_memory_usage" }, { true }, '/', true, "fabric_memory" },
 };
 
 const ResourceFieldDesc NULL_DESC{ {}, {}, '\0', false, "" };

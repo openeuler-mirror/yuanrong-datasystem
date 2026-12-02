@@ -52,6 +52,7 @@ public:
     }
 
     ~ObjectRefInfo() = default;
+    bool CountsEachReference() const { return !isUniqueCnt_; }
 
     /**
      * @brief Add the reference to the object.
@@ -442,7 +443,12 @@ private:
     std::function<Status(const std::string &, const std::string &, bool)> removeFromKvStore_;
 };
 
-using TbbMemoryClientRefTable = tbb::concurrent_hash_map<ClientKey, std::shared_ptr<ObjectRefInfo<ShmKey>>>;
+struct MemoryClientRefs : ObjectRefInfo<ShmKey> {
+    MemoryClientRefs(bool countEachRef, bool transient)
+        : ObjectRefInfo<ShmKey>(!countEachRef), transient(transient) {}
+    bool transient;  // Accessed under the client table accessor. Unregistered readers have no disconnect callback.
+};
+using TbbMemoryClientRefTable = tbb::concurrent_hash_map<ClientKey, std::shared_ptr<MemoryClientRefs>>;
 using TbbMemoryObjectRefTable =
     tbb::concurrent_hash_map<ShmKey, std::pair<std::shared_ptr<ShmUnit>, std::unordered_set<ClientKey>>>;
 class SharedMemoryRefTable {
@@ -506,7 +512,9 @@ public:
      */
     Status RemoveClient(const ClientKey &clientId);
 
-    void ClientTableGetOrInsert(const ClientKey &clientId, TbbMemoryClientRefTable::const_accessor &accessor);
+    void ClientTableGetOrInsert(const ClientKey &clientId, TbbMemoryClientRefTable::const_accessor &accessor,
+                                bool countEachReference = false);
+    Status AddReadReference(const ClientKey &clientId, std::shared_ptr<ShmUnit> &unit, int64_t requestTimeoutMs = 0);
 
     void InitShmRefForClient(const ClientKey &clientId, bool supportMultiShmRefCount);
 
@@ -574,6 +582,8 @@ private:
      * @param[in] hardReclaimItems Items popped from maybeExpiredShmQueue_ that exceeded the hard timeout.
      */
     void HardReclaimExpiredShmUnits(const std::vector<MaybeExpiredShmItem> &hardReclaimItems);
+    void AddShmUnit(const TbbMemoryClientRefTable::const_accessor &client, std::shared_ptr<ShmUnit> &unit,
+                    int64_t requestTimeoutMs, bool reclaimable);
 
     /**
      * @brief Move soft-expired (non-reclaimable) items from the popped list into the per-client

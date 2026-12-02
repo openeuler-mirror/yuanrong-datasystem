@@ -81,7 +81,7 @@ _RE_IP = re.compile(r"\d+\.\d+\.\d+\.\d+")
 # All gauge metric keys collected per time bin
 _GAUGE_KEYS = [
     "mem_usage", "mem_physical", "mem_total_limit", "mem_ratio",
-    "sc_mem_usage", "sc_mem_limit", "object_count", "object_size",
+    "sc_mem_usage", "sc_mem_limit", "fabricmem_physical_memory_usage", "object_count", "object_size",
     "active_clients", "stream_count",
     "sc_cache_usage", "sc_cache_rate",
 ]
@@ -92,6 +92,7 @@ _LEGACY_METRIC_FIELD_COUNTS = (20, 21, 24, 25)
 
 _RESOURCE_FIELDS = {
     "shared_memory": ("mem_usage", "mem_physical", "mem_total_limit", "mem_ratio", "sc_mem_usage", "sc_mem_limit"),
+    "fabric_memory": ("fabricmem_physical_memory_usage",),
     "spill_hard_disk": ("spill_space", "spill_physical", "spill_limit"),
     "active_client_count": ("active_clients",),
     "object_count": ("object_count",),
@@ -127,7 +128,10 @@ def _build_resource_layouts():
             *([("spill_io_stats", 14)] if spill else []),
             *([("object_copy_watermark", 11)] if watermark else []),
         ]
-        layouts[tuple(width for _, width in groups)] = tuple(name for name, _ in groups)
+        widths = tuple(width for _, width in groups)
+        names = tuple(name for name, _ in groups)
+        layouts[widths] = names
+        layouts[widths + (1,)] = names + ("fabric_memory",)
     return layouts
 
 

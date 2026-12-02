@@ -415,7 +415,6 @@ ObjectClientImpl::ObjectClientImpl(const ConnectOptions &connectOptions1)
     (void)authKeys_.SetClientPrivateKey(connectOptions.clientPrivateKey);
     LOG_IF_ERROR(authKeys_.SetServerKey(WORKER_SERVER_NAME, connectOptions.serverPublicKey),
                  "RpcAuthKeys SetServerKey failed");
-    enableRemoteH2D_ = connectOptions.enableRemoteH2D;
     enableClientDirectPipelineH2D_ = connectOptions.enableClientDirectPipelineH2D;
     clientDirectPipelineH2DThreadNum_ = connectOptions.clientDirectPipelineH2DThreadNum;
     serviceDiscovery_ = connectOptions.serviceDiscovery;
@@ -437,9 +436,11 @@ void ObjectClientImpl::CleanupPreRegisteredDeviceMemory()
         std::lock_guard<std::mutex> lock(preRegisteredDeviceMemoryMutex_);
         addrs.swap(preRegisteredDeviceMemoryAddrs_);
     }
-    if (!addrs.empty()) {
-        LOG_IF_ERROR(RemoteH2DManager::Instance().UnregisterDeviceMemory(addrs),
-                     "Failed to unregister pre-registered RemoteH2D device memory");
+    if (auto session = std::atomic_exchange(&hixl_, std::shared_ptr<transfer::HixlSession>())) {
+        for (void *address : addrs) {
+            LOG_IF_ERROR(session->transport.UnregisterMemory(address), "Failed to unregister HIXL device memory");
+        }
+        transfer::ReleaseClientHixl(std::move(session));
     }
 #endif
 }
@@ -960,7 +961,8 @@ void ObjectClientImpl::ClearFailedInitAttempt()
     asyncDevDeletePool_ = nullptr;
 }
 
-Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, const KVClientConfig *clientConfig)
+Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, const KVClientConfig *clientConfig,
+                              ClientKind kind)
 {
     if (clientConfig != nullptr) {
         RETURN_IF_NOT_OK(ApplyKvClientProcessConfig(*clientConfig));
@@ -977,6 +979,11 @@ Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, con
         return rc;
     }
 
+    if (kind == ClientKind::HETERO) {
+        RETURN_IF_NOT_OK(transfer::ReadClientAscendConfig(requestedAscendType_, hixlOptions_));
+        CHECK_FAIL_RETURN_STATUS(!hixlOptions_ || enableLocalCache_, K_NOT_SUPPORTED,
+                                 "HCCS device transfers require bound-worker mode");
+    }
     if (serviceDiscovery_ != nullptr) {
         rc = InitWithServiceDiscovery(enableHeartbeat);
     } else {
@@ -986,11 +993,11 @@ Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, con
         "Init client with: request timeout %d ms, connection timeout %d ms, "
         "fast transport memory size %llu bytes, local cache %d, "
         "data placement policy %d, parallelism num %d, parallel memcpy threshold %llu bytes, "
-        "parallel set memcpy threshold %llu bytes, remote h2d %d, direct pipeline h2d %d, "
+        "parallel set memcpy threshold %llu bytes, direct pipeline h2d %d, "
         "h2d pipeline thread num %d.",
         requestTimeoutMs_, connectTimeoutMs_, fastTransportMemSize_, enableLocalCache_,
         static_cast<int>(dataPlacementPolicy_), parallismNum_, memcpyParallelThreshold_, setMemcpyParallelThreshold_,
-        enableRemoteH2D_, enableClientDirectPipelineH2D_, clientDirectPipelineH2DThreadNum_);
+        enableClientDirectPipelineH2D_, clientDirectPipelineH2DThreadNum_);
     return rc;
 }
 
@@ -1349,13 +1356,14 @@ Status ObjectClientImpl::MGetH2D(const std::vector<std::string> &objectKeys,
         access.Result(rc).Record();
         return rc;
     }
-    auto cfgRc = UpdateClientRemoteH2DConfig(devBlobList[0].deviceIdx);
-    if (cfgRc.IsError()) {
-        failedKeys.clear();
-        access.Result(cfgRc).Record();
-        return cfgRc;
+    transfer::AscendTransferType type;
+    rc = PrepareDeviceTransfer(devBlobList.front().deviceIdx, type);
+    if (rc.IsError()) {
+        failedKeys = objectKeys;
+        access.Result(rc).Record();
+        return rc;
     }
-    auto status = MGetH2DImpl(objectKeys, devBlobList, timeoutMs, failedKeys);
+    auto status = MGetH2DImpl(objectKeys, devBlobList, timeoutMs, failedKeys, type);
     access.Result(status).Record();
     return status;
 }
@@ -1501,24 +1509,34 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
         return MakeFailedAsyncH2DFuture(*access, rc, devBlobList, objectKeys, {});
     }
 
-    auto cfgRc = UpdateClientRemoteH2DConfig(devBlobList[0].deviceIdx);
-    if (cfgRc.IsError()) {
-        return MakeFailedAsyncH2DFuture(*access, cfgRc, devBlobList, objectKeys, {});
+    transfer::AscendTransferType type;
+    rc = PrepareDeviceTransfer(devBlobList.front().deviceIdx, type);
+    if (rc.IsError()) {
+        return MakeFailedAsyncH2DFuture(*access, rc, devBlobList, objectKeys, objectKeys);
     }
 
     auto asyncState = std::make_shared<AsyncMGetH2DState>(objectKeys, devBlobList);
     access->ObjectKeysSummaryRef(asyncState->objectKeys)
         .DataSizeProvider([asyncState] { return CalculateDeviceBlobSize(asyncState->devBlobList); });
+    if (transfer::UsesHixl(type)) {
+        return asyncGetCopyPool_->Submit([this, asyncState, access, timeoutMs, trace = Trace::Instance().GetContext()] {
+            TraceGuard guard = Trace::Instance().SetTraceContext(trace);
+            auto status = BondGetWithHixlTransport(asyncState->objectKeys, asyncState->devBlobList, timeoutMs,
+                                                   asyncState->failedKeys);
+            access->Result(status).Record();
+            return AsyncResult{ status, std::move(asyncState->failedKeys) };
+        });
+    }
     std::shared_future<AsyncResult> future = asyncState->promise.get_future().share();
 
     auto traceContext = Trace::Instance().GetContext();
     auto asyncStateForRpc = asyncState;
     asyncState->rpcFuture =
-        asyncGetRPCPool_->Submit([this, traceContext, timeoutMs, asyncState = std::move(asyncStateForRpc)]() {
+        asyncGetRPCPool_->Submit([this, traceContext, timeoutMs, type, asyncState = std::move(asyncStateForRpc)]() {
             TraceGuard traceGuard = Trace::Instance().SetTraceContext(traceContext);
             PerfPoint point(PerfKey::CLIENT_MGET_FROM_WORKER);
             // MGetH2D supports RH2D transfer, so if RH2D feature is enabled, it can trigger RH2D.
-            bool isRH2DSupported = true;
+            bool isRH2DSupported = type == transfer::AscendTransferType::ROCE;
             RETURN_IF_NOT_OK(Get(asyncState->objectKeys, timeoutMs, asyncState->bufferList, false, isRH2DSupported));
 
             CHECK_FAIL_RETURN_STATUS(asyncState->objectKeys.size() == asyncState->bufferList.size(), K_INVALID,
@@ -1540,12 +1558,13 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
             return Status::OK();
         });
 
-    auto copyCompleteTask = [this, traceContext,
+    auto copyCompleteTask = [this, traceContext, type,
         asyncState = std::move(asyncState), access = std::move(access)]() mutable {
         TraceGuard traceGuard = Trace::Instance().SetTraceContext(traceContext);
         auto rc = asyncState->rpcFuture.get();
         if (rc.IsOk()) {
-            rc = HostDataCopy2Device(asyncState->devBlobList, asyncState->existBufferList);
+            rc = HostDataCopy2Device(asyncState->devBlobList, asyncState->existBufferList,
+                                     type == transfer::AscendTransferType::ROCE);
         }
         access->Result(rc).Record();
         asyncState->promise.set_value({ rc, asyncState->failedKeys });
@@ -1556,15 +1575,18 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
 
 Status ObjectClientImpl::MGetH2DImpl(const std::vector<std::string> &objectKeys,
                                      const std::vector<DeviceBlobList> &devBlobList, uint64_t timeoutMs,
-                                     std::vector<std::string> &failedKeys)
+                                     std::vector<std::string> &failedKeys, transfer::AscendTransferType type)
 {
+    if (transfer::UsesHixl(type)) {
+        return BondGetWithHixlTransport(objectKeys, devBlobList, timeoutMs, failedKeys);
+    }
     PerfPoint point(PerfKey::CLIENT_MGET_FROM_WORKER);
     failedKeys.clear();
     // Hold buffers until HostDataCopy2Device finishes and releases raw pointers.
     std::vector<Optional<Buffer>> bufferList;
 
     // MGetH2D supports RH2D transfer, so if RH2D feature is enabled, it can trigger RH2D.
-    bool isRH2DSupported = true;
+    const bool isRH2DSupported = type == transfer::AscendTransferType::ROCE;
     PerfPoint stagePoint(PerfKey::CLIENT_MGET_H2D_GET);
     RETURN_IF_NOT_OK(Get(objectKeys, timeoutMs, bufferList, false, isRH2DSupported));
     stagePoint.RecordAndReset(PerfKey::CLIENT_MGET_H2D_COPY);
@@ -1589,7 +1611,7 @@ Status ObjectClientImpl::MGetH2DImpl(const std::vector<std::string> &objectKeys,
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CheckDeviceValid(devices), "Check device failed.");
     // The synchronous caller retains devBlobList until MGetH2D returns, so HostDataCopy2Device may use a
     // read-only view instead of a deep copy.
-    auto rc = HostDataCopy2Device(devBlobList, existBufferList);
+    auto rc = HostDataCopy2Device(devBlobList, existBufferList, isRH2DSupported);
     stagePoint.Record();
     return rc;
 }
@@ -1601,6 +1623,7 @@ Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data
     (void)dataSize;
     return Status(K_NOT_SUPPORTED, "RemoteH2D device memory pre-registration is only supported in NPU builds.");
 #else
+    std::shared_lock<std::shared_timed_mutex> shutdownLock(shutdownMux_);
     RETURN_IF_NOT_OK(IsClientReady());
     CHECK_FAIL_RETURN_STATUS(!data.empty(), K_INVALID, "Device memory address list cannot be empty.");
     CHECK_FAIL_RETURN_STATUS(data.size() == dataSize.size(), K_INVALID,
@@ -1617,12 +1640,29 @@ Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data
     RETURN_IF_NOT_OK(acl::AclDeviceManager::Instance()->GetDeviceIdx(deviceId));
     CHECK_FAIL_RETURN_STATUS(deviceId >= 0, K_INVALID,
                              "Device id is not initialized. Set current device before pre-registering device memory.");
-    RETURN_IF_NOT_OK(UpdateClientRemoteH2DConfig(deviceId));
-    RETURN_IF_NOT_OK(RemoteH2DManager::Instance().PreRegisterDeviceMemory(data, dataSize));
-    {
-        std::lock_guard<std::mutex> lock(preRegisteredDeviceMemoryMutex_);
-        preRegisteredDeviceMemoryAddrs_.insert(preRegisteredDeviceMemoryAddrs_.end(), data.begin(), data.end());
+    transfer::AscendTransferType type;
+    RETURN_IF_NOT_OK(transfer::ResolveDeviceTransfer(requestedAscendType_, workerApi_->ascendTransferType_.load(),
+        DeviceManagerFactory::ProbeBackend() == DeviceBackend::NPU, deviceId, type));
+    CHECK_FAIL_RETURN_STATUS(transfer::UsesHixl(type), K_NOT_SUPPORTED,
+                             "Pre-registration requires a HIXL transfer type");
+    RETURN_IF_NOT_OK(InitClientHixl(deviceId));
+    auto session = std::atomic_load(&hixl_);
+    RETURN_RUNTIME_ERROR_IF_NULL(session);
+    if (session->options.mode == transfer::HixlMode::FabricMem) {
+        return Status::OK();
     }
+    std::lock_guard<std::mutex> lock(preRegisteredDeviceMemoryMutex_);
+    preRegisteredDeviceMemoryAddrs_.reserve(preRegisteredDeviceMemoryAddrs_.size() + data.size());
+    for (size_t i = 0; i < data.size(); ++i) {
+        auto rc = session->transport.RegisterMemory(data[i], dataSize[i]);
+        if (rc.IsError()) {
+            while (i > 0) {
+                LOG_IF_ERROR(session->transport.UnregisterMemory(data[--i]), "HIXL pre-registration rollback");
+            }
+            return rc;
+        }
+    }
+    preRegisteredDeviceMemoryAddrs_.insert(preRegisteredDeviceMemoryAddrs_.end(), data.begin(), data.end());
     return Status::OK();
 #endif
 }
@@ -1759,14 +1799,14 @@ static Status ImportSegAndReadHostMemory(const std::vector<H2DObjectView> &objec
 }
 
 Status ObjectClientImpl::HostDataCopy2Device(const std::vector<DeviceBlobList> &devBlobList,
-                                             std::vector<Buffer *> &existBufferList)
+                                             std::vector<Buffer *> &existBufferList, bool remoteRoce)
 {
     PerfPoint point(PerfKey::CLIENT_H2D_MEMCPY);
     RETURN_IF_NOT_OK(ValidateDeviceBlobDeviceIdxBatch(devBlobList));
     CHECK_FAIL_RETURN_STATUS(devBlobList.size() == existBufferList.size(), K_INVALID,
                              "The size of devBlobList and existBufferList does not match");
     PerfPoint stagePoint(PerfKey::CLIENT_H2D_GROUP_SOURCES);
-    if (!IsRemoteH2DEnabled()) {
+    if (!remoteRoce) {
         // Pure same-node H2D. Build non-owning object views directly from the caller's input without copying
         // DeviceBlobList, then dispatch via the view overload. The synchronous copy finishes before the views expire.
         stagePoint.RecordAndReset(PerfKey::CLIENT_H2D_LOCAL_COPY);
@@ -1809,7 +1849,8 @@ Status ObjectClientImpl::HostDataCopy2Device(const std::vector<DeviceBlobList> &
 Status ObjectClientImpl::DeviceDataCreate(const std::vector<std::string> &objectKeys,
                                           const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
                                           std::vector<std::shared_ptr<Buffer>> &bufferList, std::vector<bool> &exists,
-                                          std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs)
+                                          std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs,
+                                          bool requireBoundShm)
 {
     PerfPoint point(PerfKey::CLIENT_MULTI_CREATE_OBJECT);
     CHECK_FAIL_RETURN_STATUS(!objectKeys.empty(), K_INVALID, "The keys are empty");
@@ -1828,11 +1869,19 @@ Status ObjectClientImpl::DeviceDataCreate(const std::vector<std::string> &object
     BlobListInfo blobInfo;
     const auto memoryAlignment = workerApi_->GetMemoryAlignment();
     PerfPoint prepareInputPoint(PerfKey::CLIENT_D2H_PREPARE_INPUT);
-    RETURN_IF_NOT_OK(PrepareDataSizeList(dataSizeList, devBlobList, blobInfo, memoryAlignment));
+    if (requireBoundShm) {
+        for (const auto &object : devBlobList) {
+            uint64_t bytes;
+            RETURN_IF_NOT_OK(DevicePayloadSize(object, bytes));
+            dataSizeList.push_back(bytes);
+        }
+    } else {
+        RETURN_IF_NOT_OK(PrepareDataSizeList(dataSizeList, devBlobList, blobInfo, memoryAlignment));
+        VLOG(1) << blobInfo.ToString(true);
+    }
     prepareInputPoint.Record();
-    VLOG(1) << blobInfo.ToString(true);
     exists.resize(objectKeys.size(), false);
-    RETURN_IF_NOT_OK(MultiCreate(objectKeys, dataSizeList, param, false, bufferList, exists));
+    RETURN_IF_NOT_OK(MultiCreate(objectKeys, dataSizeList, param, false, bufferList, exists, requireBoundShm));
     RETURN_IF_NOT_OK(ValidateDeviceDataCreatePayload(devBlobList, exists));
     PerfPoint filterPoint(PerfKey::CLIENT_D2H_FILTER_SOURCES);
     std::vector<D2HObjectView> d2hObjects;
@@ -1842,6 +1891,9 @@ Status ObjectClientImpl::DeviceDataCreate(const std::vector<std::string> &object
         return Status::OK();
     }
     point.RecordAndReset(PerfKey::CLIENT_D2H_MEMCPY);
+    if (requireBoundShm) {
+        return CopyDeviceDataToBoundShm(d2hObjects);
+    }
     // Compose from refs and run D2H via the views built during filtering. The Buffer pointees remain stable
     // when filterBufferList is moved into bufferList.
     PerfPoint composePoint(PerfKey::CLIENT_D2H_COMPOSE_PREFIX);
@@ -1850,6 +1902,18 @@ Status ObjectClientImpl::DeviceDataCreate(const std::vector<std::string> &object
     RETURN_IF_NOT_OK(devOcImpl_->MemCopyBetweenDevAndHost(d2hObjects, workerApi_->enableHugeTlb_));
 
     return Status::OK();
+}
+
+Status ObjectClientImpl::CopyDeviceDataToBoundShm(const std::vector<D2HObjectView> &objects)
+{
+    std::shared_lock<std::shared_timed_mutex> copyGuard(shutdownMux_);
+    RETURN_IF_NOT_OK(IsClientReady());
+    for (const auto &object : objects) {
+        RETURN_IF_NOT_OK(object.hostBuffer->CheckDeprecated());
+        CHECK_FAIL_RETURN_STATUS(object.hostBuffer->bufferInfo_->mmapEntry != nullptr, K_NOT_SUPPORTED,
+                                 "Local device copy requires a mapped worker buffer");
+    }
+    return devOcImpl_->MemCopyBetweenDevAndHost(objects, workerApi_->enableHugeTlb_, HostBufferLayout::CONTIGUOUS);
 }
 
 Status ObjectClientImpl::MSetD2H(const std::vector<std::string> &objectKeys,
@@ -1868,9 +1932,6 @@ Status ObjectClientImpl::MSetD2H(const std::vector<std::string> &objectKeys,
         access.Result(rc).Record();
         return rc;
     }
-    // D2H never touches RemoteH2DManager, so this path must not initialize or update RH2D configuration.
-    // Device-id consistency is enforced later in DeviceDataCreate: ValidateDeviceDataCreateBlobs checks the
-    // whole batch shares one deviceIdx, and CheckDeviceValid verifies that device is available.
     auto status = MSetD2HImpl(objectKeys, devBlobList, setParam, outLocalSetKeys);
     access.Result(status).Record();
     return status;
@@ -1888,9 +1949,6 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMSetD2H(const std::vector
         return MakeFailedAsyncH2DFuture(*access, rc, devBlobList, objectKeys, objectKeys);
     }
 
-    // D2H never touches RemoteH2DManager, so this path must not initialize or update RH2D configuration.
-    // Device-id consistency is enforced later in DeviceDataCreate (ValidateDeviceDataCreateBlobs +
-    // CheckDeviceValid), matching the synchronous MSetD2H path above.
     auto asyncState = std::make_shared<AsyncMSetD2HState>(objectKeys, devBlobList, setParam);
     access->ObjectKeysSummaryRef(asyncState->objectKeys)
         .DataSizeProvider([asyncState] { return CalculateDeviceBlobSize(asyncState->devBlobList); });
@@ -1910,11 +1968,25 @@ Status ObjectClientImpl::MSetD2HImpl(const std::vector<std::string> &objectKeys,
                                      const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
                                      std::vector<std::string> *outLocalSetKeys)
 {
+    transfer::AscendTransferType type;
+    RETURN_IF_NOT_OK(PrepareDeviceTransfer(devBlobList.front().deviceIdx, type, MemcpyKind::DEVICE_TO_HOST));
+    if (transfer::UsesHixl(type)) {
+        return BondSetWithHixlTransport(objectKeys, devBlobList, setParam, outLocalSetKeys);
+    }
+    return MSetD2HViaBuffers(objectKeys, devBlobList, setParam, outLocalSetKeys, false);
+}
+
+Status ObjectClientImpl::MSetD2HViaBuffers(const std::vector<std::string> &objectKeys,
+                                           const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
+                                           std::vector<std::string> *outLocalSetKeys,
+                                           bool requireBoundShm)
+{
     // Step1: execute Exist check
     std::vector<std::shared_ptr<Buffer>> bufferList;
     std::vector<bool> exists;
     std::vector<const DeviceBlobList *> filteredDeviceBlobRefs;
-    RETURN_IF_NOT_OK(DeviceDataCreate(objectKeys, devBlobList, setParam, bufferList, exists, filteredDeviceBlobRefs));
+    RETURN_IF_NOT_OK(DeviceDataCreate(objectKeys, devBlobList, setParam, bufferList, exists, filteredDeviceBlobRefs,
+                                      requireBoundShm));
 
     // If all objects already exist, return success immediately
     if (filteredDeviceBlobRefs.empty()) {
@@ -1923,6 +1995,9 @@ Status ObjectClientImpl::MSetD2HImpl(const std::vector<std::string> &objectKeys,
     // Step3: Execute final MultiPublish operation. Serialize blob sizes directly from the filtered
     // device-blob refs; the synchronous request construction does not retain them.
     PerfPoint point(PerfKey::CLIENT_MULTI_PUBLISH_OBJECT);
+    if (requireBoundShm) {
+        return MultiPublish(bufferList, setParam, {}, outLocalSetKeys);
+    }
     return MultiPublish(bufferList, setParam, filteredDeviceBlobRefs, outLocalSetKeys);
 }
 
@@ -2027,7 +2102,7 @@ Status ObjectClientImpl::Create(const std::string &objectKey, uint64_t dataSize,
 Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyList,
                                      const std::vector<uint64_t> &dataSizeList, const FullParam &param,
                                      const bool skipCheckExistence, std::vector<std::shared_ptr<Buffer>> &bufferList,
-                                     std::vector<bool> &exists)
+                                     std::vector<bool> &exists, bool requireBoundShm)
 {
     std::shared_lock<std::shared_timed_mutex> shutdownLck(shutdownMux_);
     RETURN_IF_NOT_OK(IsClientReady());
@@ -2041,6 +2116,7 @@ Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyLi
     point.Record();
     if (!enableLocalCache_) {
         // Route each buffer to its hash-ring-selected worker via the transport layer.
+        CHECK_FAIL_RETURN_STATUS(!requireBoundShm, K_INVALID, "Bound SHM is incompatible with routed placement");
         return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
     }
     // If failed with create, need to rollback.
@@ -2051,6 +2127,15 @@ Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyLi
     std::shared_ptr<IClientWorkerApi> workerApi;
     std::unique_ptr<Raii> raii;
     auto localRc = GetAvailableWorkerApi(workerApi, raii);
+    if (requireBoundShm) {
+        RETURN_IF_NOT_OK(localRc);
+        // The registration can change between selecting local D2H and requesting its buffers.
+        CHECK_FAIL_RETURN_STATUS(workerApi->IsShmEnable(), K_NOT_SUPPORTED,
+                                 "Local D2H requires a bound worker connection with SHM enabled");
+        const auto workerType = workerApi->ascendTransferType_.load();
+        CHECK_FAIL_RETURN_STATUS(workerType == transfer::AscendTransferType::HCCS_BUFFER_POOL, K_NOT_SUPPORTED,
+                                 "Local HCCS D2H requires HccsBufferPool on the bound worker");
+    }
     if (localRc.IsError()) {
         LogLocalWorkerFallback("MultiCreate", localRc);
         return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
@@ -2073,6 +2158,8 @@ Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyLi
         exists.resize(objectKeyList.size(), false);
     }
     if (!useShmTransfer) {
+        CHECK_FAIL_RETURN_STATUS(!requireBoundShm || std::find(exists.begin(), exists.end(), false) == exists.end(),
+                                 K_NOT_SUPPORTED, "Local device copy did not receive shared-memory allocations");
         for (size_t i = 0; i < objectKeyList.size(); i++) {
             if (!skipCheckExistence && exists[i]) {
                 auto bufferInfo = MakeObjectBufferInfo(objectKeyList[i], nullptr, 0, 0, param, 0);
@@ -4142,12 +4229,7 @@ Status ObjectClientImpl::MultiPublish(const std::vector<std::shared_ptr<Buffer>>
     RETURN_IF_NOT_OK(IsClientReady());
     RETURN_IF_NOT_OK(CheckConnection());
 
-    PublishParam param{
-        .isReplica = true,
-        .existence = setParam.existence,
-        .ttlSecond = setParam.ttlSecond,
-        .returnLocalPublishedIndexes = outLocalSetKeys != nullptr
-    };
+    const auto param = PublishParam::ForDeviceSet(setParam, outLocalSetKeys != nullptr);
     MultiPublishRspPb rsp;
     std::shared_ptr<IClientWorkerApi> workerApi;
     std::unique_ptr<Raii> raii;
@@ -4769,14 +4851,18 @@ Status ObjectClientImpl::GetMetaInfo(const std::vector<std::string> &keys, const
     return Status::OK();
 }
 
-Status ObjectClientImpl::UpdateClientRemoteH2DConfig(int32_t devId)
+Status ObjectClientImpl::PrepareDeviceTransfer(int32_t device, transfer::AscendTransferType &type, MemcpyKind direction)
 {
-    if (devId_ >= 0 && devId_ != devId) {
-        LOG(WARNING) << "The client device id is changing from " << devId_ << " to " << devId;
-    }
-    RETURN_IF_NOT_OK(SetClientRemoteH2DConfig(enableRemoteH2D_, devId, ipAddress_.Host()));
-    devId_ = devId;
-    return Status::OK();
+    std::shared_lock<std::shared_timed_mutex> guard(shutdownMux_);
+    RETURN_IF_NOT_OK(IsClientReady());
+    RETURN_RUNTIME_ERROR_IF_NULL(workerApi_);
+    const auto backend = DeviceManagerFactory::ProbeBackend();
+    CHECK_FAIL_RETURN_STATUS(backend != DeviceBackend::UNKNOWN, K_NOT_SUPPORTED,
+                             "No NPU or GPU backend is available for device I/O");
+    RETURN_IF_NOT_OK(transfer::ResolveDeviceTransfer(requestedAscendType_, workerApi_->ascendTransferType_.load(),
+                                                     backend == DeviceBackend::NPU, device, type));
+    return direction == MemcpyKind::HOST_TO_DEVICE && type == transfer::AscendTransferType::ROCE
+               ? InitClientRoce(device) : Status::OK();
 }
 
 Status ObjectClientImpl::DsCudaMemcpyAsync(void *dst, const void *src, size_t size, DsCudaMemcpyKind kind,
@@ -5856,6 +5942,9 @@ Status ObjectClientImpl::MmapShmUnit(int64_t fd, uint64_t mmapSize, ptrdiff_t of
     RETURN_IF_NOT_OK(mmapManager_->LookupUnitsAndMmapFd("", shmBuf));
     mmapEntry = mmapManager_->GetMmapEntryByFd(shmBuf->fd);
     CHECK_FAIL_RETURN_STATUS(mmapEntry != nullptr, StatusCode::K_RUNTIME_ERROR, "Get mmap entry failed");
+    CHECK_FAIL_RETURN_STATUS(offset >= 0 && static_cast<uint64_t>(offset) <= mmapSize
+                                 && mmapEntry->GetMmapSize() == mmapSize,
+                             K_INVALID, "Worker object range does not match its mapped file");
     mmapPoint.Record();
     pointer = static_cast<uint8_t *>(shmBuf->pointer) + shmBuf->offset;
     return Status::OK();

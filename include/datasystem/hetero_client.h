@@ -64,6 +64,7 @@ public:
     ///     MGetH2D and MSetD2H must be used together.
     ///     If multiple memory addresses are combined and written to the host during MSetD2H, the host data
     ///     is automatically split into multiple memory addresses and written to the device in MGetH2D.
+    ///     In HCCS mode the destination lengths define the split; their sum must equal the stored byte count.
     /// \param[in] keys Keys in the host
     /// \param[out] devBlobList Address of the HBM pointer on the device. Data read from the host key is written to
     ///     these pointers.
@@ -74,7 +75,9 @@ public:
                    std::vector<std::string> &failKeys, int32_t subTimeoutMs);
 
     /// \brief Pre-register device memory regions for RemoteH2D/HCCS transfers.
-    ///     Call this before MGetH2D when the following MGetH2D destination blobs will be allocated from these regions.
+    ///     BufferPool writes over HIXL require registered sources; HIXL reads can reuse registered destinations.
+    ///     Copies through the bound worker's shared-memory channel need no HIXL registration.
+    ///     FabricMem does not require device registration.
     ///     Datasystem keeps the device memory registrations until the client shuts down.
     /// \param[in] devPtrs Starting addresses of the device memory regions.
     /// \param[in] sizes Sizes of the device memory regions in bytes.
@@ -225,6 +228,7 @@ public:
     Status Exist(const std::vector<std::string> &keys, std::vector<bool> &exists);
 
     /// \brief Get device meta info of the keys.
+    ///     HCCS host payloads do not have per-blob metadata; retain the lengths in the application if needed.
     /// \param[in] keys The keys to be queried. Constraint: The number of keys cannot exceed 10000.
     /// \param[in] isDevKey It indicates whether the keys are used for D2H or D2D transmission, and when it is true, it
     /// represents D2D transmission.

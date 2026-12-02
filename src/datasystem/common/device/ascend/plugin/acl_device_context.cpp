@@ -25,6 +25,7 @@
 
 #include "datasystem/common/device/ascend/plugin/acl_device_context.h"
 
+#include <dlfcn.h>
 #include <runtime/dev.h>
 #include <runtime/event.h>
 #include <runtime/rt_stars.h>
@@ -47,6 +48,13 @@ int FreeDeviceMemory(void *deviceData)
 int GetDeviceIdx(int32_t &deviceIdx)
 {
     return aclrtGetDevice(&deviceIdx);
+}
+
+int GetPhysicalDeviceId(int32_t deviceIdx, int32_t &physicalDeviceIdx)
+{
+    using Resolve = aclError (*)(int32_t, int32_t *);
+    static const auto resolve = reinterpret_cast<Resolve>(dlsym(RTLD_DEFAULT, "aclrtGetPhyDevIdByLogicDevId"));
+    return resolve == nullptr ? ACL_ERROR_INVALID_PARAM : resolve(deviceIdx, &physicalDeviceIdx);
 }
 
 int SetDeviceIdx(int32_t deviceIdx)

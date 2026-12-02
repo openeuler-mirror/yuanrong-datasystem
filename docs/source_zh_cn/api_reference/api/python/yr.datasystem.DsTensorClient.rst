@@ -1,7 +1,7 @@
 yr.datasystem.DsTensorClient
 =====================================
 
-.. py:class:: yr.datasystem.DsTensorClient(host, port, device_id, connect_timeout_ms=9000, client_public_key="", client_private_key="", server_public_key="", req_timeout_ms=0, enable_remote_h2d=False)
+.. py:class:: yr.datasystem.DsTensorClient(host, port, device_id, connect_timeout_ms=9000, client_public_key="", client_private_key="", server_public_key="", req_timeout_ms=0)
 
     异构对象客户端。
 
@@ -14,7 +14,6 @@ yr.datasystem.DsTensorClient
         - **client_private_key** (str) - 用于 curve 认证的客户端私钥。默认值： ``""`` 。
         - **server_public_key** (str) - 用于 curve 认证的服务端公钥。默认值： ``""`` 。
         - **req_timeout_ms** (int) - 请求超时时间，单位为毫秒。当 req_timeout_ms<=0 时，req_timeout_ms 与 connect_timeout_ms 相同。默认值： ``0`` 。
-        - **enable_remote_h2d** (bool) - 如果为 ``True`` ，启用异构场景远端共享内存到NPU内存的数据传输功能。默认值： ``False`` 。
 
     输出：
         DsTensorClient

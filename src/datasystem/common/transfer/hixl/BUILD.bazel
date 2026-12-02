@@ -1,0 +1,33 @@
+load("//bazel:build_defs.bzl", "ds_cc_library")
+load("@local_ascend//:ascend_config.bzl", "ASCEND_HIXL_DEFINES")
+
+ds_cc_library(
+    name = "hixl_runtime",
+    srcs = ["hixl_runtime.cpp"],
+    hdrs = ["hixl_runtime.h"],
+    defines = ASCEND_HIXL_DEFINES,
+    visibility = ["//src/datasystem:__subpackages__", "//tests:__subpackages__"],
+    deps = [
+        ":hixl_transport",
+        "//src/datasystem/common/flags:dynamic_flag_config",
+        "//src/datasystem/common/inject:common_inject",
+        "//src/datasystem/common/device/ascend:acl_device_manager",
+        "//src/datasystem/common/rdma/npu:hixl_plugin_loader",
+    ],
+)
+
+ds_cc_library(
+    name = "hixl_transport",
+    srcs = ["hixl_transfer_executor.cpp", "hixl_transport.cpp"],
+    hdrs = ["hixl_transfer_executor.h", "hixl_transport.h"],
+    visibility = ["//src/datasystem:__subpackages__", "//tests:__subpackages__"],
+    deps = [
+        "//include/datasystem/utils:utils_headers",
+        "//src/datasystem/common/log:common_log",
+        "//src/datasystem/common/metrics:common_metrics",
+        "//src/datasystem/common/rdma/npu:hixl_plugin_api",
+        "//src/datasystem/common/util:raii",
+        "//src/datasystem/common/util:status_helper",
+        "//src/datasystem/common/util:thread_pool",
+    ],
+)

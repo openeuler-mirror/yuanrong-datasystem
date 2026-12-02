@@ -110,14 +110,15 @@ bool SharedMemoryRefTable::ContainsShmUnit(const ShmKey &shmId) const
 }
 
 void SharedMemoryRefTable::ClientTableGetOrInsert(const ClientKey &clientId,
-                                                  TbbMemoryClientRefTable::const_accessor &accessor)
+                                                  TbbMemoryClientRefTable::const_accessor &accessor,
+                                                  bool countEachReference)
 {
     // return read lock until the end of scope.
     while (!clientRefTable_.find(accessor, clientId)) {
         TbbMemoryClientRefTable::accessor writeAccessor;
         // Add write lock to avoid multiple insertions.
         if (clientRefTable_.insert(writeAccessor, clientId)) {
-            auto clientInfo = std::make_shared<ObjectRefInfo<ShmKey>>();
+            auto clientInfo = std::make_shared<MemoryClientRefs>(countEachReference, countEachReference);
             writeAccessor->second = std::move(clientInfo);
         }
     }
@@ -130,8 +131,10 @@ void SharedMemoryRefTable::InitShmRefForClient(const ClientKey &clientId, bool s
     TbbMemoryClientRefTable::accessor accessor;
     if (clientRefTable_.insert(accessor, clientId)) {
         // Set isUniqueCnt to false if the client supports multiple shared memory reference counts,
-        auto clientInfo = std::make_shared<ObjectRefInfo<ShmKey>>(!supportMultiShmRefCount);
+        auto clientInfo = std::make_shared<MemoryClientRefs>(supportMultiShmRefCount, false);
         accessor->second = std::move(clientInfo);
+    } else if (accessor->second->transient) {
+        accessor->second->transient = false;
     } else {
         LOG(WARNING) << "Client " << clientId << " already exists";
     }
@@ -140,11 +143,30 @@ void SharedMemoryRefTable::InitShmRefForClient(const ClientKey &clientId, bool s
 void SharedMemoryRefTable::AddShmUnit(const ClientKey &clientId, std::shared_ptr<ShmUnit> &shmUnit,
                                       int64_t requestTimeoutMs, bool reclaimable)
 {
-    const auto &shmId = shmUnit->GetId();
     TbbMemoryClientRefTable::const_accessor clientAccessor;
-    TbbMemoryObjectRefTable::accessor objectAccessor;
-
     ClientTableGetOrInsert(clientId, clientAccessor);
+    AddShmUnit(clientAccessor, shmUnit, requestTimeoutMs, reclaimable);
+}
+
+Status SharedMemoryRefTable::AddReadReference(const ClientKey &clientId, std::shared_ptr<ShmUnit> &unit,
+                                              int64_t requestTimeoutMs)
+{
+    CHECK_FAIL_RETURN_STATUS(unit && !unit->GetId().Empty(), K_INVALID, "Read allocation has no shm_id");
+    TbbMemoryClientRefTable::const_accessor client;
+    // A forwarded reader may not have registered on this data Worker. Concurrent Gets need one ref per read.
+    ClientTableGetOrInsert(clientId, client, true);
+    CHECK_FAIL_RETURN_STATUS(client->second->CountsEachReference(), K_NOT_SUPPORTED,
+                             "Counted read references required");
+    AddShmUnit(client, unit, requestTimeoutMs, false);
+    return Status::OK();
+}
+
+void SharedMemoryRefTable::AddShmUnit(const TbbMemoryClientRefTable::const_accessor &clientAccessor,
+                                      std::shared_ptr<ShmUnit> &shmUnit, int64_t requestTimeoutMs, bool reclaimable)
+{
+    const auto &clientId = clientAccessor->first;
+    const auto &shmId = shmUnit->GetId();
+    TbbMemoryObjectRefTable::accessor objectAccessor;
     if (clientAccessor->second->AddRef(shmId)) {
         shmUnit->IncrementRefCount();
     }
@@ -240,6 +262,9 @@ Status SharedMemoryRefTable::RemoveShmUnit(const ClientKey &clientId, const ShmK
     INJECT_POINT("RemoveShmUnit");
 #endif
     RemoveShmUnitDetail(clientId, false, shmAccessor, clientAccessor);
+    if (clientAccessor->second->transient && clientAccessor->second->CheckIsRefIdsEmpty()) {
+        clientRefTable_.erase(clientAccessor);
+    }
     ClearMaybeExpiredShmIds(clientId, { shmId });
     METRIC_INC(metrics::KvMetricId::WORKER_SHM_REF_REMOVE_TOTAL);
     metrics::GetGauge(static_cast<uint16_t>(metrics::KvMetricId::WORKER_SHM_REF_TABLE_SIZE))

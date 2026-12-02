@@ -4,6 +4,7 @@ load("//bazel:build_defs.bzl", "ds_cc_library")
 package(default_visibility = ["//visibility:public"])
 
 _FLAG_RUNTIME_HDRS = [
+    "ascend_transfer_config.h",
     "common_flags.h",
     "config_monitor_state.h",
     "dynamic_config_updater.h",

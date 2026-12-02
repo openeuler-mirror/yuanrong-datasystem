@@ -72,6 +72,7 @@
 #include "datasystem/worker/authenticate.h"
 #include "datasystem/common/util/meta_route_tool.h"
 #include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
+#include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/service/service_execution_policy.h"
 #include "datasystem/worker/object_cache/worker_request_manager.h"
@@ -210,6 +211,28 @@ std::unordered_map<std::string, uint64_t> FilterFinalFailedRemoteGetVersions(
 }
 
 }  // namespace
+
+Status WorkerOcServiceGetImpl::ForwardedHixlRead::StageLocation(SafeObjType &entry,
+                                                                std::shared_ptr<HixlReadLocationPb> location)
+{
+    auto *object = SafeObjType::GetDerived<ObjCacheShmUnit>(entry);
+    CHECK_FAIL_RETURN_STATUS(reader && object && location, K_INVALID,
+                             "HIXL source requires a binary object and reader");
+    CHECK_FAIL_RETURN_STATUS(!stagedEntry_ && !object->GetHixlLocationInfo(), K_RUNTIME_ERROR,
+                             "A HIXL source is already staged for this read");
+    object->SetHixlLocationInfo(std::move(location));
+    stagedEntry_ = &entry;
+    return Status::OK();
+}
+
+WorkerOcServiceGetImpl::ForwardedHixlRead::~ForwardedHixlRead()
+{
+    if (stagedEntry_) {
+        if (auto *object = SafeObjType::GetDerived<ObjCacheShmUnit>(*stagedEntry_)) {
+            object->SetHixlLocationInfo(nullptr);
+        }
+    }
+}
 
 const std::unordered_set<StatusCode> &WorkerOcServiceGetImpl::GetRemoteGetRetryCodes(bool fastTransportEnabled)
 {
@@ -437,6 +460,27 @@ Status WorkerOcServiceGetImpl::Get(std::shared_ptr<ServerUnaryWriterReader<GetRs
 Status WorkerOcServiceGetImpl::GetObjectFromAnywhere(const ReadKey &readKey, const master::QueryMetaInfoPb &queryMeta,
                                                      std::vector<RpcMessage> &payloads)
 {
+    const auto readers = workerRequestManager_.GetWaitersForPerReaderFetch(readKey.objectKey);
+    if (readers.empty()) {
+        return FetchPublishedObject(readKey, queryMeta, payloads, nullptr);
+    }
+    Status lastError;
+    for (const auto &request : readers) {
+        Status rc = FetchPublishedObject(readKey, queryMeta, payloads, request);
+        if (rc.IsOk() && !request->AlreadyReturn() && request->GetNotReadyCount() == 0) {
+            rc = request->ReturnToClient();
+        }
+        if (rc.IsError()) {
+            lastError = std::move(rc);
+        }
+    }
+    return lastError;
+}
+
+Status WorkerOcServiceGetImpl::FetchPublishedObject(const ReadKey &readKey, const master::QueryMetaInfoPb &queryMeta,
+                                                    std::vector<RpcMessage> &payloads,
+                                                    const std::shared_ptr<GetRequest> &request)
+{
     const auto &meta = queryMeta.meta();
     const auto &address = queryMeta.address();
     const auto &objectKey = meta.object_key();
@@ -450,7 +494,14 @@ Status WorkerOcServiceGetImpl::GetObjectFromAnywhere(const ReadKey &readKey, con
     INJECT_POINT("worker.GetObjectFromAnywhere");
     Raii unlock([&entry]() { entry->WUnlock(); });
 
-    if ((entry->Get() != nullptr) && entry->Get()->IsBinary() && !entry->Get()->stateInfo.IsCacheInvalid()) {
+    if (request && !request->NeedsObject(objectKey)) {
+        if (isInsert) {
+            (void)objectTable_->Erase(objectKey, *entry);
+        }
+        return Status::OK();
+    }
+    if ((entry->Get() != nullptr) && entry->Get()->IsBinary() && !entry->Get()->stateInfo.IsCacheInvalid()
+        && (entry->Get()->IsShmUnitExistsAndComplete() || entry->Get()->IsSpilled())) {
         // If a local publish or remote get finished between QueryMeta and ReserveGetAndLock,
         // we will get a valid object here.
         ReadObjectKV objectKV(readKey, *entry);
@@ -463,25 +514,20 @@ Status WorkerOcServiceGetImpl::GetObjectFromAnywhere(const ReadKey &readKey, con
                 evictionManager_->OnCacheHit(objectKey, shmUnit == nullptr ? 0 : shmUnit->GetMigratableSize());
             }
         }
-        return UpdateRequestForSuccess(objectKV, nullptr);
+        return UpdateRequestForSuccess(objectKV, request);
     }
 
-    Status setEntryRc = SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *entry);
-    if (setEntryRc.IsError()) {
-        if (isInsert) {
-            (void)objectTable_->Erase(objectKey, *entry);
-        } else {
-            CleanupGetFailureOnLock(entry);
+    Status status = SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *entry);
+    if (status.IsOk()) {
+        ReadObjectKV objectKV(readKey, *entry);
+        status = queryMeta.payload_indexs_size() == 0
+                     ? GetObjectFromRemoteOnLock(meta, request, address, queryMeta.single_copy(), objectKV)
+                     : GetObjectFromQueryMetaResultOnLock(request, queryMeta, payloads, objectKV);
+        if (status.IsError()) {
+            (void)RemoveLocation(objectKey, meta.version());
         }
-        return setEntryRc;
     }
-    ReadKey readKeyAfterSet(readKey.objectKey, readKey.readOffset, readKey.readSize);
-    ReadObjectKV objectKV(readKeyAfterSet, *entry);
-    Status status = queryMeta.payload_indexs_size() == 0
-                        ? GetObjectFromRemoteOnLock(meta, nullptr, address, queryMeta.single_copy(), objectKV)
-                        : GetObjectFromQueryMetaResultOnLock(nullptr, queryMeta, payloads, objectKV);
     if (status.IsError()) {
-        (void)RemoveLocation(objectKey, meta.version());
         if (isInsert) {
             (void)objectTable_->Erase(objectKey, *entry);
         } else {
@@ -625,7 +671,7 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromLocal(std::shared_ptr<GetRequest>
             objectInfo.rc = Status(K_NOT_FOUND, FormatString("ObjectKey %s in rollback", objectKey));
         } else {
             ReadKey readKey(objectKey, objectInfo.offsetInfo);
-            status = PreProcessGetObject(readKey, objectInfo, remoteObjectKeys);
+            status = PreProcessGetObject(readKey, objectInfo, remoteObjectKeys, !request->RequiresPerReaderFetch());
             if (status.IsError()) {
                 objectInfo.rc = status;
                 LOG(ERROR) << "PreProcessGetObject failed:" << status.GetMsg();
@@ -844,7 +890,7 @@ void WorkerOcServiceGetImpl::DeleteObjectsMetaUnacked(
 }
 
 Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info,
-                                                   std::set<ReadKey> &remoteObjectKeys)
+                                                   std::set<ReadKey> &remoteObjectKeys, bool allowPrimaryRefill)
 {
     INJECT_POINT("worker.PreProcessGetObject.begin");
     // use RLock instead of WLock try get from memory.
@@ -906,6 +952,11 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
             LOG(INFO) << FormatString("[ObjectKey %s] already load to memory", readKey);
         } else {
             // case 2: object exist in local node, but it is the expired version.
+            // A direct reader needs a fresh source range, not a refill of this expired local copy.
+            if (!allowPrimaryRefill) {
+                remoteObjectKeys.emplace(readKey);
+                return Status::OK();
+            }
             Status status = TryGetObjectsFromPrimaryWorker((*entry)->GetAddress(), (*entry)->GetDataSize(), objectKV,
                                                            remoteObjectKeys);
             if (status.IsError()) {
@@ -1031,7 +1082,8 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
     if (traceEnabled) {
         Trace::Instance().AddLatencyTick(LatencyTickKey::WORKER_QUERYMETA_START);
     }
-    const bool skipAddLocation = IsRemoteH2DEnabled() && request != nullptr && !request->GetClientCommUuid().empty();
+    const bool skipAddLocation = request && (request->RequiresPerReaderFetch()
+                                             || (IsRemoteH2DEnabled() && !request->GetClientCommUuid().empty()));
     Status result = QueryMetadataFromMaster(needRemoteGetObjects, subTimeout, queryMetaResult, skipAddLocation);
     if (traceEnabled) {
         Trace::Instance().AddLatencyTick(LatencyTickKey::WORKER_QUERYMETA_END);
@@ -1194,7 +1246,8 @@ Status WorkerOcServiceGetImpl::TryGetObjectsFromPrimaryWorker(const std::string 
                               objectKey, primaryAddress, localAddress_.ToString());
     Status status = Status(StatusCode::K_RUNTIME_ERROR, "Try to get object from primary worker failed");
     if (!primaryAddress.empty() && (primaryAddress != localAddress_.ToString())) {
-        status = GetObjectFromRemoteWorkerAndDump(primaryAddress, "", dataSize, objectKV, false);
+        ForwardedHixlRead read;
+        status = GetObjectFromRemoteWorkerAndDump(primaryAddress, "", dataSize, objectKV, false, read);
         if (status.IsError()) {
             LOG(INFO) << "Try to Pull from primary worker failed. The system will obtain from other worker or "
                          "l2 cache again. Detail: "
@@ -1211,10 +1264,11 @@ Status WorkerOcServiceGetImpl::TryGetObjectsFromPrimaryWorker(const std::string 
 
 Status WorkerOcServiceGetImpl::GetObjectFromRemoteWorkerWithoutDump(const std::string &address,
                                                                     const std::string &primaryAddress,
-                                                                    uint64_t dataSize, ReadObjectKV &objectKV)
+                                                                    uint64_t dataSize, ReadObjectKV &objectKV,
+                                                                    ForwardedHixlRead &read)
 {
     // Pull object from remote worker.
-    Status status = PullObjectDataFromRemoteWorker(address, dataSize, objectKV);
+    Status status = PullObjectDataFromRemoteWorker(address, dataSize, objectKV, read);
     // If we meets the error when pull data from other copy via address, we have another chance to pull data from
     // primary copy unless the primary copy address is the same as address (we have try it) or it is ourselves (it's
     // obvious we're empty, we can't get anything)
@@ -1223,7 +1277,7 @@ Status WorkerOcServiceGetImpl::GetObjectFromRemoteWorkerWithoutDump(const std::s
         // Remote get may fail if provider can't acquire read latch too many times.
         LOG(INFO) << FormatString("[ObjectKey %s] Object may not exist in %s, try to get from primary copy %s, %s",
                                   objectKV.GetObjKey(), address, primaryAddress, status.ToString());
-        status = PullObjectDataFromRemoteWorker(primaryAddress, dataSize, objectKV);
+        status = PullObjectDataFromRemoteWorker(primaryAddress, dataSize, objectKV, read);
     }
     RETURN_IF_NOT_OK(status);
     const auto &shmUnit = objectKV.GetObjEntry()->GetShmUnit();
@@ -1275,10 +1329,11 @@ Status WorkerOcServiceGetImpl::ProcessObjectEntryAndSyncMetadata(ReadObjectKV &o
 
 Status WorkerOcServiceGetImpl::GetObjectFromRemoteWorkerAndDump(const std::string &address,
                                                                 const std::string &primaryAddress, uint64_t dataSize,
-                                                                ReadObjectKV &objectKV, bool isAsyncBatchGet)
+                                                                ReadObjectKV &objectKV, bool isAsyncBatchGet,
+                                                                ForwardedHixlRead &read)
 {
     PerfPoint point(PerfKey::WORKER_PULL_REMOTE_DATA_FROM_WORKER);
-    RETURN_IF_NOT_OK(GetObjectFromRemoteWorkerWithoutDump(address, primaryAddress, dataSize, objectKV));
+    RETURN_IF_NOT_OK(GetObjectFromRemoteWorkerWithoutDump(address, primaryAddress, dataSize, objectKV, read));
     return ProcessObjectEntryAndSyncMetadata(objectKV, isAsyncBatchGet);
 }
 
@@ -1394,7 +1449,10 @@ Status WorkerOcServiceGetImpl::ConstructBatchGetRequest(const std::string &addre
     std::vector<std::shared_ptr<ShmOwner>> shmOwners;
     std::vector<uint32_t> shmIndexMapping(infos.size(), std::numeric_limits<uint32_t>::max());
     // Skip early allocate if the request is both RH2D enabled and supported.
-    if (useFastTransport || IsRemoteH2DEnabled()) {
+    if (request && request->HixlReader()) {
+        *reqPb.mutable_hixl_reader() = *request->HixlReader();
+        useFastTransport = false;
+    } else if (useFastTransport || IsRemoteH2DEnabled()) {
         if (!IsRemoteH2DEnabled() || request == nullptr || request->GetClientCommUuid().empty()) {
             RETURN_IF_NOT_OK(AggregateAllocateHelper(infos, shmOwners, shmIndexMapping));
         } else {
@@ -1484,7 +1542,7 @@ Status WorkerOcServiceGetImpl::ConstructBatchGetRequest(const std::string &addre
 }
 
 Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string &address, uint64_t dataSize,
-                                                              ReadObjectKV &objectKV)
+                                                              ReadObjectKV &objectKV, ForwardedHixlRead &read)
 {
     auto config = GetServerLatencyTraceConfig();
     const bool traceEnabled = ShouldCollectLatencyTrace(config);
@@ -1504,7 +1562,11 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
     // A remote H2D commId requires the fast-transport request layout and cannot be consumed by TCP.
     const auto fallback =
         objectKV.commId_ == nullptr ? ReadTransportFallback::ALLOWED : ReadTransportFallback::FORBIDDEN;
-    RETURN_IF_NOT_OK(CheckRemoteReadAdmission(address, fallback, useFastTransport));
+    if (read.reader) {
+        useFastTransport = false;
+    } else {
+        RETURN_IF_NOT_OK(CheckRemoteReadAdmission(address, fallback, useFastTransport));
+    }
     std::shared_ptr<WorkerRemoteWorkerOCApi> workerStub;
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CreateRemoteWorkerApi(address, localAddress_, workerStub),
                                      "Create remote worker api failed.");
@@ -1514,6 +1576,10 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
     reqPb.set_object_key(objectKV.GetObjKey());
     reqPb.set_request_id(requestId);
     reqPb.set_version(version);
+    if (read.reader) {
+        *reqPb.mutable_hixl_reader() = *read.reader;
+        reqPb.set_data_size(dataSize);
+    }
     reqPb.set_read_offset(objectKV.GetReadOffset());
     reqPb.set_read_size(objectKV.GetReadSize());
     HostPort hostAddr;
@@ -1584,6 +1650,13 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
         }
         RETURN_IF_NOT_OK(responseRc);
     } while (dataSizeChange);
+    if (read.reader) {
+        CHECK_FAIL_RETURN_STATUS(rspPb.data_source() == DATA_DELAY_TRANSFER && rspPb.hixl_location().has_source(),
+                                 K_INVALID, "Data worker did not return a HIXL location");
+        auto location = std::make_shared<HixlReadLocationPb>(std::move(*rspPb.mutable_hixl_location()));
+        location->mutable_source()->set_worker_address(address);
+        return read.StageLocation(objectKV.GetObjEntry(), std::move(location));
+    }
     // At this point, we haven't materialized the payload which is still sitting in the tcp/ip buffers.
     // We either receive payload directly into shared memory or fall back to the old behavior to save
     // the payload in the worker's private memory
@@ -2279,6 +2352,7 @@ Status WorkerOcServiceGetImpl::GetObjectFromRemoteOnLock(const ObjectMetaPb &met
     Timer endToEndTimer;
     Status checkConnectStatus;
     bool ifWorkerConnected = false;
+    ForwardedHixlRead read(request ? request->HixlReader() : nullptr);
     if (!address.empty()) {
         HostPort hostAddr;
         RETURN_IF_NOT_OK_PRINT_ERROR_MSG(hostAddr.ParseString(address),
@@ -2290,8 +2364,8 @@ Status WorkerOcServiceGetImpl::GetObjectFromRemoteOnLock(const ObjectMetaPb &met
         if (checkConnectStatus.IsOk()) {
             ifWorkerConnected = true;
             INJECT_POINT("worker.before_GetObjectFromRemoteWorkerAndDump");
-            status =
-                GetObjectFromRemoteWorkerAndDump(address, meta.primary_address(), meta.data_size(), objectKV, false);
+            status = GetObjectFromRemoteWorkerAndDump(address, meta.primary_address(), meta.data_size(), objectKV,
+                                                      false, read);
             // Peer may die between CheckEndpoint and this RPC (scale-down);
             // L2-backed objects fall through to the L2 fallback below instead of fast-failing.
             // entry.Get() is non-null here: the caller called SetObjectEntryAccordingToMeta before

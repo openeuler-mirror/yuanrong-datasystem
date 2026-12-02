@@ -149,6 +149,7 @@ ds_cc_test(
         "//src/datasystem/common/metrics:common_metrics",
         "//src/datasystem/common/util:format",
         "//src/datasystem/common/util:hash_algorithm",
+        "//src/datasystem/worker:add_miss_libs_fixme",
         "//tests/st/cluster:st_cluster",
     ],
 )

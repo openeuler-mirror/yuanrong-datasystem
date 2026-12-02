@@ -312,7 +312,7 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<Dev
 }
 
 Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<H2DObjectView> &objects,
-                                                           bool enableHugeTlb)
+                                                           bool enableHugeTlb, HostBufferLayout layout)
 {
     RETURN_IF_NOT_OK(CheckDeviceRuntimeAvailable("MemCopyBetweenDevAndHost"));
     resourceMgr_->SetPolicyByHugeTlb(enableHugeTlb);
@@ -331,11 +331,11 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<H2D
         deviceBlobRefs.emplace_back(view.deviceBlobs);
         hostBuffers.emplace_back(view.hostBuffer);
     }
-    return resourceMgr_->MemcpyBatchH2D(deviceBlobRefs, hostBuffers);
+    return resourceMgr_->MemcpyBatchH2D(deviceBlobRefs, hostBuffers, layout);
 }
 
 Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<D2HObjectView> &objects,
-                                                           bool enableHugeTlb)
+                                                           bool enableHugeTlb, HostBufferLayout layout)
 {
     RETURN_IF_NOT_OK(CheckDeviceRuntimeAvailable("MemCopyBetweenDevAndHost"));
     resourceMgr_->SetPolicyByHugeTlb(enableHugeTlb);
@@ -353,7 +353,7 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<D2H
         deviceBlobRefs.emplace_back(view.deviceBlobs);
         hostBuffers.emplace_back(view.hostBuffer);
     }
-    return resourceMgr_->MemcpyBatchD2H(deviceBlobRefs, hostBuffers);
+    return resourceMgr_->MemcpyBatchD2H(deviceBlobRefs, hostBuffers, layout);
 }
 
 void ClientDeviceObjectManager::SetThreadInterruptFlag2True()

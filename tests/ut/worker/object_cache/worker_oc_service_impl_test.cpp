@@ -48,18 +48,23 @@
 #include "datasystem/cluster/membership/membership_endpoint_view.h"
 #include "datasystem/cluster/routing/placement_facade.h"
 #include "datasystem/cluster/runtime/topology_snapshot_state.h"
+#include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
 #include "datasystem/common/object_cache/safe_table.h"
+#include "datasystem/common/object_cache/hixl_source_table.h"
+#include "datasystem/common/object_cache/hixl_object_info.h"
 #include "datasystem/common/object_cache/urma_fallback_tcp_limiter.h"
 #include "datasystem/common/parallel/parallel_for.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
 #include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/rpc/rpc_message.h"
 #include "datasystem/common/rpc/rpc_server.h"
+#include "datasystem/common/rpc/rpc_server_stream_base.h"
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
+#include "datasystem/common/transfer/hixl/hixl_runtime.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/status_helper.h"
@@ -4449,6 +4454,286 @@ TEST_F(WorkerOcServiceImplTest, QueryObjectLocationsCarriesServingMasterTopology
     DS_ASSERT_OK(getImpl.QueryObjectLocations({ objectKey }, locations));
     ASSERT_EQ(locations.count(objectKey), 1u);
     EXPECT_EQ(locations.at(objectKey).topology_version(), servingMasterTopologyVersion);
+}
+
+TEST_F(WorkerOcServiceImplTest, BoundHccsSourcesDeduplicateEndpointsNotObjectPositions)
+{
+    HixlSourceTable sources;
+    GetRspPb response;
+    HixlSourcePb a, b;
+    a.set_hixl_endpoint("192.0.2.1:31000");
+    b.set_hixl_endpoint("192.0.2.2:31000");
+    EXPECT_EQ(sources.Intern(a, response), 0u);
+    EXPECT_EQ(sources.Intern(b, response), 1u);
+    a.set_hixl_registration_epoch(2);
+    EXPECT_EQ(sources.Intern(a, response), 0u);
+    ASSERT_EQ(response.hixl_sources_size(), 2);
+    EXPECT_EQ(response.hixl_sources(0).hixl_registration_epoch(), 2u);
+    EXPECT_EQ(response.hixl_sources(1).hixl_endpoint(), b.hixl_endpoint());
+}
+
+TEST_F(WorkerOcServiceImplTest, OwnerOnlyHixlMultiCreateAndLocalOrPeerGetDescribeTheActualArena)
+{
+    const auto savedDevices = FLAGS_ascend_device_ids;
+    const auto savedType = FLAGS_ascend_transfer_type;
+    auto *allocator = memory::Allocator::Instance();
+    allocator->ResetForTest();
+    Raii cleanup([&] {
+        impl_.reset();
+        allocator->ResetForTest();
+        FLAGS_ascend_device_ids = savedDevices;
+        FLAGS_ascend_transfer_type = savedType;
+    });
+    FLAGS_ascend_device_ids = "3,0";
+    FLAGS_ascend_transfer_type = "HccsFabricMem";
+    memory::SharedArenaBacking backing{
+        { 3, 0 }, 4096,
+        [](int32_t, void **ptr, size_t bytes) {
+            *ptr = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (*ptr == MAP_FAILED) {
+                *ptr = nullptr;
+                return Status(K_OUT_OF_MEMORY, "test arena mmap failed");
+            }
+            return Status::OK();
+        },
+        [](void *ptr, size_t bytes) {
+            return munmap(ptr, bytes) == 0 ? Status::OK() : Status(K_RUNTIME_ERROR, "test arena munmap failed");
+        }
+    };
+    DS_ASSERT_OK(allocator->Init(K_REMOTE_GET_TEST_MEMORY_SIZE, false, true, 5000, 100, 100, backing));
+    static const DsHixlApi api{};
+    transfer::HixlOptions options{ transfer::HixlMode::FabricMem, false, backing.devices, "127.0.0.1", {} };
+    options.registerOwnerOnly = true;
+    auto worker = std::shared_ptr<transfer::HixlSession>(
+        new transfer::HixlSession{ options, transfer::HixlTransport(options, api, {}), -1 });
+    BINEXPECT_CALL(transfer::WorkerHixl, ()).WillRepeatedly(Return(worker));
+    constexpr uint64_t registrationEpoch = 8;
+    BINEXPECT_CALL(&transfer::HixlTransport::RegistrationEpoch, ()).WillRepeatedly(Return(registrationEpoch));
+    BINEXPECT_CALL(&transfer::HixlTransport::GetLocalEndpoint, (_, _, _))
+        .WillRepeatedly([](int32_t, int32_t device, std::string &endpoint) {
+            endpoint = device == 3 ? "192.0.2.1:31000" : "192.0.2.1:31001";
+            return Status::OK();
+        });
+
+    MultiCreateReqPb req;
+    req.set_client_id("device-client");
+    req.set_physical_device_id(9);
+    impl_->memoryRefTable_->InitShmRefForClient(ClientKey::Intern(req.client_id()), true);
+    for (const char *key : { "first", "second", "third", "fourth", "present" }) {
+        req.add_object_key(key);
+        req.add_data_size(32);
+    }
+    AddObject("present");
+    MultiCreateRspPb create;
+    DS_ASSERT_OK(impl_->createProc_->MultiCreate(req, create));
+    ASSERT_EQ(create.results_size(), 5);
+    EXPECT_TRUE(create.exists(4));
+    EXPECT_FALSE(create.results(4).has_hixl_endpoint_index());
+    ASSERT_EQ(create.hixl_endpoints_size(), 2);
+    ASSERT_EQ(create.hixl_registration_epoch_size(), create.hixl_endpoints_size());
+
+    MultiCreateReqPb existing;
+    existing.set_client_id(req.client_id());
+    existing.set_physical_device_id(req.physical_device_id());
+    existing.add_object_key("present");
+    existing.add_data_size(32);
+    MultiCreateRspPb noWrites;
+    DS_ASSERT_OK(impl_->createProc_->MultiCreate(existing, noWrites));
+    ASSERT_EQ(noWrites.results_size(), 1);
+    EXPECT_TRUE(noWrites.exists(0));
+    EXPECT_FALSE(noWrites.results(0).has_hixl_endpoint_index());
+    EXPECT_TRUE(noWrites.hixl_endpoints().empty());
+    EXPECT_TRUE(noWrites.hixl_registration_epoch().empty());
+
+    WorkerWorkerOCServiceImpl peer(impl_, topologyRuntime_.Engine()->Membership(), [] { return true; },
+                                   [] { return cluster::ControlBackendObservation{}; });
+    HixlReaderPb reader;
+    reader.set_client_id(req.client_id());
+    reader.set_physical_device_id(req.physical_device_id());
+    GetReqPb get;
+    get.set_client_id(req.client_id());
+    get.set_physical_device_id(req.physical_device_id());
+    get.set_return_object_index(true);
+    for (int i = 0; i < 4; ++i) {
+        get.add_object_keys(req.object_key(i));
+    }
+    get.add_object_keys(req.object_key(0));
+    std::promise<std::pair<GetRspPb, Status>> promise;
+    auto reply = promise.get_future();
+    auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetRspPb, GetReqPb>>(get, std::move(promise));
+    DS_ASSERT_OK(rpc->Read(get));
+    GetRequest local(AccessRecorderKey::DS_POSIX_GET, localAddress_);
+    DS_ASSERT_OK(local.Init("", get, impl_->memoryRefTable_, rpc, std::make_shared<ThreadPool>(1, 1, "hixl_test"),
+                            ClientKey::Intern(req.client_id())));
+    LocalHixlSources::Entries entries;
+    LocalHixlSources sources(localAddress_, entries);
+    for (int i = 0; i < 4; ++i) {
+        const auto &item = create.results(i);
+        std::shared_ptr<ShmUnit> unit;
+        DS_ASSERT_OK(impl_->memoryRefTable_->GetShmUnit(ShmKey::Intern(item.shm_id()), unit));
+        EXPECT_EQ(unit->GetDeviceId(), i < 2 ? 3 : 0);
+        ASSERT_TRUE(item.has_hixl_endpoint_index());
+        ASSERT_LT(item.hixl_endpoint_index(), 2u);
+        const auto &endpoint = create.hixl_endpoints(item.hixl_endpoint_index());
+        EXPECT_EQ(create.hixl_registration_epoch(item.hixl_endpoint_index()), registrationEpoch);
+        EXPECT_EQ(endpoint, unit->GetDeviceId() == 3 ? "192.0.2.1:31000" : "192.0.2.1:31001");
+        auto entry = MakeMetadataFailureObject(ObjectLifeState::OBJECT_PUBLISHED);
+        (*entry)->SetShmUnit(unit);
+        (*entry)->SetDataSize(req.data_size(i));
+        (*entry)->SetMetadataSize(unit->GetSize() - req.data_size(i));
+        DS_ASSERT_OK(local.MarkSuccess(req.object_key(i), *entry));
+        GetObjectRemoteRspPb read;
+        DS_ASSERT_OK(peer.FillHixlReadLocation(req.object_key(i), reader, &sources, false, *entry, read));
+        ASSERT_TRUE(read.has_hixl_source_index());
+        EXPECT_EQ(sources.At(read.hixl_source_index()).hixl_endpoint(), endpoint);
+        EXPECT_EQ(read.hixl_location().region().address(), item.hixl_region().address());
+        EXPECT_EQ(read.hixl_location().region().size(), item.hixl_region().size());
+        EXPECT_EQ(read.hixl_location().shm_id(), item.shm_id());
+    }
+    GetRequestContext()->reqTimeoutDuration.Init(5000);
+    DS_ASSERT_OK(local.ReturnToClient());
+    const auto [response, status] = reply.get();
+    DS_ASSERT_OK(status);
+    ASSERT_EQ(response.last_rc().error_code(), K_OK);
+    ASSERT_EQ(response.hixl_sources_size(), 2);
+    ASSERT_EQ(response.objects_size(), 5);
+    for (int i = 0; i < response.objects_size(); ++i) {
+        const auto &item = response.objects(i);
+        const auto &write = create.results(i % 4);
+        ASSERT_TRUE(item.has_hixl_source_index());
+        EXPECT_EQ(response.hixl_sources(item.hixl_source_index()).hixl_endpoint(),
+                  create.hixl_endpoints(write.hixl_endpoint_index()));
+        EXPECT_EQ(item.hixl_region().address(), write.hixl_region().address());
+        EXPECT_EQ(item.shm_id(), i == 4 ? "" : write.shm_id());
+    }
+}
+
+TEST_F(WorkerOcServiceImplTest, RemoteHixlBatchIndexesMultipleEnginesAcrossPartitions)
+{
+    WorkerWorkerOCServiceImpl dataWorker(impl_, topologyRuntime_.Engine()->Membership(), [] { return true; },
+                                         [] { return cluster::ControlBackendObservation{}; });
+    BatchGetObjectRemoteReqPb request;
+    request.mutable_hixl_reader()->set_physical_device_id(0);
+    HixlSourcePb first;
+    first.set_hixl_endpoint("192.0.2.1:31000");
+    const std::string second = "192.0.2.1:31001";
+    std::vector<WorkerWorkerOCServiceImpl::ParallelRes> partitions(2);
+    *partitions[0].hixlSources.Add() = first;
+    partitions[0].hixlSources.Add()->set_hixl_endpoint(second);
+    partitions[1].hixlSources.Add()->set_hixl_endpoint(second);
+    for (int i = 0; i < 3; ++i) {
+        auto &item = partitions[i / 2].respPbs.emplace_back();
+        item.set_data_source(DATA_DELAY_TRANSFER);
+        auto *location = item.mutable_hixl_location();
+        location->set_shm_id(std::to_string(i));
+        item.set_hixl_source_index(i == 1 ? 1 : 0);
+    }
+    partitions.back().respPbs.emplace_back().set_data_source(DATA_IN_PAYLOAD);
+    BatchGetObjectRemoteRspPb batch;
+    std::vector<RpcMessage> payloads;
+    std::vector<WorkerWorkerOCServiceImpl::HitSource> hits;
+    DS_ASSERT_OK(dataWorker.MergeParallelBatchGetResult(request, partitions, batch, payloads, hits));
+    ASSERT_EQ(batch.hixl_sources_size(), 2);
+    ASSERT_EQ(batch.responses_size(), 4);
+    EXPECT_FALSE(batch.responses(3).has_hixl_source_index());
+
+    const std::string key = "batch-read";
+    auto entry = MakeMetadataFailureObject(ObjectLifeState::OBJECT_PUBLISHED);
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&] { entry->WUnlock(); });
+    ReadObjectKV object(ReadKey(key), *entry);
+    ObjectMetaPb meta;
+    uint64_t cursor = 0;
+    bool retry = false, changed = false;
+    auto decode = [&](const GetObjectRemoteRspPb &item, WorkerOcServiceGetImpl::ForwardedHixlRead &read) {
+        return impl_->getProc_->HandleBatchSubResponse(item, batch, &meta, object, payloads, cursor, retry, changed, read);
+    };
+    std::vector<std::shared_ptr<HixlReadLocationPb>> snapshots;
+    auto *objectUnit = SafeObjType::GetDerived<ObjCacheShmUnit>(*entry);
+    ASSERT_NE(objectUnit, nullptr);
+    for (int i = 0; i < 3; ++i) {
+        const auto &item = batch.responses(i);
+        ASSERT_TRUE(item.has_hixl_source_index());
+        EXPECT_EQ(item.hixl_source_index(), i == 0 ? 0u : 1u);
+        EXPECT_FALSE(item.hixl_location().has_source());
+        EXPECT_EQ(objectUnit->GetHixlLocationInfo(), nullptr);
+        WorkerOcServiceGetImpl::ForwardedHixlRead read(&request.hixl_reader());
+        DS_ASSERT_OK(decode(item, read));
+        auto snapshot = GetObjEntryParams::Create(key, *entry);
+        ASSERT_NE(snapshot->hixlLocation, nullptr);
+        EXPECT_EQ(snapshot->hixlLocation->source().hixl_endpoint(), i == 0 ? first.hixl_endpoint() : second);
+        EXPECT_EQ(requestManager_.NotifyPendingGetRequest(object).GetCode(), K_INVALID);
+        snapshots.emplace_back(snapshot->hixlLocation);
+    }
+    EXPECT_EQ(GetObjEntryParams::Create(key, *entry)->hixlLocation, nullptr);
+    for (size_t i = 0; i < snapshots.size(); ++i) {
+        EXPECT_EQ(snapshots[i]->shm_id(), std::to_string(i));
+    }
+    WorkerOcServiceGetImpl::ForwardedHixlRead invalid(&request.hixl_reader());
+    auto item = batch.responses(0);
+    item.clear_hixl_source_index();
+    EXPECT_EQ(decode(item, invalid).GetCode(), K_INVALID);
+    item.set_hixl_source_index(batch.hixl_sources_size());
+    EXPECT_EQ(decode(item, invalid).GetCode(), K_INVALID);
+    EXPECT_EQ(objectUnit->GetHixlLocationInfo(), nullptr);
+}
+
+TEST_F(WorkerOcServiceImplTest, LatePublishUsesIndividualFetchOnlyForAnAllDeviceWaitList)
+{
+    const auto savedDevices = FLAGS_ascend_device_ids;
+    const auto savedType = FLAGS_ascend_transfer_type;
+    Raii restore([&] {
+        FLAGS_ascend_device_ids = savedDevices;
+        FLAGS_ascend_transfer_type = savedType;
+    });
+    FLAGS_ascend_device_ids = "0,1";
+    FLAGS_ascend_transfer_type = "HccsBufferPool";
+    const std::string key = "late-key";
+    auto addWaiter = [&](const std::string &id, int32_t device) {
+        auto waiter = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        GetReqPb req;
+        req.set_client_id(id);
+        req.add_object_keys(key);
+        if (device >= 0) {
+            req.set_physical_device_id(device);
+        }
+        EXPECT_TRUE(waiter->Init("", req, nullptr, nullptr, nullptr, ClientKey::Intern(id)).IsOk());
+        waiter->Register(&requestManager_);
+        return waiter;
+    };
+    EXPECT_TRUE(requestManager_.GetWaitersForPerReaderFetch(key).empty());
+    auto device0 = addWaiter("reader-a", 0);
+    auto device1 = addWaiter("reader-b", 1);
+    EXPECT_THAT(requestManager_.GetWaitersForPerReaderFetch(key), UnorderedElementsAre(device0, device1));
+    auto host = addWaiter("host-reader", -1);
+    EXPECT_TRUE(requestManager_.GetWaitersForPerReaderFetch(key).empty());
+    host->UnRegister();
+    EXPECT_THAT(requestManager_.GetWaitersForPerReaderFetch(key), UnorderedElementsAre(device0, device1));
+}
+
+TEST_F(WorkerOcServiceImplTest, DirectReaderResolvesExpiredLocalCopyWithoutRefillingIt)
+{
+    const std::string key = "expired-key";
+    AddReadableObject(key);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(key, entry));
+    DS_ASSERT_OK(entry->WLock());
+    (*entry)->stateInfo.SetCacheInvalid(true);
+    (*entry)->SetAddress("192.0.2.9:30000");
+    entry->WUnlock();
+    GetObjInfo info;
+    std::set<ReadKey> pending;
+    const std::string primaryPull = "worker.remote_get_failed";
+    DS_ASSERT_OK(inject::Set(primaryPull, "return(K_RUNTIME_ERROR)"));
+    Raii clear([&] { (void)inject::Clear(primaryPull); });
+    DS_ASSERT_OK(impl_->getProc_->PreProcessGetObject(ReadKey(key), info, pending, false));
+    EXPECT_EQ(info.params, nullptr);
+    EXPECT_EQ(pending.count(ReadKey(key)), 1u);
+    EXPECT_EQ(inject::GetExecuteCount(primaryPull), 0u);
+    pending.clear();
+    DS_ASSERT_OK(impl_->getProc_->PreProcessGetObject(ReadKey(key), info, pending, true));
+    EXPECT_EQ(inject::GetExecuteCount(primaryPull), 1u);
+    EXPECT_EQ(pending.count(ReadKey(key)), 1u);
 }
 
 TEST_F(WorkerOcServiceImplTest, QueryObjectLocationsCarriesPerResultServingMasterTopologyVersions)

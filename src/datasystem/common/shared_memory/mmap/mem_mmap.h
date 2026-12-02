@@ -29,8 +29,7 @@ namespace memory {
 class MemMmap : public BaseMmap {
 public:
     MemMmap() = default;
-
-    ~MemMmap() = default;
+    ~MemMmap() override = default;
 
     /**
      * @brief Initialize mmap instance.

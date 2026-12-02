@@ -15,6 +15,7 @@
  */
 
 #include "datasystem/common/flags/common_flags.h"
+#include "datasystem/common/flags/ascend_transfer_config.h"
 
 #include <atomic>
 #include <cstdint>
@@ -31,6 +32,12 @@ std::atomic<uint32_t> g_urmaLogThresholdUs{ DEFAULT_URMA_LOG_THRESHOLD_US };
 }  // namespace
 
 namespace datasystem {
+transfer::AscendTransferType transfer::WorkerAscendType()
+{
+    return FLAGS_ascend_device_ids.empty() ? AscendTransferType::NONE
+                                          : ParseAscendTransferType(FLAGS_ascend_transfer_type);
+}
+
 uint32_t GetUrmaLogThresholdUs()
 {
     return g_urmaLogThresholdUs.load(std::memory_order_relaxed);
@@ -94,12 +101,12 @@ DS_DEFINE_string(shared_memory_distribution_policy, "interleave_all_numa",
 DS_DEFINE_bool(urma_event_mode, GetBoolFromEnv("DATASYSTEM_CLIENT_URMA_EVENT_MODE", false),
                "Use URMA completion notifications instead of polling sleeps; restart required.");
 DS_DEFINE_bool(enable_urma_perf, false, "Enable performance logging for URMA operations");
-DS_DEFINE_bool(enable_remote_h2d, false, "Option to turn on Remote H2D, default false.");
-DS_DEFINE_string(remote_h2d_link_type, "ROCE", "Link type for Remote H2D: ROCE or HCCS.");
-DS_DEFINE_string(remote_h2d_hccs_buffer_pool, "0:0",
-                 "HIXL buffer-pool spec for RH2D, format \"<count>:<size>\" (both positive), or \"0:0\" to "
-                 "disable the buffer pool. "
-                 "Only consumed when remote_h2d_link_type=HCCS.");
+DS_DEFINE_string(ascend_transfer_type, "ROCE", "Ascend transfer backend: ROCE, HccsFabricMem or HccsBufferPool.");
+DS_DEFINE_string(ascend_device_ids, "", "Worker logical Ascend device IDs in endpoint selection order.");
+DS_DEFINE_string(ascend_hccs_buffer_pool, "0:0",
+                 "Positive <count>:<size> required for HccsBufferPool. 0:0 or empty means no pool.");
+DS_DEFINE_bool(ascend_fabric_mem_register_owner_only, false,
+               "In HccsFabricMem, register each host arena only on its allocating device's HIXL engine.");
 DS_DEFINE_bool(hixl_cs_enable, false, "Enable HIXL CS with LocalCommRes version 1.3 for Remote H2D.");
 DS_DEFINE_bool(enable_urma, false, "Option to turn on urma for OC worker to worker data transfer, default false.");
 DS_DEFINE_bool(enable_ub_fault_isolation, GetBoolFromEnv("DATASYSTEM_ENABLE_UB_FAULT_ISOLATION", true),

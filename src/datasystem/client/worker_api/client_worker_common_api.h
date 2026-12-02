@@ -36,6 +36,7 @@
 // Include log.h early so the datasystem spdlog-based LOG macro is in scope
 // before any brpc/butil header can #undef it.
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/flags/ascend_transfer_config.h"
 #include <bthread/mutex.h>
 
 #include "datasystem/common/heartbeat_type.h"
@@ -243,6 +244,7 @@ struct ClientWorkerCommonApiAttribute {
     void SetUbHealthSummaryCallback(UbHealthSummaryApplyHook callback);
 
     std::atomic<int32_t> socketFd_{ -1 };
+    std::atomic<transfer::AscendTransferType> ascendTransferType_{ transfer::AscendTransferType::NONE };
     std::string clientId_;
     ShmEnableType shmEnableType_{ ShmEnableType::NONE };
     std::atomic_bool shmLocalityProbeFailed_{ false };

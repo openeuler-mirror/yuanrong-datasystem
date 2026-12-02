@@ -115,6 +115,7 @@ ds_cc_library(
         "//src/datasystem/common/os_transport_pipeline:os_transport_pipeline_api",
         "//src/datasystem/common/perf:common_perf",
         "//src/datasystem/common/rdma/npu:remote_h2d_manager_header",
+        "//src/datasystem/common/transfer/hixl:hixl_runtime",
         "//src/datasystem/common/rpc:rpc_channel",
         "//src/datasystem/common/rpc:brpc_status_util",
         "//src/datasystem/common/rpc:rpc_constants",

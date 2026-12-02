@@ -112,11 +112,11 @@ Status AclResourceManager::MemcpyBatchH2D(const std::vector<DeviceBlobList> &dev
 }
 
 Status AclResourceManager::MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                          const std::vector<Buffer *> &bufferList)
+                                          const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
 {
     DeviceBatchCopyHelper helper;
     PerfPoint preparePoint(PerfKey::CLIENT_H2D_HELPER_PREPARE);
-    RETURN_IF_NOT_OK(helper.PrepareRefs(deviceBlobRefs, bufferList, MemcpyKind::HOST_TO_DEVICE));
+    RETURN_IF_NOT_OK(helper.PrepareRefs(deviceBlobRefs, bufferList, MemcpyKind::HOST_TO_DEVICE, layout));
     preparePoint.Record();
     auto deviceId = deviceBlobRefs[0]->deviceIdx;
     helper.PrintGetPerfInfo(helper);
@@ -124,11 +124,11 @@ Status AclResourceManager::MemcpyBatchH2D(const std::vector<const DeviceBlobList
 }
 
 Status AclResourceManager::MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                          const std::vector<Buffer *> &bufferList)
+                                          const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
 {
     DeviceBatchCopyHelper helper;
     PerfPoint preparePoint(PerfKey::CLIENT_D2H_HELPER_PREPARE);
-    RETURN_IF_NOT_OK(helper.PrepareRefs(deviceBlobRefs, bufferList, MemcpyKind::DEVICE_TO_HOST));
+    RETURN_IF_NOT_OK(helper.PrepareRefs(deviceBlobRefs, bufferList, MemcpyKind::DEVICE_TO_HOST, layout));
     preparePoint.Record();
     auto deviceId = deviceBlobRefs[0]->deviceIdx;
     helper.PrintGetPerfInfo(helper);

@@ -98,7 +98,7 @@ Status HeteroClient::Init()
     TraceGuard traceGuard = Trace::Instance().SetTraceUUID();
     auto access = AccessRecorder::Object(AccessRecorderKey::DS_HETERO_CLIENT_INIT);
     bool needRollbackState;
-    auto rc = impl_->Init(needRollbackState, true);
+    auto rc = impl_->Init(needRollbackState, true, nullptr, object_cache::ObjectClientImpl::ClientKind::HETERO);
     impl_->CompleteHandler(rc.IsError(), needRollbackState);
     access.Result(rc).Record();
     return rc;

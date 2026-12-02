@@ -413,6 +413,23 @@ void ObjRefTableTest::TestGlobalRefTableRemove()
     VerifyGlobalRefTableMatches();
 }
 
+TEST_F(ObjRefTableTest, ForwardedReadersUseOrdinaryCountedReferences)
+{
+    object_cache::SharedMemoryRefTable table;
+    auto unit = std::make_shared<ShmUnit>();
+    unit->id = ShmKey::Intern("source-allocation");
+    const auto id = unit->GetId();
+    const auto client = ClientKey::Intern("bound-client");
+    DS_ASSERT_OK(table.AddReadReference(client, unit));
+    DS_ASSERT_OK(table.AddReadReference(client, unit));
+    std::weak_ptr<ShmUnit> alive = unit;
+    unit.reset();
+    DS_ASSERT_OK(table.RemoveShmUnit(client, id));
+    EXPECT_FALSE(alive.expired());
+    DS_ASSERT_OK(table.RemoveShmUnit(client, id));
+    EXPECT_TRUE(alive.expired());
+}
+
 TEST_F(ObjRefTableTest, ObjRefInfoUniqBranchTest)
 {
     auto clientInfo = std::make_shared<ObjectRefInfo>();

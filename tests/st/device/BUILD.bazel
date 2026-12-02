@@ -1,4 +1,4 @@
-load("//bazel:build_defs.bzl", "ds_cc_test")
+load("//bazel:build_defs.bzl", "ds_cc_test", "ds_cc_test_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -50,13 +50,28 @@ ds_cc_test(
     ],
 )
 
+ds_cc_test_library(
+    name = "dev_test_helper",
+    hdrs = ["dev_test_helper.h"],
+    textual_hdrs = ["mock/ascend_device_manager_mock.cpp"],
+    deps = DEVICE_COMMON_DEPS + [
+        "//src/datasystem/client/hetero_cache:hetero_cache_headers",
+        "//tests/common/binmock",
+    ],
+)
+
 ds_cc_test(
     name = "dev_object_hetero_rh2d_test",
     srcs = ["dev_object_hetero_rh2d_test.cpp"],
+    copts = MOCK_COPTS,
     tags = ["manual"],
     deps = DEVICE_COMMON_DEPS + [
+        ":dev_test_helper",
         "//src/datasystem/client/hetero_cache:hetero_cache_headers",
+        "//src/datasystem/client/object_cache/client_worker_api:client_worker_remote_api",
+        "//src/datasystem/client/object_cache/transport:client_transport",
         "//src/datasystem/common/perf:common_perf",
+        "//src/datasystem/common/transfer/hixl:hixl_runtime",
         "//src/datasystem/common/rpc:rpc_constants",
         "//src/datasystem/common/shared_memory:common_shared_memory",
         "//src/datasystem/common/util:format",
@@ -64,6 +79,7 @@ ds_cc_test(
         "//src/datasystem/common/util:random_data",
         "//src/datasystem/common/util:strings_util",
         "//src/datasystem/common/util:uuid_generator",
+        "//src/datasystem/worker:add_miss_libs_fixme",
     ],
 )
 
@@ -175,6 +191,7 @@ ds_cc_test(
     copts = MOCK_COPTS,
     tags = ["manual"],
     deps = DEVICE_COMMON_DEPS + [
+        ":dev_test_helper",
         "//src/datasystem/client/hetero_cache:hetero_cache_headers",
         "//src/datasystem/common/device/ascend:acl_device_manager",
         "//src/datasystem/common/shared_memory:common_shared_memory",
@@ -183,6 +200,8 @@ ds_cc_test(
         "//src/datasystem/common/util:strings_util",
         "//src/datasystem/common/util:thread_pool",
         "//src/datasystem/common/util:uuid_generator",
+        "//src/datasystem/worker:add_miss_libs_fixme",
+        "//src/datasystem/worker/object_cache:kv_event_publisher",
         "//tests/common/binmock",
         "@nlohmann_json//:json",
         "@zmq",

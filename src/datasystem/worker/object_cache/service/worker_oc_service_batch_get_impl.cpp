@@ -552,10 +552,10 @@ void WorkerOcServiceGetImpl::UpdateLastBatchError(const Status &status, Status &
 }
 
 Status WorkerOcServiceGetImpl::HandleBatchSubResponse(const GetObjectRemoteRspPb &subResp,
-                                                      const RemoteH2DRootInfoPb &batchRootInfo, ObjectMetaPb *meta,
+                                                      const BatchGetObjectRemoteRspPb &batch, ObjectMetaPb *meta,
                                                       ReadObjectKV &objectKV, std::vector<RpcMessage> &payloads,
                                                       uint64_t &payloadIndex, bool &tryGetFromElsewhere,
-                                                      bool &dataSizeChange)
+                                                      bool &dataSizeChange, ForwardedHixlRead &read)
 {
     Status subRc = Status(static_cast<StatusCode>(subResp.error().error_code()), subResp.error().error_msg());
     if (subRc.IsError()) {
@@ -572,6 +572,15 @@ Status WorkerOcServiceGetImpl::HandleBatchSubResponse(const GetObjectRemoteRspPb
         }
         tryGetFromElsewhere = false;
     } else if (subRc.IsOk()) {
+        if (read.reader) {
+            const auto sourceCount = static_cast<uint32_t>(batch.hixl_sources_size());
+            CHECK_FAIL_RETURN_STATUS(subResp.data_source() == DATA_DELAY_TRANSFER && subResp.has_hixl_location()
+                                     && subResp.has_hixl_source_index() && subResp.hixl_source_index() < sourceCount,
+                                     K_INVALID, "Missing or invalid HIXL source index in remote Get batch");
+            auto location = std::make_shared<HixlReadLocationPb>(subResp.hixl_location());
+            *location->mutable_source() = batch.hixl_sources(subResp.hixl_source_index());
+            return read.StageLocation(objectKV.GetObjEntry(), std::move(location));
+        }
         // Successful logics
         // Payload data handling
         if (subResp.data_source() == DataTransferSource::DATA_IN_PAYLOAD) {
@@ -585,7 +594,7 @@ Status WorkerOcServiceGetImpl::HandleBatchSubResponse(const GetObjectRemoteRspPb
             && subResp.has_host_info()) {
             auto hostInfo = std::make_shared<RemoteH2DHostInfoPb>();
             *hostInfo = std::move(subResp.host_info());
-            *(hostInfo->mutable_root_info()) = batchRootInfo;
+            *(hostInfo->mutable_root_info()) = batch.root_info();
 #ifdef BUILD_HETERO
             objectKV.GetObjEntry()->SetRemoteHostInfo(*objectKV.commId_, hostInfo);
 #endif
@@ -601,7 +610,7 @@ Status WorkerOcServiceGetImpl::HandleBatchSubResponse(const GetObjectRemoteRspPb
 
 void WorkerOcServiceGetImpl::HandleBatchSubResponsePart2(Status &subRc, const std::string &address, ObjectMetaPb *meta,
                                                          ReadObjectKV &objectKV, const Status &checkConnectStatus,
-                                                         bool &tryGetFromElsewhere,
+                                                         bool &tryGetFromElsewhere, ForwardedHixlRead &read,
                                                          std::vector<EvictionTouch> &needEvictIds)
 {
     auto &objectKey = objectKV.GetObjKey();
@@ -614,7 +623,7 @@ void WorkerOcServiceGetImpl::HandleBatchSubResponsePart2(Status &subRc, const st
         // Remote get may fail if provider can't acquire read latch too many times.
         LOG(INFO) << FormatString("[ObjectKey %s] Object may not exist in %s, try to get from primary copy %s, %s",
                                   objectKey, address, primaryAddress, subRc.ToString());
-        subRc = PullObjectDataFromRemoteWorker(primaryAddress, meta->data_size(), objectKV);
+        subRc = PullObjectDataFromRemoteWorker(primaryAddress, meta->data_size(), objectKV, read);
     }
     // Second round of error handling, as retrive payload might fail, and it might fallback to
     // PullObjectDataFromRemoteWorker.
@@ -654,6 +663,9 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
     }
     Status lastRc;
     uint64_t payloadIndex = 0;
+    for (auto &source : *rspPb.mutable_hixl_sources()) {
+        source.set_worker_address(address);
+    }
     auto iter = infos.begin();
     std::vector<EvictionTouch> needEvictObjs;
     needEvictObjs.reserve(infos.size());
@@ -675,6 +687,7 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
         auto entry = lockEntry->safeObj;
         const auto &readKey = iter->readKey;
         ReadObjectKV objectKV(*readKey, *entry, commId);
+        ForwardedHixlRead read(request ? request->HixlReader() : nullptr);
         Status subRc = status;
         bool tryGetFromElsewhere = true;
         bool dataSizeChanged = false;
@@ -685,8 +698,8 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
             if (subResp.has_provider_ub_failure_detail()) {
                 providerUbFailureDetail = &subResp.provider_ub_failure_detail();
             }
-            subRc = HandleBatchSubResponse(subResp, rspPb.root_info(), metaIter, objectKV, payloads, payloadIndex,
-                                           tryGetFromElsewhere, dataSizeChanged);
+            subRc = HandleBatchSubResponse(subResp, rspPb, metaIter, objectKV, payloads, payloadIndex,
+                                           tryGetFromElsewhere, dataSizeChanged, read);
             if (subRc.IsOk() && request && subResp.data_source() == DataTransferSource::DATA_ALREADY_TRANSFERRED) {
                 OsXprtPipln::MarkPipelineStep1Ok(request->GetH2DChunkManager(), objectKV.GetObjKey());
             }
@@ -694,7 +707,7 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
         if (tryGetFromElsewhere) {
             point.RecordAndReset(PerfKey::WORKER_HANDLE_BATCH_SUB_RESP_PT_2);
         }
-        HandleBatchSubResponsePart2(subRc, address, metaIter, objectKV, checkConnectStatus, tryGetFromElsewhere,
+        HandleBatchSubResponsePart2(subRc, address, metaIter, objectKV, checkConnectStatus, tryGetFromElsewhere, read,
                                     needEvictObjs);
         if (subRc.IsError() && tryGetFromElsewhere) {
             point.RecordAndReset(PerfKey::WORKER_HANDLE_BATCH_SUB_FOR_L2);
@@ -777,7 +790,11 @@ Status WorkerOcServiceGetImpl::PrepareBatchGetRemoteRequest(BatchGetRemoteReques
                              && OsXprtPipln::IsPiplnH2DRequest(context.request->GetH2DChunkManager());
     // Pipeline H2D requires its fast-transport buffers, so only ordinary batches may fall back to TCP.
     const auto fallback = pipelineH2D ? ReadTransportFallback::FORBIDDEN : ReadTransportFallback::ALLOWED;
-    RETURN_IF_NOT_OK(CheckRemoteReadAdmission(context.address, fallback, context.useFastTransport));
+    if (context.request && context.request->HixlReader()) {
+        context.useFastTransport = false;
+    } else {
+        RETURN_IF_NOT_OK(CheckRemoteReadAdmission(context.address, fallback, context.useFastTransport));
+    }
     RETURN_IF_NOT_OK(ConstructBatchGetRequest(context.address, context.infos, context.request, context.successIds,
                                               context.needRetryIds, context.failedIds, context.reqPb,
                                               context.useFastTransport));

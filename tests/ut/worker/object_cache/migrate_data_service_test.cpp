@@ -1701,15 +1701,15 @@ TEST_F(NotifyRemoteGetMigrationTest, LocalL2ReadErrorDoesNotMasqueradeAsPayloadM
 #ifdef USE_NPU
 TEST_F(NotifyRemoteGetMigrationTest, GetObjectFromAnywhereAllowsNullRequestWithRemoteH2D)
 {
-    const auto oldRemoteH2DDeviceIds = FLAGS_remote_h2d_device_ids;
+    const auto oldAscendDeviceIds = FLAGS_ascend_device_ids;
     std::string oldL2CacheFallback;
     ASSERT_TRUE(GetCommandLineOption("enable_l2_cache_fallback", oldL2CacheFallback));
-    Raii restoreFlags([oldRemoteH2DDeviceIds, oldL2CacheFallback]() {
-        FLAGS_remote_h2d_device_ids = oldRemoteH2DDeviceIds;
+    Raii restoreFlags([oldAscendDeviceIds, oldL2CacheFallback]() {
+        FLAGS_ascend_device_ids = oldAscendDeviceIds;
         std::string errMsg;
         (void)SetCommandLineOption("enable_l2_cache_fallback", oldL2CacheFallback, errMsg);
     });
-    FLAGS_remote_h2d_device_ids = "0";
+    FLAGS_ascend_device_ids = "0";
     std::string errMsg;
     ASSERT_TRUE(SetCommandLineOption("enable_l2_cache_fallback", "false", errMsg)) << errMsg;
 

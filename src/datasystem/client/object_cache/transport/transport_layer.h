@@ -175,6 +175,9 @@ public:
      */
     bool IsSameHostWorker(const HostPort &workerAddr) const;
 
+    /** @brief True only for the bound session with a verified SHM FD channel, regardless of topology hints. */
+    bool HasBoundShmChannel(const HostPort &workerAddr) const;
+
     /**
      * @brief Update the verified SHM capability of the bound worker.
      * @param[in] enabled True when the bound worker's SHM FD probe succeeded.

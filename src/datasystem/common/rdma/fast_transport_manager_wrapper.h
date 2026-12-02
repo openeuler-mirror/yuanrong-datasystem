@@ -48,28 +48,10 @@ bool NeedDelayReleaseShmUnit(const Status &status);
  */
 Status GetClientCommUuid(std::string &commId);
 
-/**
- * @brief Client sets global remote h2d configurations according to connect options.
- * @param[in] enableRemoteH2D Whether to enable remote host to device data transfer.
- * @param[in] devId The NPU device id.
- * @param[in] localIp Optional. Local IP address for HCCS endpoint. Forwarded to
- *            RemoteH2DManager::SetClientRemoteH2DConfig.
- * @return Status of the call.
- */
-Status SetClientRemoteH2DConfig(bool enableRemoteH2D, uint32_t devId, const std::string &localIp = "");
+Status InitClientRoce(int32_t device);
 
 /**
- * @brief Configure the local H2D endpoint IP for HCCS on the worker side.
- *        This is a thin wrapper that is only active when BUILD_HETERO is defined;
- *        otherwise the call is a no-op so workers do not need their own #ifdef.
- * @param[in] localIp The local endpoint IP.
- * @return Status of the call.
- */
-Status SetRH2DLocalEndpointIp(const std::string &localIp);
-
-/**
- * @brief Initialize RemoteH2D after its worker endpoint has been configured.
- * @return The preserved initialization error when HCCS plugin loading or transport initialization fails.
+ * @brief Initialize the configured RoCE worker devices.
  */
 Status InitializeRemoteH2DManager();
 

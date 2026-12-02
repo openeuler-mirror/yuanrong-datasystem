@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <string>
@@ -112,7 +113,7 @@ public:
                           uint64_t &mmapSize, ServiceType type);
 
     Status AllocateMemory(uint64_t size, bool populate, uint64_t &realSize, void *&pointer, int &fd, ptrdiff_t &offset,
-                          uint64_t &mmapSize, uint8_t &numaId, ServiceType type);
+                          uint64_t &mmapSize, AllocationLocation &location, ServiceType type);
 
     /**
      * @brief Free memory from shared memory.
@@ -228,7 +229,8 @@ private:
 
 class ArenaManager {
 public:
-    ArenaManager(bool populate, bool scaling, ssize_t decayMs);
+    ArenaManager(bool populate, bool scaling, ssize_t decayMs,
+                 std::optional<SharedArenaBacking> backing = std::nullopt);
 
     /**
      * @brief Init ArenaManager.
@@ -362,10 +364,11 @@ private:
      * @brief Create and initialize one arena.
      * @param[in] type Arena cache type.
      * @param[in] mmapSize Arena mmap size.
+     * @param[in] groupIndex Position of this arena within its group.
      * @param[out] arenaInd Created arena index.
      * @return Status of this call.
      */
-    Status CreateSingleArena(CacheType type, uint64_t mmapSize, uint32_t &arenaInd);
+    Status CreateSingleArena(CacheType type, uint64_t mmapSize, uint32_t groupIndex, uint32_t &arenaInd);
 
     struct ArenaParams {
         uint64_t mmapSizeForArena = 0;
@@ -507,6 +510,7 @@ private:
     std::atomic<bool> destroyed_{ false };
     WaitPost destroyWaitPost_;
     uint64_t maxTenantSize_ = 0;
+    const std::optional<SharedArenaBacking> backing_;
 
     SharedMutex registerMutex_;
     std::unordered_map<CacheType, AllocatorFuncRegister> funcRegisterList_;
@@ -694,6 +698,8 @@ private:
 
     // Arena index assigned by Jemalloc.
     uint32_t arenaId_;
+
+    int32_t deviceId_ = -1;
 
     // Jemalloc extent hooks handler.
     void *handler_;

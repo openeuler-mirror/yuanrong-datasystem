@@ -120,10 +120,10 @@ protected:
     Status SetupFileMapping(size_t size, int flags, bool isSeal);
 
     // Shared memory fd.
-    int fd_;
+    int fd_ = -1;
 
     // Head pointer.
-    void *pointer_;
+    void *pointer_ = nullptr;
 
     // Mmap size.
     uint64_t mmapSize_;
