@@ -3,6 +3,21 @@ load("//bazel:build_defs.bzl", "ds_cc_test")
 package(default_visibility = ["//visibility:public"])
 
 ds_cc_test(
+    name = "oc_metadata_capacity_test",
+    srcs = ["oc_metadata_capacity_test.cpp"],
+    timeout = "short",
+    deps = [
+        "//src/datasystem/common/util:common_util",
+        "//src/datasystem/master/object_cache:master_oc_service_impl",
+        "//src/datasystem/master/object_cache:oc_metadata_manager",
+        "//src/datasystem/master/object_cache:oc_migrate_metadata_manager",
+        "//src/datasystem/worker:add_miss_libs_fixme",
+        "//tests/common/binmock:binmock",
+        "//tests/ut:ut_common",
+    ],
+)
+
+ds_cc_test(
     name = "expired_object_manager_test",
     srcs = ["expired_object_manager_test.cpp"],
     deps = [
@@ -190,6 +205,7 @@ test_suite(
         "resource_manager_test",
         "object_meta_store_test",
         "oc_metadata_manager_existence_opt_test",
+        "oc_metadata_capacity_test",
         "oc_metadata_manager_topology_test",
         "oc_migrate_metadata_manager_test",
         "oc_notify_worker_manager_test",

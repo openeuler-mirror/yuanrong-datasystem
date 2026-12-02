@@ -491,7 +491,7 @@ Status WorkerOcServiceMultiPublishImpl::SendCreateMultiMetaSubRequest(
                                                     response.failed_object_keys().end());
     finalResponse.mutable_existing_object_keys()->Add(response.existing_object_keys().begin(),
                                                       response.existing_object_keys().end());
-    if (response.has_last_rc()) {
+    if (response.has_last_rc() && response.last_rc().error_code() != K_OK) {
         *finalResponse.mutable_last_rc() = response.last_rc();
     }
     std::unordered_set<std::string> excluded(response.failed_object_keys().begin(),

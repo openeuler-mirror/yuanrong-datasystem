@@ -136,6 +136,27 @@ global:
 | global.resources.datasystemWorker.maxClientNum | int | `200` | openYuanrong datasystem单个DaemonSet最大可同时连接的客户端数 |
 | global.resources.datasystemWorker.sharedMemory | int | `2048` | openYuanrong datasystem单个DaemonSet可使用的共享内存资源大小（以MB为单位），该值的大小必须小于 `global.resources.datasystemWorker.requests.memory` |
 
+#### 元数据容量限制与升级检查
+
+启用 Object Cache 且成功读取有限 cgroup 内存限额时，Worker 自动启用元数据数量限制，无独立开关。
+无内存上限或读取异常时不启用该限制；读取异常会记录 WARNING。仅启用 Stream Cache 时不执行此检查。
+
+以实际 cgroup 普通内存限额为 L、计入该限额的共享内存预算为 S：
+普通页、透明大页及并账的显式大页取 `S = sharedMemory × 1 MiB`；独立记账的显式大页取 `S = 0`。
+显式大页由 `enableHugeTlb` 启用；cgroup v1 独立记账，v2 按挂载选项 `memory_hugetlb_accounting` 判断是否并账。
+
+```text
+对象数量门限 K = floor((L - S - 400 MiB) / 2 KiB)
+启动要求：L ≥ S + 400 MiB + 2 KiB
+```
+
+400 MiB 包含 300 MiB 基础开销和 100 MiB 安全余量；预算不足会导致整个 Worker 启动失败，包括同进程的 Stream Cache。
+估算适用于普通单副本、`enableLocalCache=false` 且数据与权威元数据同 Worker 的部署；这些条件不作为启用开关。
+
+升级前核对每组 Worker 的 `limits.memory` 和 `sharedMemory`，包括 `global.multiSpec` 中的配置。
+预算不足时增加容器限额或减少共享内存，重启后检查 `Metadata capacity` 日志及就绪状态，再继续升级。
+需要回退时，按版本兼容要求恢复原镜像及配套配置；回退到引入该功能之前的版本会撤销此项校验。
+
 ### IPC/RPC相关配置
 
 | 配置项 | 类型 | 默认值 | 描述 |

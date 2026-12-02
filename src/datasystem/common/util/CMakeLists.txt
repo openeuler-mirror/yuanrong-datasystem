@@ -14,6 +14,7 @@ set(UTIL_SRCS
         fd_manager.cpp
         format.cpp
         memory.cpp
+        cgroup_memory.cpp
         version.cpp
         compatibility_manager.cpp
         numa_util.cpp

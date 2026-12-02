@@ -1638,7 +1638,7 @@ TEST_F(OCMetadataManagerTopologyTest, EvictionRemoveMetaStillErasesNonPrimaryLoc
     EXPECT_EQ(accessor->second.locations.count(TARGET_ADDRESS), 0U);
 }
 
-TEST_F(OCMetadataManagerTopologyTest, CreateMultiMetaRedirectsAbsentKeyDuringScaleOutWait)
+TEST_F(OCMetadataManagerTopologyTest, CreateRequestsRedirectAtCapacityDuringScaleOutWait)
 {
     cluster::TopologyState topology;
     topology.version = 2;
@@ -1659,6 +1659,9 @@ TEST_F(OCMetadataManagerTopologyTest, CreateMultiMetaRedirectsAbsentKeyDuringSca
     OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, &placement, nullptr,
                               LOCAL_ADDRESS, &localExiting_, "workerId");
     const std::string objectKey = "scale_out_create_multi_wait";
+    manager.metadataCapacity_ = 1;
+    InsertPrimaryWithCopy(manager, "existing-local-key");
+    ASSERT_EQ(manager.GetMetaTableSize(), manager.metadataCapacity_);
     CreateMultiMetaReqPb request;
     request.set_address(LOCAL_ADDRESS);
     request.set_redirect(true);
@@ -1673,6 +1676,16 @@ TEST_F(OCMetadataManagerTopologyTest, CreateMultiMetaRedirectsAbsentKeyDuringSca
     EXPECT_EQ(response.info(0).topology_version(), 2U);
     ASSERT_EQ(response.info(0).change_meta_ids_size(), 1);
     EXPECT_EQ(response.info(0).change_meta_ids(0), objectKey);
+    CreateMetaReqPb singleRequest;
+    singleRequest.set_address(LOCAL_ADDRESS);
+    singleRequest.set_redirect(true);
+    singleRequest.mutable_meta()->set_object_key(objectKey);
+    CreateMetaRspPb singleResponse;
+    DS_ASSERT_OK(manager.CreateMeta(singleRequest, singleResponse));
+    EXPECT_FALSE(singleResponse.meta_is_moving());
+    EXPECT_EQ(singleResponse.info().redirect_meta_address(), TARGET_ADDRESS);
+    EXPECT_EQ(singleResponse.info().topology_version(), 2U);
+    EXPECT_EQ(manager.GetMetaTableSize(), 1U);
     auto &shard = manager.metaShards_[manager.GetShardIndex(objectKey)];
     TbbMetaTable::const_accessor accessor;
     bthread::RWLockRdGuard lock(shard.mutex);
