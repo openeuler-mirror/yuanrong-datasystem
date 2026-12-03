@@ -100,6 +100,25 @@ TEST_F(RequestContextTest, SetDifferentContextOnSameBthread)
     ASSERT_EQ(GetRequestContext(), &ctx2);
 }
 
+TEST_F(RequestContextTest, IsolatedTaskDoesNotInheritOrOverwriteAnInlineCallersContext)
+{
+    ScopedRequestContext caller;
+    auto *outer = GetRequestContext();
+    outer->tenantId = "outer";
+    ApiDeadline::Instance().InitUs(0);
+    {
+        ScopedRequestContext task(ScopedRequestContext::IsolatedTask{});
+        ASSERT_NE(GetRequestContext(), outer);
+        EXPECT_TRUE(GetRequestContext()->tenantId.empty());
+        EXPECT_FALSE(ApiDeadline::Instance().IsInitialized());
+        GetRequestContext()->tenantId = "task";
+        ApiDeadline::Instance().Init(1000);
+    }
+    EXPECT_EQ(GetRequestContext(), outer);
+    EXPECT_EQ(outer->tenantId, "outer");
+    EXPECT_EQ(ApiDeadline::Instance().CheckApiDeadline().GetCode(), K_RPC_DEADLINE_EXCEEDED);
+}
+
 TEST_F(RequestContextTest, ApiDeadlineUsesActiveRequestContext)
 {
     InitRequestContext();

@@ -65,6 +65,8 @@
     worker-side handler logs are background-classified and never request-sampled;
   - non-request/background work uses `Trace::Instance().SetTraceUUID()` or imported trace IDs without request markers;
   - asynchronous or cross-thread request flows capture and reapply full `TraceContext` explicitly;
+  - HCCS Get metadata tasks install `ScopedRequestContext::IsolatedTask`, then restore the captured trace,
+    tenant and remaining deadline. This scope restores the pre-dispatch binding when a task runs inline.
   - BRPC request attachments carry the same request-log sampling state as a 1-byte `LogSampleState` appended after the `TRCID:V1` traceID frame; `AttachTraceIDToAttachment()` encodes traceID + state from the caller's `Trace`, and the generated `CallMethod` prologue (`ExtractTraceIDAndSampleState()` + `ScopedRequestContext` + `ApplyLogSampleState()`) restores both on the worker so the handler participates in `LogSampler` instead of being bypassed. Wire format and the transport-neutral helpers live in `src/datasystem/common/rpc/trace_attachment.h` and `src/datasystem/common/log/log_sample_state.h`;
   - coordinator startup establishes a `CoordMain` lifecycle trace before logging initialization, coordinator TTL/watch threads establish bounded component-scoped traces at thread entry, and topology recovery tasks capture and restore the submitting `TraceContext`;
   - topology Host reconciliation, derived-task Janitor, worker Engine, Coordinator keepalive and UB-health lease sync

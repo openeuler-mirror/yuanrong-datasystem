@@ -52,12 +52,22 @@ inline Status AppendHixlObject(const HixlRegionPb &region, const DeviceBlobList 
     return Status::OK();
 }
 
-inline transfer::HixlEndpointBatch &BatchForEndpoint(const std::string &endpoint, uint64_t epoch,
-                                                     transfer::HixlEndpointBatches &batches)
+inline Status AppendToEndpoint(const std::string &endpoint, uint64_t epoch, const HixlRegionPb &region,
+                               const DeviceBlobList &object, transfer::HixlEndpointBatches &batches)
 {
-    auto &batch = batches[endpoint];
+    auto [it, inserted] = batches.try_emplace(endpoint);
+    auto &batch = it->second;
+    const size_t previous = batch.segments.size();
+    auto rc = AppendHixlObject(region, object, batch);
+    if (rc.IsError()) {
+        batch.segments.resize(previous);
+        if (inserted) {
+            batches.erase(it);
+        }
+        return rc;
+    }
     batch.registrationEpoch = std::max(batch.registrationEpoch, epoch);
-    return batch;
+    return Status::OK();
 }
 
 inline Status AppendHixlWrite(const MultiCreateRspPb &rsp, const CreateRspPb &item, const DeviceBlobList &buffers,
@@ -68,8 +78,8 @@ inline Status AppendHixlWrite(const MultiCreateRspPb &rsp, const CreateRspPb &it
     const bool mapped = item.has_hixl_endpoint_index() && i < static_cast<uint32_t>(count);
     CHECK_FAIL_RETURN_STATUS(mapped && count == rsp.hixl_registration_epoch_size(), K_INVALID,
                              "Invalid HIXL write endpoint index");
-    auto &batch = BatchForEndpoint(rsp.hixl_endpoints(i), rsp.hixl_registration_epoch(i), batches);
-    return AppendHixlObject(item.hixl_region(), buffers, batch);
+    return AppendToEndpoint(rsp.hixl_endpoints(i), rsp.hixl_registration_epoch(i), item.hixl_region(), buffers,
+                            batches);
 }
 
 inline Status AppendHixlRead(const GetRspPb &rsp, const GetRspPb::ObjectInfoPb &item, const DeviceBlobList &buffers,
@@ -79,8 +89,8 @@ inline Status AppendHixlRead(const GetRspPb &rsp, const GetRspPb::ObjectInfoPb &
     CHECK_FAIL_RETURN_STATUS(item.has_hixl_source_index() && item.hixl_source_index() < sourceCount,
                              K_INVALID, "Invalid HIXL region source index");
     const auto &source = rsp.hixl_sources(item.hixl_source_index());
-    auto &batch = BatchForEndpoint(source.hixl_endpoint(), source.hixl_registration_epoch(), batches);
-    return AppendHixlObject(item.hixl_region(), buffers, batch);
+    return AppendToEndpoint(source.hixl_endpoint(), source.hixl_registration_epoch(), item.hixl_region(), buffers,
+                            batches);
 }
 }  // namespace object_cache
 }  // namespace datasystem

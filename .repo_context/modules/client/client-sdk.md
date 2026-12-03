@@ -596,7 +596,7 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   - token auth, curve key fields, AK/SK fields, tenant id
   - exclusive connection toggle
   - `affinityPolicy = REQUIRED_SAME_NODE` forbids a remote initialization candidate.
-  - local-cache routing toggle and Set/MSet placement policy are independent fields on
+  - for ordinary object operations, the local-cache routing toggle and Set/MSet placement policy are independent fields on
     `ConnectOptions`. `enableLocalCache=false` routes Get/MGet through the transport layer
     and supports single- and multi-key full-object `Get` with per-key
     partial results and without RH2D (L2 loading follows the `Get` `queryL2Cache` parameter, default
@@ -610,10 +610,8 @@ handler. Clearing the Router handler synchronously excludes later callback acces
     (`py::arg("enableLocalCache") = true`, `py::arg("dataPlacementPolicy") = PREFERRED_SAME_NODE`)
     so existing positional callers remain compatible; `DataPlacementPolicy` is registered as a pybind
     enum (`ds.DataPlacementPolicy.PREFERRED_SAME_NODE / REQUIRED_SAME_NODE / PREFERRED_META_OWNER`).
-    `HeteroClient` does not currently expose either kwarg; the underlying `ObjectClientImpl` still
-    honors `ConnectOptions::enableLocalCache` for D2H/H2D paths, so a future `HeteroClient` kwarg can
-    be added without changing the C++ side.
-  - remote H2D toggle
+    `HeteroClient` exposes both as keyword-only arguments. Its HCCS reads use the instance's placement policy,
+    independently of `enable_local_cache`; synchronous and asynchronous callers use the same rule.
   - optional `IServiceDiscovery`; the public implementations are ETCD-backed `ServiceDiscovery` and coordinator-backed `CoordinatorServiceDiscovery`
   - fast transport shared-memory size
   - routed single-key `Set(StringView)` copy tuning: `DATASYSTEM_SET_MEMCOPY_THREAD_NUM` selects 0 to 4 copy
@@ -669,17 +667,22 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   views from `AsyncMSetD2HState`'s owning copy. The D2H composer and ACL/CUDA resource managers consume these refs,
   while local/remote `MultiPublish` serializes protobuf `blob_sizes` directly from them with pre-reserved
   `RepeatedField` capacity on the ordinary D2H path. Synchronous HCCS writes group keys by placement and run
-  independent Worker groups concurrently under the request deadline. Placement hashes the tenant-qualified key
-  (token tenant from registration, otherwise request or client tenant), while RPCs keep the raw key.
+  independent Worker groups concurrently under the request deadline. Routed HCCS reads and writes hash the same
+  tenant-qualified key (token tenant from registration, otherwise request or client tenant), while RPCs keep the raw key.
   Synchronous HCCS placement is independent of enableLocalCache. If topology supplies no same-node candidates,
   a bound SHM channel establishes locality for either same-node policy, including FabricMem (still HiXL I/O).
   HCCS writes retain membership and connection filters but ignore UB port isolation. MultiPublish keeps original
   request indexes through NX skips and retries so each key retains its own blob sizes.
-  Asynchronous writes and read coordination use the bound Worker. SDK constructors have no device-transfer enable switch. SDK init parses `DS_ASCEND_TRANSFER_TYPE`
+  Asynchronous writes use the bound Worker. SDK constructors have no device-transfer enable switch. SDK init parses `DS_ASCEND_TRANSFER_TYPE`
   without binding an NPU; device I/O checks the requested type against the bound Worker's effective type
   from registration, including after reconnect. An unspecified type can use RoCE on an NPU when advertised.
-  On a device Get the bound Worker obtains remote ranges and endpoints through its existing
-  worker-to-worker Get flow. One response maps each range to the source table. HCCS stores contiguous bytes;
+  `GetWithTransport` dispatches both HCCS read APIs in `hixl_device_client.cpp`. For `PREFERRED_META_OWNER`,
+  `RouteGetWithHixlTransport` groups keys using one ring snapshot and issues one concurrent Get per group.
+  Both same-node policies use `BondGetWithHixlTransport`, which sends the whole batch to the bound Worker without
+  consulting the router. A non-bound owner authenticates the routed request and returns no file descriptors.
+  Each owner uses normal Get, including subscription and forwarding when it does not hold the data. The SDK indexes
+  each group's own source table, gathers DMA segments by actual endpoint across replies, and returns references to
+  their data Workers rather than to the metadata owners. HCCS stores contiguous bytes;
   only the SDK walks the current call's lengths for gather/scatter.
   The write and read splits may differ if their totals match. MultiCreate and Get associate each range with
   the engine exposing its arena. MultiCreate indexes paired endpoint and registration-epoch arrays on the selected data

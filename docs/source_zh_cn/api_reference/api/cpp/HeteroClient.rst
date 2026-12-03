@@ -66,6 +66,7 @@ HeteroClient
     .. cpp:function:: Status MGetH2D(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &devBlobList, std::vector<std::string> &failKeys, int32_t subTimeoutMs)
 
         批量从数据系统主机(Host)侧获取数据并直接写入到异构设备(Device)内存中。该接口与 :cpp:func:`MSetD2H` 配合使用。
+        HCCS 模式下，``dataPlacementPolicy`` 为 ``PREFERRED_META_OWNER`` 时按 key 的元数据归属分组并发请求；其他策略将整批发给绑定 Worker。
 
         参数：
             - **keys** - 需要获取的一组key， 最多不超过10000个。key的合法字符为：英文字母（a-zA-Z）、数字以及 ``-_!@#%^*()+=:;``，最大长度为1024字节。
@@ -107,7 +108,8 @@ HeteroClient
 
     .. cpp:function:: std::shared_future<AsyncResult> AsyncMGetH2D(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &devBlobList, uint64_t subTimeoutMs)
 
-        批量将数据从系统主机(Host)异步获取到异构设备主机(Host)侧，立即返回 std::shared_future< :cpp:class:`AsyncResult` > 对象， 与 :cpp:func:`AsyncMSetD2H` 配合使用。
+        批量将数据从系统主机(Host)异步读取到异构设备(Device)内存，立即返回 std::shared_future< :cpp:class:`AsyncResult` > 对象，与 :cpp:func:`AsyncMSetD2H` 配合使用。
+        HCCS 模式下使用与 :cpp:func:`MGetH2D` 相同的数据放置策略选择 Worker。
 
         参数：
             - **keys** - 需要获取的一组key，最多不超过10000个。key的合法字符为：英文字母（a-zA-Z）、数字以及 ``-_!@#%^*()+=:;``，最大长度为1024字节。

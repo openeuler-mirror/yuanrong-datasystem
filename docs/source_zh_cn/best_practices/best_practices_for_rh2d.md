@@ -20,13 +20,13 @@ openYuanrong datasystem 支持 RH2D over P2P-Transfer RoCE（RDMA over Converged
 2. 启动 Worker、初始化 SDK 前设置类型。SDK 可在绑定 NPU 前初始化，首次设备操作才使用设备 ID。类型不匹配或所需设备、依赖不可用时返回错误，不自动改用其他传输后端。
 3. Client 进程仅使用一个 NPU device id。Worker 可配置多个 device id，每个 device 初始化一个 HIXL engine。
 4. HCCS 场景要求构建产物包含 HIXL 支持，且使用的 `cann_hixl` 需支持 `comm_resource_config.listen_port`。构建时未发现 HIXL 头文件、`libcann_hixl.so` 或 `libmetadef.so`，将无法使用 `HCCS` 链路。
-5. HCCS 下，HeteroClient 同步 `MSetD2H` 按 `data_placement_policy` 为每个 key 选 Worker，同一次调用可以同时写入本机和异机。默认策略优先本机；要按元数据归属放置，请选择 `PREFERRED_META_OWNER`。读请求由绑定 Worker 协调。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
+5. HCCS 下，HeteroClient 同步 `MSetD2H` 按 `data_placement_policy` 为每个 key 选 Worker，同一次调用可以同时写入本机和异机。默认策略优先本机；选择 `PREFERRED_META_OWNER` 可让数据与元数据优先同址，使后续读取少一次 Worker 间回源。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
 6. `HccsBufferPool`：在 Worker 的 `--ascend_hccs_buffer_pool` 与 Client 的 `DS_ASCEND_HCCS_BUFFER_POOL` 设置匹配的正数规格（如 `4:8`）。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HIXL；走 HIXL 写的源显存需预注册，读的目标显存可临时注册。
 7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 注册到所有 engine，也可只注册到分配它的 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
 8. 需要 HIXL 搬运的对象（FabricMem 全部对象、BufferPool 不走共享内存的对象）按目标 **engine endpoint** 合批，各调用一次 `TransferSync`。一次读可同时包含同机与跨机数据。`DS_HIXL_TRANSFER_THREAD_NUM` 控制 HIXL 并发线程数（默认 16，范围 1–64）。写入确认后才发布；设备完成状态不确定时停止请求、保留内存并重启 SDK，不能直接重写。
 9. 两种 HIXL 模式都要求 Worker 配置非空、无重复的 NPU 设备列表。设备或插件不可用时 Worker 不会报告就绪。
 10. 在两种 HCCS 模式下，每个 key 保存一段连续数据。`MSetD2H` 和 `MGetH2D` 分别按调用方提供的长度拼接和切分：例如可按 `[3,5]` 写入、按 `[4,4]` 读回。每个 key 的总字节数必须匹配。可通过 `GetMetaInfo` 查询已发布对象的原始写入分段。
-11. SDK 向绑定 Worker 发一次 Get。绑定 Worker 向实际持有各副本的 Worker 取回数据范围和 engine 地址，再将每个对象与它的来源一起返回。配置的 ACL 运行时需能查询 SDK 的物理设备 ID，Worker 用它选取 engine。
+11. HCCS 的同步 `MGetH2D` 和异步 `AsyncMGetH2D` 都使用客户端初始化时的 `data_placement_policy`。选择 `PREFERRED_META_OWNER` 时，SDK 按 key 的元数据归属分组，并发向各组 Worker 发 Get；选择 `PREFERRED_SAME_NODE`（默认）或 `REQUIRED_SAME_NODE` 时，整批发给绑定 Worker。例如 SDK 绑定 A、所有 key 归 B 且数据在 B 时，前者只请求 B，后者只请求 A，由 A 向 B 回源。两种方式均保留输入顺序，并向持有内存的 Worker 归还引用。此选择与 `enable_local_cache` 无关。请配套升级 SDK 和 Worker；ACL 运行时需能查询 SDK 的物理设备 ID，供 Worker 选取 engine。
 
 ## Client 无本地 Worker 的 Pipeline H2D
 
@@ -469,6 +469,17 @@ client.mget_h2d(["key"], out_data_blob_list, 60000)
 ```
 
 ## 性能测试
+
+要单独比较元数据请求时延，可在编译系统测试后运行：
+
+```bash
+DS_ASCEND_TRANSFER_TYPE=HccsBufferPool DS_ASCEND_HCCS_BUFFER_POOL=4:8 \
+  ./build/tests/st/ds_device_llt --gtest_also_run_disabled_tests \
+  --gtest_filter=BoundShmCopyTest.DISABLED_CompareHixlGetMetadataIngress
+```
+
+用例启动两个 Worker，将相同的 32 个 key 放在 B，交替测量经绑定 Worker A 回源和直接向 B 发 Get 的时延。
+每种路径预热 8 次，采样 100 次，输出 P50/P95。计时截止到收到数据范围，不包括归还引用或拷贝到设备；测试结果不是端到端带宽。
 
 在启动etcd并根据需求（共享内存大小，NPU IDs，NUMA亲和，共享内存大页，worker到worker对象数据批量获取，等）部署完worker之后，通过tests/benchmark/hetero_h2d_d2h_benchmark.py的性能测试脚本可以进行基础的性能验证。运行可以选择单client进程或多client进程场景，以及各种数据大小规格。
 

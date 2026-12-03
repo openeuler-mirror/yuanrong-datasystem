@@ -91,7 +91,7 @@ std::future<HixlTransferResult> HixlTransport::Submit(HixlTransferTask task)
     }
 }
 
-HixlTransferResult HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline)
+HixlTransferResult HixlTransport::ConsumeBatches(HixlOp op, HixlEndpointBatches &batches, HixlDeadline deadline)
 {
     std::vector<std::future<HixlTransferResult>> pending;
     pending.reserve(batches.size());
@@ -104,13 +104,16 @@ HixlTransferResult HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batche
         }
     });
     for (auto &batch : batches) {
+        batch.second.completed = false;
         pending.emplace_back(Submit({ op, batch.first, std::move(batch.second.segments), deadline,
                                       batch.second.registrationEpoch }));
     }
     HixlTransferResult batch{ Status::OK() };
+    auto endpoint = batches.begin();
     for (auto &future : pending) {
         try {
             auto result = future.get();
+            endpoint->second.completed = result.status.IsOk();
             batch.safeToRelease &= result.safeToRelease;
             if (batch.status.IsOk()) {
                 batch.status = std::move(result.status);
@@ -121,6 +124,7 @@ HixlTransferResult HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batche
                 batch.status = Status(K_RUNTIME_ERROR, e.what());
             }
         }
+        ++endpoint;
     }
     return batch;
 }

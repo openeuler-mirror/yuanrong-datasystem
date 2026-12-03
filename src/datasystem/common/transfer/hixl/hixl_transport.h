@@ -20,6 +20,7 @@ namespace transfer {
 struct HixlEndpointBatch {
     HixlSegments segments;
     uint64_t registrationEpoch = 0;
+    bool completed = false;
 };
 using HixlEndpointBatches = std::map<std::string, HixlEndpointBatch>;
 
@@ -34,7 +35,11 @@ public:
     Status UnregisterMemory(void *address);
     Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
     std::future<HixlTransferResult> Submit(HixlTransferTask task);
-    HixlTransferResult Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline);
+    HixlTransferResult Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline)
+    {
+        return ConsumeBatches(op, batches, deadline);
+    }
+    HixlTransferResult ConsumeBatches(HixlOp op, HixlEndpointBatches &batches, HixlDeadline deadline);
     bool IsQuarantined() const;
     size_t FabricMemoryBytes() const;
     uint64_t RegistrationEpoch() const;

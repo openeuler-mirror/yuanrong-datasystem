@@ -333,8 +333,12 @@ Status WorkerOcServiceGetImpl::Get(std::shared_ptr<ServerUnaryWriterReader<GetRs
     VLOG(1) << FormatString("[Get] Receive, clientId: %s, serverApiReadCost: %.3fms, inflightRemoteGet: %d", clientId,
                             timer.ElapsedMilliSecond(), inflightGauge.Get());
     std::string tenantId;
-    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(worker::Authenticate(requestAuthenticator_, req, tenantId),
-                                     "Authenticate failed.");
+    CHECK_FAIL_RETURN_STATUS(!req.routed_hixl_read() || req.has_physical_device_id(), K_INVALID,
+                             "Routed HIXL Get requires a physical device");
+    auto auth = req.routed_hixl_read()
+                    ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
+                    : worker::Authenticate(requestAuthenticator_, req, tenantId);
+    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(auth, "Authenticate failed.");
 
     int64_t subTimeout = req.sub_timeout();
     int64_t remainingUs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();

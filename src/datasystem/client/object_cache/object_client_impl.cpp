@@ -394,15 +394,16 @@ Status RunFixedWorkerQuery(int32_t timeoutMs, const std::function<Status()> &que
 
 }  // namespace
 
-ObjectClientImpl::ObjectClientImpl(const ConnectOptions &connectOptions1)
-    : hostMemoryPinManager_(std::make_shared<client::HostMemoryPinManager>()),
+ObjectClientImpl::ObjectClientImpl(const ConnectOptions &options)
+    : configuredPlacementPolicy_(static_cast<client::DataPlacementPolicy>(options.dataPlacementPolicy)),
+      hostMemoryPinManager_(std::make_shared<client::HostMemoryPinManager>()),
       shmRecoveryState_(std::make_unique<ShmRecoveryState>())
 {
     failover_ = std::make_unique<WorkerFailover>(*this);
     (void)Provider::Instance();
     intern::StringPool::InitAll(false);
     clientStateManager_ = std::make_unique<ClientStateManager>();
-    ConnectOptions connectOptions = connectOptions1;
+    ConnectOptions connectOptions = options;
     ReadOptFromEnv(connectOptions);
     ipAddress_ = HostPort(connectOptions.host, connectOptions.port);
     connectTimeoutMs_ = connectOptions.connectTimeoutMs;
@@ -412,7 +413,6 @@ ObjectClientImpl::ObjectClientImpl(const ConnectOptions &connectOptions1)
     tenantId_ = connectOptions.tenantId;
     signature_ = std::make_shared<Signature>(connectOptions.accessKey, connectOptions.secretKey);
     enableLocalCache_ = connectOptions.enableLocalCache;
-    dataPlacementPolicy_ = static_cast<client::DataPlacementPolicy>(connectOptions.dataPlacementPolicy);
     transportSignature_ = std::make_shared<Signature>(connectOptions.accessKey, connectOptions.secretKey);
     (void)authKeys_.SetClientPublicKey(connectOptions.clientPublicKey);
     (void)authKeys_.SetClientPrivateKey(connectOptions.clientPrivateKey);
@@ -654,7 +654,7 @@ Status ObjectClientImpl::ApplyRoutingWorkerSnapshot(uint64_t ringVersion,
 Status ObjectClientImpl::InitDataPlacementPolicy()
 {
     const char *policyName = nullptr;
-    switch (dataPlacementPolicy_) {
+    switch (configuredPlacementPolicy_) {
         case client::DataPlacementPolicy::PREFERRED_SAME_NODE:
             policyName = "PREFERRED_SAME_NODE";
             break;
@@ -1000,8 +1000,8 @@ Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, con
         "parallel set memcpy threshold %llu bytes, direct pipeline h2d %d, "
         "h2d pipeline thread num %d.",
         requestTimeoutMs_, connectTimeoutMs_, fastTransportMemSize_, enableLocalCache_,
-        static_cast<int>(dataPlacementPolicy_), parallismNum_, memcpyParallelThreshold_, setMemcpyParallelThreshold_,
-        enableClientDirectPipelineH2D_, clientDirectPipelineH2DThreadNum_);
+        static_cast<int>(configuredPlacementPolicy_), parallismNum_, memcpyParallelThreshold_,
+        setMemcpyParallelThreshold_, enableClientDirectPipelineH2D_, clientDirectPipelineH2DThreadNum_);
     return rc;
 }
 
@@ -1355,7 +1355,7 @@ Status ObjectClientImpl::MGetH2D(const std::vector<std::string> &objectKeys,
     access.ObjectKeysSummaryRef(objectKeys).TrackedTransportType()
         .DataSizeProvider([&devBlobList] { return CalculateDeviceBlobSize(devBlobList); });
 
-    auto rc = CheckMGetH2DInput(objectKeys, devBlobList);
+    auto rc = CheckMGetH2DInput(objectKeys, devBlobList, timeoutMs);
     if (rc.IsError()) {
         failedKeys.clear();
         access.Result(rc).Record();
@@ -1367,6 +1367,10 @@ Status ObjectClientImpl::MGetH2D(const std::vector<std::string> &objectKeys,
         failedKeys = objectKeys;
         access.Result(rc).Record();
         return rc;
+    }
+    std::optional<ApiDeadlineGuard> deadline;
+    if (transfer::UsesHixl(type)) {
+        deadline.emplace(requestTimeoutMs_);
     }
     auto status = MGetH2DImpl(objectKeys, devBlobList, timeoutMs, failedKeys, type);
     access.Result(status).Record();
@@ -1510,7 +1514,7 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
     auto access = std::make_shared<ObjectAccessRecorder>(
         AccessRecorder::Object(AccessRecorderKey::DS_HETERO_CLIENT_ASYNCMGETH2D));
 
-    auto rc = CheckMGetH2DInput(objectKeys, devBlobList);
+    auto rc = CheckMGetH2DInput(objectKeys, devBlobList, timeoutMs);
     if (rc.IsError()) {
         return MakeFailedAsyncH2DFuture(*access, rc, devBlobList, objectKeys, {});
     }
@@ -1525,10 +1529,22 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
     access->ObjectKeysSummaryRef(asyncState->objectKeys)
         .DataSizeProvider([asyncState] { return CalculateDeviceBlobSize(asyncState->devBlobList); });
     if (transfer::UsesHixl(type)) {
-        return asyncGetCopyPool_->Submit([this, asyncState, access, timeoutMs, trace = Trace::Instance().GetContext()] {
+        ApiDeadlineGuard deadline(requestTimeoutMs_);
+        return asyncGetCopyPool_->Submit([this, asyncState, access, timeoutMs, type,
+                                          trace = Trace::Instance().GetContext(),
+                                          tenant = GetRequestContext()->tenantId,
+                                          remaining = ApiDeadline::Instance().ApiRemainingUs(),
+                                          dispatch = std::chrono::steady_clock::now()] {
+            ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
             TraceGuard guard = Trace::Instance().SetTraceContext(trace);
-            auto status = BondGetWithHixlTransport(asyncState->objectKeys, asyncState->devBlobList, timeoutMs,
-                                                   asyncState->failedKeys);
+            GetRequestContext()->tenantId = tenant;
+            auto status = InitTimeoutsFromDispatch(remaining, dispatch);
+            if (status.IsOk()) {
+                status = MGetH2DImpl(asyncState->objectKeys, asyncState->devBlobList, timeoutMs,
+                                     asyncState->failedKeys, type);
+            } else {
+                asyncState->failedKeys = asyncState->objectKeys;
+            }
             access->Result(status).Record();
             return AsyncResult{ status, std::move(asyncState->failedKeys) };
         });
@@ -1584,7 +1600,7 @@ Status ObjectClientImpl::MGetH2DImpl(const std::vector<std::string> &objectKeys,
                                      std::vector<std::string> &failedKeys, transfer::AscendTransferType type)
 {
     if (transfer::UsesHixl(type)) {
-        return BondGetWithHixlTransport(objectKeys, devBlobList, timeoutMs, failedKeys);
+        return GetWithTransport(objectKeys, devBlobList, timeoutMs, failedKeys);
     }
     PerfPoint point(PerfKey::CLIENT_MGET_FROM_WORKER);
     failedKeys.clear();
@@ -1674,8 +1690,11 @@ Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data
 }
 
 Status ObjectClientImpl::CheckMGetH2DInput(const std::vector<std::string> &objectKeys,
-                                           const std::vector<DeviceBlobList> &devBlobList)
+                                           const std::vector<DeviceBlobList> &devBlobList, uint64_t timeoutMs)
 {
+    CHECK_FAIL_RETURN_STATUS(timeoutMs <= INT32_MAX, K_INVALID, "Device Get timeout exceeds signed 32-bit range");
+    CHECK_FAIL_RETURN_STATUS(Validator::IsBatchSizeUnderLimit(objectKeys.size()), K_INVALID,
+                             FormatString("The objectKeys size exceed %d.", OBJECT_KEYS_MAX_SIZE_LIMIT));
     if (objectKeys.empty() || devBlobList.empty()) {
         RETURN_STATUS(K_INVALID, FormatString("Got empty parameters : keys nums %zu, blobList nums %zu.",
                                               objectKeys.size(), devBlobList.size()));
@@ -2022,6 +2041,14 @@ Status DispatchD2HWrites(std::vector<D2HWriteGroup> &writes, const Write &run)
 }
 }  // namespace
 
+std::string ObjectClientImpl::HccsPlacementKeyPrefix(const IClientWorkerApi &bound) const
+{
+    const auto tokenTenant = std::atomic_load(&bound.tokenTenantId_);
+    const auto &requestTenant = GetRequestContext()->tenantId;
+    const auto &tenant = tokenTenant ? *tokenTenant : (requestTenant.empty() ? tenantId_ : requestTenant);
+    return tenant.empty() ? "" : tenant + K_SEPARATOR;
+}
+
 Status ObjectClientImpl::MSetD2HRouted(const std::vector<std::string> &keys,
                                        const std::vector<DeviceBlobList> &blobs, const SetParam &param,
                                        std::vector<std::string> *confirmedKeys)
@@ -2033,13 +2060,10 @@ Status ObjectClientImpl::MSetD2HRouted(const std::vector<std::string> &keys,
     auto routing = std::atomic_load(&routing_);
     RETURN_RUNTIME_ERROR_IF_NULL(routing);
     std::unordered_map<HostPort, std::vector<std::string>> groups;
-    const auto tokenTenant = std::atomic_load(&workerApi_->tokenTenantId_);
-    const auto &requestTenant = GetRequestContext()->tenantId;
-    const auto &tenant = tokenTenant ? *tokenTenant : (requestTenant.empty() ? tenantId_ : requestTenant);
     const HostPort boundWorker = workerApi_->hostPort_;
     const bool hasBoundShm = transportLayer_->HasBoundShmChannel(boundWorker);
     RETURN_IF_NOT_OK(routing->SelectWorkers(keys, dataPlacementPolicy_, client::WorkerAccessAction::HCCS_SET,
-                                            groups, {}, tenant.empty() ? "" : tenant + K_SEPARATOR,
+                                            groups, {}, HccsPlacementKeyPrefix(*workerApi_),
                                             hasBoundShm ? &boundWorker : nullptr));
     const bool useBoundShm = UseShmForHccsTransfer(boundWorker);
     if (groups.size() == 1 && useBoundShm && groups.begin()->first == boundWorker) {
@@ -6031,7 +6055,7 @@ Status ObjectClientImpl::GetFromLocalWorker(const std::vector<std::string> &obje
 }
 
 Status ObjectClientImpl::SetShmObjectBuffer(const std::string &objectKey, const GetRspPb::ObjectInfoPb &info,
-                                            uint32_t version, std::shared_ptr<Buffer> &buffer)
+                                            uint32_t version, std::shared_ptr<Buffer> &buffer, bool refAlreadyHeld)
 {
     // Validator check ids in Get(objectKeys, subTimeoutMs, buffers)
     std::shared_ptr<client::IMmapTableEntry> mmapEntry;
@@ -6044,7 +6068,9 @@ Status ObjectClientImpl::SetShmObjectBuffer(const std::string &objectKey, const 
                                            ShmKey::Intern(info.shm_id()), nullptr, std::move(mmapEntry));
 
     // Update shared memory reference count.
-    memoryRefCount_.IncreaseRef(ShmKey::Intern(info.shm_id()));
+    if (!refAlreadyHeld) {
+        memoryRefCount_.IncreaseRef(ShmKey::Intern(info.shm_id()));
+    }
     return Buffer::CreateBuffer(std::move(bufferInfo), shared_from_this(), buffer);
 }
 
@@ -7580,13 +7606,11 @@ void ObjectClientImpl::BuildTransportReadRequest(const std::vector<std::string> 
         SLOW_LOG(ERROR) << "[TransportGet][Route] Route is not ready, key count: " << objectKeys.size();
         return;
     }
-    std::unordered_map<HostPort, std::vector<std::string>> groupedKeys;
-    Status routeStatus = routing->SelectWorkers(objectKeys, client::DataPlacementPolicy::PREFERRED_META_OWNER,
-                                                client::WorkerAccessAction::GET, groupedKeys, excludedWorkers);
+    client::ReadOwnerGroups groupedKeys;
+    Status routeStatus = routing->GroupReadsByOwner(objectKeys, groupedKeys, excludedWorkers);
     if (routeStatus.GetCode() == K_NO_AVAILABLE_WORKER && !excludedWorkers.empty()) {
         // Preserve the bounded single-Worker retry when no survivor is currently routable.
-        routeStatus = routing->SelectWorkers(objectKeys, client::DataPlacementPolicy::PREFERRED_META_OWNER,
-                                             client::WorkerAccessAction::GET, groupedKeys);
+        routeStatus = routing->GroupReadsByOwner(objectKeys, groupedKeys);
     }
     if (routeStatus.IsError()) {
         std::fill(itemStatuses.begin(), itemStatuses.end(), routeStatus);
@@ -7594,23 +7618,12 @@ void ObjectClientImpl::BuildTransportReadRequest(const std::vector<std::string> 
                    << ", status: " << routeStatus.ToString();
         return;
     }
-    std::unordered_map<std::string, HostPort> metaOwners;
-    metaOwners.reserve(objectKeys.size());
-    for (const auto &group : groupedKeys) {
-        for (const auto &key : group.second) {
-            metaOwners.emplace(key, group.first);
+    request.items.resize(objectKeys.size());
+    for (const auto &[owner, slots] : groupedKeys) {
+        for (size_t i : slots) {
+            itemStatuses[i] = Status::OK();
+            request.items[i] = { i, objectKeys[i], owner };
         }
-    }
-    for (size_t i = 0; i < objectKeys.size(); ++i) {
-        auto owner = metaOwners.find(objectKeys[i]);
-        if (owner == metaOwners.end()) {
-            itemStatuses[i] = Status(K_RUNTIME_ERROR, "Batch route result is incomplete");
-            SLOW_LOG(ERROR) << "[TransportGet][Route] Route result is incomplete, key: " << objectKeys[i]
-                            << ", request index: " << i << ", status: " << itemStatuses[i].ToString();
-            continue;
-        }
-        itemStatuses[i] = Status::OK();
-        request.items.push_back({ i, objectKeys[i], owner->second });
     }
     const size_t routed = request.items.size();
     const size_t failed = objectKeys.size() >= routed ? objectKeys.size() - routed : 0;

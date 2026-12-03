@@ -134,6 +134,10 @@ void ClearClientAccessTransportKind();
 //   // Destructor automatically calls SetRequestContext(saved).
 class ScopedRequestContext {
 public:
+    // Dispatched work inherits only what the caller explicitly captures, even if the scheduler runs it inline.
+    struct IsolatedTask {};
+    explicit ScopedRequestContext(IsolatedTask);
+
     // When traceID is provided (brpc adapter extracts it from the request attachment),
     // use it directly — bypassing the unreliable brpc M:N thread_local fallback.
     // When empty (nested ScopedRequestContext in handler code, or non-adapter paths),

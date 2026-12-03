@@ -261,7 +261,11 @@ Status WorkerRpcClient::InvokeClientGet(GetReqPb &request, GetRspPb &response, s
 
     CHECK_FAIL_RETURN_STATUS(!request.client_id().empty(), K_INVALID, "WorkerOCService Get client ID is empty");
     int32_t rpcTimeout;
-    const auto timeoutRc = GetRpcTimeout(channelConfig_.timeout_ms, rpcTimeout);
+    if (request.routed_hixl_read() && request.request_timeout() == 0) {
+        request.set_request_timeout(channelConfig_.timeout_ms);
+    }
+    const int64_t budget = request.routed_hixl_read() ? request.request_timeout() : channelConfig_.timeout_ms;
+    const auto timeoutRc = GetRpcTimeout(budget, rpcTimeout);
     if (timeoutRc.IsError()) {
         return WithRpcDiag(
             timeoutRc, RpcDiagnosticInfo{ "WorkerOCService.Get", "", workerAddress_.ToString() },

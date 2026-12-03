@@ -274,6 +274,7 @@ private:
     std::shared_ptr<ThreadPool> threadPool_;
     std::string clientCommId_;
     std::unique_ptr<HixlReaderPb> hixlReader_;
+    bool routedHixlRead_ = false;
     bool hasUbGetInfo_ = false;
     UrmaRemoteAddrPb ubUrmaInfo_;
     uint64_t ubBufferSize_ = 0;

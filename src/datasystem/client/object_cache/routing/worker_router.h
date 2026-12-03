@@ -57,6 +57,8 @@ struct TokenIndex {
     std::vector<HostPort> workers;
 };
 
+using ReadOwnerGroups = std::unordered_map<HostPort, std::vector<size_t>>;
+
 class PreparedClusterTopology {
 public:
     struct ConstructionToken {
@@ -113,6 +115,9 @@ public:
                          const std::vector<HostPort> &exclude = {}, const std::string &keyPrefix = {},
                          const HostPort *confirmedLocalWorker = nullptr) const;
 
+    Status GroupReadsByOwner(const std::vector<std::string> &keys, ReadOwnerGroups &groups,
+                             const std::vector<HostPort> &exclude = {}, const std::string &keyPrefix = {}) const;
+
     // Group-level failover: one uniformly sampled available worker for a whole failed batch,
     // so a batch stays one RPC group per request while retries spread across requests.
     // The placement policy keeps its deterministic-path contract: REQUIRED_SAME_NODE samples only
@@ -162,6 +167,11 @@ private:
         std::shared_ptr<const TokenIndex> tokenIndex;
     };
     std::shared_ptr<const RingView> ringView_;
+
+    template <typename Groups, typename ValueAt>
+    Status GroupKeys(const std::vector<std::string> &keys, DataPlacementPolicy policy, WorkerAccessAction action,
+                     Groups &groups, const std::vector<HostPort> &exclude, const std::string &keyPrefix,
+                     const std::shared_ptr<const RingView> &view, ValueAt valueAt) const;
 
     bool IsWorkerAvailable(const HostPort &addr, WorkerAccessAction action) const;
     bool IsExcluded(const HostPort &addr, const std::vector<HostPort> &exclude) const;

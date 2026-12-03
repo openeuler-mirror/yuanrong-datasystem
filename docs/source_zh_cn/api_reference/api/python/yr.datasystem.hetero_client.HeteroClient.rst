@@ -17,8 +17,9 @@ yr.datasystem.hetero_client.HeteroClient
         - **secret_key** (str) - AK/SK 授权的密钥。默认值： ``""`` 。
         - **tenant_id** (str) - 租户 ID。默认值： ``""`` 。
         - **req_timeout_ms** (int) - 请求超时时间，单位为毫秒。当 req_timeout_ms<=0 时，req_timeout_ms 与 connect_timeout_ms 相同。默认值： ``0`` 。
-        - **enable_local_cache** (bool) - 只能按名称传入。控制普通对象操作是否优先使用绑定 Worker，默认为 ``True`` 。HCCS 读和异步写走绑定 Worker。
-        - **data_placement_policy** (DataPlacementPolicy) - 只能按名称传入。同步 HCCS 写按 key 选择目标 Worker，不受 ``enable_local_cache`` 影响。默认 ``PREFERRED_SAME_NODE`` 优先写同节点，无可用同机 Worker 时回退到哈希环。``REQUIRED_SAME_NODE`` 只允许同机写入，无可用同机 Worker 时返回错误。``PREFERRED_META_OWNER`` 优先写各 key 的元数据所属节点。若拓扑未提供同机候选，已建立的绑定 SHM 通道也可用于确认本机身份。FabricMem 同机传输仍使用 HiXL。
+        - **enable_local_cache** (bool) - 只能按名称传入。控制普通对象操作是否优先使用绑定 Worker，默认为 ``True`` 。不决定 HCCS 读请求的路由。异步 HCCS 写走绑定 Worker。
+        - **data_placement_policy** (DataPlacementPolicy) - 只能按名称传入，不改变传输后端。同步和异步 HCCS 读在 ``PREFERRED_META_OWNER`` 下按 key 的元数据归属分组；两个同节点策略均将整批读请求发给绑定 Worker。
+          同步 HCCS 写按 key 选择目标 Worker，不受 ``enable_local_cache`` 影响。默认 ``PREFERRED_SAME_NODE`` 优先写同节点，无可用同机 Worker 时回退到哈希环。``REQUIRED_SAME_NODE`` 只允许同机写入，无可用同机 Worker 时返回错误。``PREFERRED_META_OWNER`` 优先写各 key 的元数据所属节点。若拓扑未提供同机候选，已建立的绑定 SHM 通道也可用于确认本机身份。FabricMem 同机传输仍使用 HiXL。
         - **service_discovery** (ServiceDiscovery | CoordinatorServiceDiscovery) - 只能按名称传入。用于选择绑定 Worker，传入前须调用其 ``init()`` 方法。默认为 ``None`` ，此时须提供 ``host`` 和 ``port`` 。
 
     输出：

@@ -34,6 +34,7 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -9269,6 +9270,82 @@ TEST(HccsBoundClientTest, OnlyBufferPoolWithTheBoundShmChannelUsesLocalCopy)
     client->transportLayer_->UpdateBoundWorkerShmCapability(false);
     EXPECT_FALSE(client->UseShmForHccsTransfer(local));
 }
+
+class RecordingHixlGetApi final : public object_cache::ClientWorkerRemoteApi {
+public:
+    explicit RecordingHixlGetApi(const HostPort &worker)
+        : IClientWorkerCommonApi(worker, HeartbeatType::NO_HEARTBEAT, true, nullptr),
+          ClientWorkerRemoteApi(worker, HeartbeatType::NO_HEARTBEAT)
+    {
+    }
+
+    Status Get(const object_cache::GetParam &param, uint32_t &, GetRspPb &, std::vector<RpcMessage> &, Status *) override
+    {
+        requests.push_back(param.objectKeys);
+        device = param.hixlPhysicalDevice;
+        return Status(K_NOT_FOUND, "No objects at the bound worker");
+    }
+    std::vector<std::vector<std::string>> requests;
+    int32_t device = -1;
+};
+
+class HixlReadPlacementTest : public ::testing::TestWithParam<std::tuple<datasystem::DataPlacementPolicy, bool>> {};
+
+TEST_P(HixlReadPlacementTest, OnlyConfiguredMetadataOwnerRequiresTheRouter)
+{
+    const auto worker = MakeAddress(41);
+    ConnectOptions options;
+    options.host = worker.Host();
+    options.port = worker.Port();
+    std::tie(options.dataPlacementPolicy, options.enableLocalCache) = GetParam();
+    const bool metadataOwner = options.dataPlacementPolicy == datasystem::DataPlacementPolicy::PREFERRED_META_OWNER;
+    DsHixlApi plugin{};
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    // Warmup's temporary write-placement override must not redirect device reads.
+    client->dataPlacementPolicy_ = metadataOwner ? DataPlacementPolicy::REQUIRED_SAME_NODE
+                                                : DataPlacementPolicy::PREFERRED_META_OWNER;
+    auto api = std::make_shared<RecordingHixlGetApi>(worker);
+    client->workerApi_ = api;
+    client->listenWorker_ = std::make_shared<ListenWorker>(api, HeartbeatType::NO_HEARTBEAT);
+    client->transportLayer_ = std::make_unique<TestTransportLayer>(std::make_shared<FakeDataPlaneManager>());
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+    ASSERT_EQ(client->routing_, nullptr);
+
+    ApiDeadlineGuard deadline(1000);
+    const std::vector<std::string> keys{ "a", "b", "a" };
+    const std::vector<DeviceBlobList> blobs(keys.size(), DeviceBlobList{ {}, 0 });
+    for (auto mode : { transfer::HixlMode::FabricMem, transfer::HixlMode::BufferPool }) {
+        client->requestedAscendType_ = mode == transfer::HixlMode::FabricMem
+                                           ? transfer::AscendTransferType::HCCS_FABRIC_MEM
+                                           : transfer::AscendTransferType::HCCS_BUFFER_POOL;
+        api->ascendTransferType_.store(client->requestedAscendType_);
+        client->hixlOptions_ = transfer::HixlOptions{ mode, true, { 0 }, {}, {} };
+        const auto &config = *client->hixlOptions_;
+        constexpr int32_t physicalDevice = 3;
+        client->hixl_ = std::shared_ptr<transfer::HixlSession>(
+            new transfer::HixlSession{ config, transfer::HixlTransport(config, plugin, {}), physicalDevice });
+        api->requests.clear();
+        std::vector<std::string> failed;
+        auto rc = client->GetWithTransport(keys, blobs, 0, failed);
+        EXPECT_EQ(rc.GetCode(), metadataOwner ? K_RUNTIME_ERROR : K_NOT_FOUND);
+        EXPECT_EQ(failed, keys);
+        if (metadataOwner) {
+            EXPECT_TRUE(api->requests.empty());
+        } else {
+            ASSERT_EQ(api->requests.size(), 1u);
+            EXPECT_EQ(api->requests.front(), keys);
+            EXPECT_EQ(api->device, physicalDevice);
+        }
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(PlacementAndLocalCache, HixlReadPlacementTest,
+                         ::testing::Combine(::testing::Values(datasystem::DataPlacementPolicy::PREFERRED_SAME_NODE,
+                                                              datasystem::DataPlacementPolicy::REQUIRED_SAME_NODE,
+                                                              datasystem::DataPlacementPolicy::PREFERRED_META_OWNER),
+                                            ::testing::Bool()));
 
 TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistration)
 {

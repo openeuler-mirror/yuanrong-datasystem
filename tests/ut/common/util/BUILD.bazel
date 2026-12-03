@@ -180,6 +180,8 @@ ds_cc_test(
 ds_cc_test(
     name = "request_context_test",
     srcs = ["request_context_test.cpp"],
+    # Exercise the strong bthread trace hook, not common_log's weak standalone fallback selected by DSO order.
+    linkstatic = True,
     deps = [
         "//src/datasystem/common/flags:ds_flags",
         "//src/datasystem/common/util:request_context",

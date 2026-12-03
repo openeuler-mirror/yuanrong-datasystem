@@ -194,7 +194,9 @@
     delayed-release queue used by UB. For a writer without a registered session the SHM reference scanner claims
     outstanding targets after the write request budget expires, then starts the same grace period. The grace is an
     operational assumption awaiting device validation. Registered writers use the existing SHM reconciliation to recover a lost create or release reply; only a writer-confirmed unused allocation enters the grace period.
-    Forwarded HIXL reads use counted SHM references.
+    Routed HIXL Gets use request authentication at non-bound metadata owners and only return DMA descriptors
+    or misses there. Ordinary and bound Gets retain session authentication. Local and forwarded HIXL ranges
+    use counted SHM references on the data Worker.
     `common/object_cache/hixl_source_table.h` indexes source endpoints per Get response. A forwarded location is
     stored on the Worker's locked `ObjCacheShmUnit` only until the Get takes its snapshot via
     `GetObjEntryParams::Create`; it cannot be broadcast to another reader. On late publication a host waiter requires

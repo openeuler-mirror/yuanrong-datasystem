@@ -174,6 +174,13 @@ Status Routing::SelectWorkers(const std::vector<std::string> &keys, DataPlacemen
     return router_->SelectWorkers(keys, policy, action, groups, exclude, keyPrefix, confirmedLocalWorker);
 }
 
+Status Routing::GroupReadsByOwner(const std::vector<std::string> &keys, ReadOwnerGroups &groups,
+                                  const std::vector<HostPort> &exclude, const std::string &keyPrefix)
+{
+    CHECK_FAIL_RETURN_STATUS(initialized_.load(), K_NOT_READY, "Routing is not initialized");
+    return router_->GroupReadsByOwner(keys, groups, exclude, keyPrefix);
+}
+
 Status Routing::SelectFailoverWorker(DataPlacementPolicy policy, WorkerAccessAction action, HostPort &worker,
                                      const std::vector<HostPort> &exclude)
 {

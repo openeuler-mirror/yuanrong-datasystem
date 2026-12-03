@@ -247,6 +247,8 @@ message GetReqPb {
 
   repeated uint64 pipeline_rh2d_reqids = 14;
   oneof device { int32 physical_device_id = 15; }
+  // HIXL Get at a non-bound metadata owner: authenticate the request and return DMA descriptors, never local FDs.
+  bool routed_hixl_read = 16;
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
