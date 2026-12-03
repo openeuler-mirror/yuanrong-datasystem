@@ -41,6 +41,7 @@ class Command(BaseCommand, ParallelMixin):
         self._home_dir = ""
         self._hidden_config_path = ""
         self._timeout = self._DEFAULT_TIMEOUT
+        self._host_id_env_name = ""
 
     def add_arguments(self, parser):
         """
@@ -250,6 +251,7 @@ class Command(BaseCommand, ParallelMixin):
             numactl_opts,
             jemalloc_prof_conf,
         )
+        remote_cmd = self.build_host_id_env_prefix(node) + remote_cmd
         if use_numactl:
             self.logger.info(f"Starting with numactl command: {remote_cmd}")
         util.ssh_execute(node, user_name, private_key, f"bash -l -c {shlex.quote(remote_cmd)}")
@@ -289,6 +291,17 @@ class Command(BaseCommand, ParallelMixin):
         cmd_parts.append(base_cmd)
         return " ".join(cmd_parts)
 
+    def build_host_id_env_prefix(self, node: str) -> str:
+        """
+        Build the env prefix that exposes the node address as the worker host_id.
+        """
+        env_name = self._host_id_env_name
+        if not env_name:
+            return ""
+        # host_id must equal the client-side env value verbatim, so use the bare
+        # node address instead of the bracketed/port-qualified worker_address.
+        return f"env {env_name}={shlex.quote(node)} "
+
     def update_worker_config(self):
         """
         Update the worker configuration.
@@ -316,6 +329,17 @@ class Command(BaseCommand, ParallelMixin):
             self.logger.info(f"Modifed config - {key}")
         log_dir = config.get("log_dir", {}).get("value", "")
         self.logger.info(f"Log directory configured at: {log_dir}")
+
+        host_id_env_name = str(config.get("host_id_env_name", {}).get("value", "")).strip()
+        if host_id_env_name:
+            host_id_env_name = util.validate_no_injection(host_id_env_name)
+            # Align with the worker-side IsValidWorkerEnvKey guard so a rejected
+            # name fails fast here instead of silently degrading affinity.
+            if "=" in host_id_env_name:
+                raise ValueError(
+                    f"host_id_env_name contains an invalid character '=': {host_id_env_name}"
+                )
+        self._host_id_env_name = host_id_env_name
 
         dir_name = os.path.dirname(config_path)
         base_name = os.path.basename(config_path)

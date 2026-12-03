@@ -191,6 +191,24 @@ class CliUpTest(unittest.TestCase):
             ],
         )
 
+    def test_host_id_env_prefix_injects_bare_node_address(self):
+        self.command._host_id_env_name = "HOST_IP"
+        self.assertEqual(
+            self.command.build_host_id_env_prefix("1.2.3.4"),
+            "env HOST_IP=1.2.3.4 ",
+        )
+
+    def test_host_id_env_prefix_keeps_bare_ipv6(self):
+        self.command._host_id_env_name = "HOST_IP"
+        self.assertEqual(
+            self.command.build_host_id_env_prefix("fe80::1"),
+            "env HOST_IP=fe80::1 ",
+        )
+
+    def test_host_id_env_prefix_empty_when_env_name_unset(self):
+        self.command._host_id_env_name = ""
+        self.assertEqual(self.command.build_host_id_env_prefix("1.2.3.4"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
