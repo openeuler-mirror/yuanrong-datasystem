@@ -139,6 +139,7 @@ public:
     }
 
     ~IClientWorkerApi() = default;
+    using IClientWorkerCommonApi::ClientGetRequestTimeout;
 
     virtual std::shared_ptr<IClientWorkerApi> CloneWith(
         HostPort hostPort, HeartbeatType heartbeatType = HeartbeatType::RPC_HEARTBEAT,

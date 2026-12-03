@@ -200,6 +200,30 @@ TEST(HixlConfigurationTest, MultiCreateRequiresPairedWriteTargetsAndAnExplicitIn
     EXPECT_EQ(CheckHixlWriteTargets(HixlMode::FabricMem, rsp).GetCode(), K_NOT_SUPPORTED);
 }
 
+TEST(HixlConfigurationTest, FailedReadSlotDoesNotSubmitPartialSegmentsFromAnotherOwnerReply)
+{
+    GetRspPb reply;
+    auto *source = reply.add_hixl_sources();
+    source->set_hixl_endpoint("192.0.2.1:31000");
+    source->set_hixl_registration_epoch(1);
+    auto *item = reply.add_objects();
+    item->set_hixl_source_index(0);
+    item->mutable_hixl_region()->set_address(100);
+    item->mutable_hixl_region()->set_size(2);
+    DeviceBlobList blobs;
+    blobs.blobs = { { reinterpret_cast<void *>(1), 2 } };
+    HixlEndpointBatches batches;
+    ASSERT_TRUE(object_cache::AppendHixlRead(reply, *item, blobs, batches).IsOk());
+    source->set_hixl_registration_epoch(2);
+    blobs.blobs = { { reinterpret_cast<void *>(1), 1 }, { nullptr, 1 } };
+    EXPECT_EQ(object_cache::AppendHixlRead(reply, *item, blobs, batches).GetCode(), K_INVALID);
+    ASSERT_EQ(batches.at(source->hixl_endpoint()).segments.size(), 1u);
+    EXPECT_EQ(batches.at(source->hixl_endpoint()).registrationEpoch, 1u);
+    source->set_hixl_endpoint("192.0.2.2:31000");
+    EXPECT_EQ(object_cache::AppendHixlRead(reply, *item, blobs, batches).GetCode(), K_INVALID);
+    EXPECT_EQ(batches.size(), 1u);
+}
+
 class HixlEndpointBatchTest : public testing::Test {
 protected:
     void SetUp() override
@@ -338,6 +362,9 @@ TEST_F(HixlEndpointBatchTest, OneSyncPerTargetEngineNotPerWorkerOrBlob)
     ASSERT_TRUE(transport->Transfer(HixlOp::Read, groups, deadline).status.IsOk());
     EXPECT_EQ(engine->connects[first], 2);
     EXPECT_EQ(engine->connects[second], 1);
+    groups.at(first).segments.clear();
+    EXPECT_EQ(transport->ConsumeBatches(HixlOp::Read, groups, deadline).status.GetCode(), K_INVALID);
+    EXPECT_EQ(std::make_pair(groups.at(first).completed, groups.at(second).completed), std::make_pair(false, true));
 }
 
 TEST_F(HixlEndpointBatchTest, EachCallSuppliesItsOwnSlicesOfTheSamePayload)

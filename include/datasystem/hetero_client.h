@@ -64,7 +64,9 @@ public:
     ///     MGetH2D and MSetD2H must be used together.
     ///     If multiple memory addresses are combined and written to the host during MSetD2H, the host data
     ///     is automatically split into multiple memory addresses and written to the device in MGetH2D.
-    ///     In HCCS mode the destination lengths define the split; their sum must equal the stored byte count.
+    ///     In HCCS mode PREFERRED_META_OWNER groups reads by metadata owner; other policies use the bound Worker.
+    ///     Destination buffers and failed keys retain input order, including duplicates. The destination lengths
+    ///     define the split and must sum to the stored size.
     /// \param[in] keys Keys in the host
     /// \param[out] devBlobList Address of the HBM pointer on the device. Data read from the host key is written to
     ///     these pointers.
@@ -129,6 +131,7 @@ public:
                                                  const SetParam &setParam = {});
 
     /// @brief For device object, to async get multiple objects
+    ///     HCCS reads follow the same placement policy as MGetH2D.
     /// \param[in] keys Keys in the host. Constraint: The number of keys cannot exceed 10,000.
     /// \param[in] devBlobList Address of the HBM pointer on the device. Data read from the host key is written to
     ///     these pointers.

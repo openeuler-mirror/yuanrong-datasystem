@@ -61,7 +61,7 @@ public:
     virtual Status InvokeGetObject(GetObjectRemoteReqPb &request, GetObjectRemoteRspPb &response,
                                    std::vector<RpcMessage> &payloads);
 
-    /** @brief Invoke client-to-worker Get through WorkerOCService with a registered endpoint client ID. */
+    /** @brief Invoke session Get or an authenticated, descriptor-only HIXL Get at a metadata owner. */
     virtual Status InvokeClientGet(GetReqPb &request, GetRspPb &response, std::vector<RpcMessage> &payloads);
 
     /** @brief Sign and invoke an ordered direct object batch read on this worker. */

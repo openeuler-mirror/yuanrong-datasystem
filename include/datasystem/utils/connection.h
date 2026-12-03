@@ -52,7 +52,7 @@ struct ConnectOptions {
     std::string tenantId = "";
     // true: prefer the same-node worker and route on failure; false: route requests directly.
     bool enableLocalCache = true;
-    // Controls routed write placement, including fallback when the preferred same-node worker is unavailable.
+    // Controls routed write placement. Only PREFERRED_META_OWNER routes HCCS reads by key.
     DataPlacementPolicy dataPlacementPolicy = DataPlacementPolicy::PREFERRED_SAME_NODE;
     bool enableClientDirectPipelineH2D = false;
     int32_t clientDirectPipelineH2DThreadNum = 64;

@@ -371,16 +371,33 @@ Status WorkerRouter::SelectWorkers(const std::vector<std::string> &keys, DataPla
                                    const HostPort *confirmedLocalWorker) const
 {
     auto view = std::atomic_load(&ringView_);
-    if (keys.empty()) {
-        groups.clear();
-        return Status::OK();
-    }
     // A bound SHM channel proves locality even when the snapshot has no host IDs.
-    if (confirmedLocalWorker != nullptr && policy != DataPlacementPolicy::PREFERRED_META_OWNER
+    if (confirmedLocalWorker != nullptr && !keys.empty() && policy != DataPlacementPolicy::PREFERRED_META_OWNER
         && view->sameNodeWorkers->empty() && !IsExcluded(*confirmedLocalWorker, exclude)
         && IsWorkerAvailable(*confirmedLocalWorker, action)) {
         groups.clear();
         groups.emplace(*confirmedLocalWorker, keys);
+        return Status::OK();
+    }
+    return GroupKeys(keys, policy, action, groups, exclude, keyPrefix, view,
+                     [&keys](size_t i) -> decltype(auto) { return keys[i]; });
+}
+
+Status WorkerRouter::GroupReadsByOwner(const std::vector<std::string> &keys, ReadOwnerGroups &groups,
+                                       const std::vector<HostPort> &exclude, const std::string &keyPrefix) const
+{
+    return GroupKeys(keys, DataPlacementPolicy::PREFERRED_META_OWNER, WorkerAccessAction::GET, groups, exclude,
+                     keyPrefix, std::atomic_load(&ringView_), [](size_t i) { return i; });
+}
+
+template <typename Groups, typename ValueAt>
+Status WorkerRouter::GroupKeys(const std::vector<std::string> &keys, DataPlacementPolicy policy,
+                               WorkerAccessAction action, Groups &groups, const std::vector<HostPort> &exclude,
+                               const std::string &keyPrefix, const std::shared_ptr<const RingView> &view,
+                               ValueAt valueAt) const
+{
+    if (keys.empty()) {
+        groups.clear();
         return Status::OK();
     }
     // The failover candidate set does not depend on the key, so collect it once per batch and
@@ -390,19 +407,16 @@ Status WorkerRouter::SelectWorkers(const std::vector<std::string> &keys, DataPla
         spreadCandidates = CollectSpreadCandidates(view->tokenIndex, action, exclude);
     }
     const std::vector<HostPort> *spreadPtr = exclude.empty() ? nullptr : &spreadCandidates;
-    std::unordered_map<HostPort, std::vector<std::string>> newGroups;
+    Groups newGroups;
     std::string scopedKey = keyPrefix;
-    for (const auto &key : keys) {
+    for (size_t i = 0; i < keys.size(); ++i) {
         if (!keyPrefix.empty()) {
-            scopedKey.replace(keyPrefix.size(), std::string::npos, key);
+            scopedKey.replace(keyPrefix.size(), std::string::npos, keys[i]);
         }
         HostPort owner;
-        const auto &placementKey = keyPrefix.empty() ? key : scopedKey;
-        Status s = SelectWorkerFromView(placementKey, policy, action, owner, exclude, view, spreadPtr);
-        if (s.IsError()) {
-            return s;
-        }
-        newGroups[owner].push_back(key);
+        const auto &placementKey = keyPrefix.empty() ? keys[i] : scopedKey;
+        RETURN_IF_NOT_OK(SelectWorkerFromView(placementKey, policy, action, owner, exclude, view, spreadPtr));
+        newGroups[owner].push_back(valueAt(i));
     }
     groups = std::move(newGroups);
     return Status::OK();

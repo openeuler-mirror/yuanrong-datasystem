@@ -5,11 +5,13 @@
 #include "datasystem/client/object_cache/object_client_impl.h"
 
 #include <string_view>
+#include <tbb/parallel_for.h>
 #include "datasystem/client/object_cache/hixl_device_batch.h"
 #include "datasystem/client/object_cache/transport/data_plane/shm_connection.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/util/raii.h"
+#include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/uuid_generator.h"
@@ -149,29 +151,92 @@ Status PublishWrite(client::WorkerRpcDispatcher &rpc, const HostPort &worker,
 
 using SourceRefs = std::unordered_map<HostPort, std::vector<ShmKey>>;
 
-Status CollectDeviceReadRefs(const GetRspPb &rsp, transfer::HixlMode mode, ClientMemoryRefTable &clientRefs,
-                             SourceRefs &refs)
+void RememberReadError(Status &error, const Status &rc)
 {
+    if (rc.IsError() && (error.IsOk() || error.GetCode() == K_NOT_FOUND)) {
+        error = rc;
+    }
+}
+
+bool HasBoundShmRef(const GetRspPb::ObjectInfoPb &item, bool boundOwner)
+{
+    return boundOwner && !item.has_hixl_region() && item.store_fd() > 0 && !item.shm_id().empty();
+}
+
+Status CollectDeviceReadRefs(const GetRspPb &rsp, transfer::HixlMode mode, ClientMemoryRefTable &clientRefs,
+                             SourceRefs &refs, bool boundOwner)
+{
+    Status rc;
     std::vector<HostPort> owners(rsp.hixl_sources_size());
     for (int i = 0; i < rsp.hixl_sources_size(); ++i) {
-        RETURN_IF_NOT_OK(owners[i].ParseString(rsp.hixl_sources(i).worker_address()));
+        const auto &source = rsp.hixl_sources(i);
+        auto parsed = owners[i].ParseString(source.worker_address());
+        if (parsed.IsError()) {
+            owners[i] = HostPort{};
+        }
+        RememberReadError(rc, parsed);
+        RememberReadError(rc, CheckHixlTarget(mode, source.hixl_endpoint(), source.hixl_registration_epoch()));
     }
     for (const auto &item : rsp.objects()) {
         if (!item.has_hixl_region()) {
+            if (HasBoundShmRef(item, boundOwner)) {
+                clientRefs.IncreaseRef(ShmKey::Intern(item.shm_id()));
+            }
             continue;
         }
-        CHECK_FAIL_RETURN_STATUS(item.has_hixl_source_index() && item.hixl_source_index() < owners.size(), K_INVALID,
-                                 "Unmapped HIXL source in bound Get response");
+        const auto i = item.hixl_source_index();
+        if (!item.has_hixl_source_index() || i >= owners.size() || owners[i].Empty()) {
+            RememberReadError(rc, Status(K_INVALID, "Unmapped HIXL source in Get response"));
+            continue;  // Other recognized references in this reply must still be returned.
+        }
         if (!item.shm_id().empty()) {
-            auto &ids = refs[owners[item.hixl_source_index()]];
+            auto &ids = refs[owners[i]];
             ids.emplace_back(ShmKey::Intern(item.shm_id()));
             clientRefs.IncreaseRef(ids.back());
         }
     }
-    for (const auto &source : rsp.hixl_sources()) {
-        RETURN_IF_NOT_OK(CheckHixlTarget(mode, source.hixl_endpoint(), source.hixl_registration_epoch()));
+    return rc;
+}
+
+struct HixlReadGroup {
+    HixlReadGroup(const HostPort &owner, size_t count) : owner(owner), count(count) {}
+    HixlReadGroup(const HostPort &owner, const std::vector<size_t> &slots)
+        : owner(owner), count(slots.size()), slots_(slots.data()) {}
+
+    // Bound reads use wire positions directly; routed reads borrow the slot array until the response is staged.
+    size_t InputSlot(size_t i) const { return slots_ ? slots_[i] : i; }
+
+    HostPort owner;
+    const size_t count;
+    GetRspPb response;
+    SourceRefs refs;
+    uint32_t version = 0;
+    Status status;
+
+private:
+    const size_t *slots_ = nullptr;
+};
+
+template <typename Fetch>
+void FetchReadGroups(std::vector<HixlReadGroup> &groups, const std::string &tenant, Fetch fetch)
+{
+    if (groups.size() == 1) {
+        groups.front().status = fetch(groups.front());
+        return;
     }
-    return Status::OK();
+    const auto trace = Trace::Instance().GetContext();
+    const auto dispatch = std::chrono::steady_clock::now();
+    const auto remaining = ApiDeadline::Instance().ApiRemainingUs();
+    tbb::parallel_for(size_t{ 0 }, groups.size(), [&](size_t i) {
+        ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
+        TraceGuard traceGuard = Trace::Instance().SetTraceContext(trace);
+        GetRequestContext()->tenantId = tenant;
+        auto &group = groups[i];
+        group.status = InitTimeoutsFromDispatch(remaining, dispatch);
+        if (group.status.IsOk()) {
+            group.status = fetch(group);
+        }
+    });
 }
 }  // namespace
 
@@ -203,8 +268,6 @@ bool ObjectClientImpl::UseShmForHccsTransfer(const HostPort &worker) const
     return hixlOptions_->mode == transfer::HixlMode::BufferPool && transportLayer_->HasBoundShmChannel(worker);
 }
 
-// A future TransferEngine will dispatch SHM, UB, TCP and HIXL for both reads and writes.
-// Until then the bound-worker device paths below use HixlTransport directly for HIXL transfers.
 Status ObjectClientImpl::BondSetWithHixlTransport(const std::vector<std::string> &keys,
                                                   const std::vector<DeviceBlobList> &blobs, const SetParam &param,
                                                   std::vector<std::string> *confirmed)
@@ -270,104 +333,270 @@ Status ObjectClientImpl::WriteHccsGroup(const HostPort &worker, const std::vecto
     return rc;
 }
 
+struct ObjectClientImpl::HixlReadBatch {
+    HixlReadBatch(ObjectClientImpl &client, const std::vector<std::string> &keys,
+                  const std::vector<DeviceBlobList> &blobs)
+        : client(client), keys(keys), blobs(blobs), buffers(keys.size()), paths(keys.size()),
+          shutdownGuard(client.shutdownMux_)
+    {
+    }
+
+    bool shmCopied = false;
+    ObjectClientImpl &client;
+    const std::vector<std::string> &keys;
+    const std::vector<DeviceBlobList> &blobs;
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    std::vector<const bool *> paths;  // Points to shmCopied or a stable endpoint batch until Copy() joins.
+    // Buffer destruction takes shutdownMux_; release this guard before destroying buffers.
+    std::shared_lock<std::shared_timed_mutex> shutdownGuard;
+    std::shared_ptr<IClientWorkerApi> api;
+    std::unique_ptr<Raii> invocation;
+    Status boundStatus;
+    int32_t device = -1;
+    std::shared_ptr<client::WorkerRpcDispatcher> rpc;
+    client::TransportRequestContext context;
+    transfer::HixlEndpointBatches remote;
+    std::vector<H2DObjectView> local;
+    SourceRefs refs;
+    std::vector<ShmKey> unreadShm;
+    Status firstError;
+    bool safeToRelease = true;
+
+    Status StageItem(const HixlReadGroup &group, int i, bool allowShm)
+    {
+        const auto &item = group.response.objects(i);
+        const size_t slot = group.InputSlot(i);
+        CHECK_FAIL_RETURN_STATUS(item.object_index() == static_cast<uint32_t>(i), K_INVALID, "Invalid device Get slot");
+        if (item.has_hixl_region()) {
+            RETURN_IF_NOT_OK(AppendHixlRead(group.response, item, blobs[slot], remote));
+            paths[slot] = &remote.at(group.response.hixl_sources(item.hixl_source_index()).hixl_endpoint()).completed;
+        } else if (item.store_fd() != -1) {
+            CHECK_FAIL_RETURN_STATUS(allowShm, K_INVALID, "Unexpected device Get SHM result");
+            RETURN_IF_NOT_OK(client::ValidateGetShmObject(item));
+            auto &buffer = buffers[slot];
+            RETURN_IF_NOT_OK(client.SetShmObjectBuffer(keys[slot], item, group.version, buffer, true));
+            RETURN_IF_NOT_OK(buffer->CheckDeprecated());
+            local.push_back({ &blobs[slot], buffer.get(), slot });
+            paths[slot] = &shmCopied;
+        }
+        return Status::OK();
+    }
+
+    void StageGroup(HixlReadGroup &group)
+    {
+        refs.merge(group.refs);
+        for (const auto &[owner, ids] : group.refs) {
+            auto &all = refs.at(owner);
+            all.insert(all.end(), ids.begin(), ids.end());
+        }
+        RememberReadError(firstError, group.status);
+        const bool boundShm = group.owner == api->hostPort_ && api->IsShmEnable();
+        for (int i = 0; i < group.response.objects_size(); ++i) {
+            if (group.status.IsOk()) {
+                auto rc = StageItem(group, i, boundShm && client.hixlOptions_->mode == transfer::HixlMode::BufferPool);
+                if (rc.IsOk()) {
+                    continue;
+                }
+                RememberReadError(firstError, rc);
+            }
+            const auto &item = group.response.objects(i);
+            const bool owned = static_cast<size_t>(i) < group.count && buffers[group.InputSlot(i)];
+            if (!owned && HasBoundShmRef(item, group.owner == api->hostPort_)) {
+                // No Buffer took this SHM reference. Balance it just as a mapped and immediately dropped Buffer.
+                auto id = ShmKey::Intern(item.shm_id());
+                if (client.memoryRefCount_.DecreaseRef(id)) {
+                    unreadShm.emplace_back(std::move(id));
+                }
+            }
+        }
+        const auto &error = group.response.last_rc();
+        RememberReadError(firstError, Status(static_cast<StatusCode>(error.error_code()), error.error_msg()));
+    }
+
+    ~HixlReadBatch()
+    {
+        if (!unreadShm.empty()) {
+            ReturnWorkerReferences(context, *rpc, api->hostPort_, unreadShm);
+        }
+        if (safeToRelease) {
+            for (const auto &[owner, ids] : refs) {
+                ReturnWorkerReferences(context, *rpc, owner, ids);
+                DropClientReferences(client.memoryRefCount_, ids);
+            }
+        }
+    }
+
+    Status Prepare();
+    Status Fetch(HixlReadGroup &group, int64_t subTimeout) const;
+    Status Copy(std::vector<std::string> &failed);
+};
+
+Status ObjectClientImpl::GetWithTransport(const std::vector<std::string> &keys,
+                                          const std::vector<DeviceBlobList> &blobs, uint64_t timeoutMs,
+                                          std::vector<std::string> &failed)
+{
+    auto rc = configuredPlacementPolicy_ == client::DataPlacementPolicy::PREFERRED_META_OWNER
+                  ? RouteGetWithHixlTransport(keys, blobs, timeoutMs, failed)
+                  : BondGetWithHixlTransport(keys, blobs, timeoutMs, failed);
+    if (rc.IsError()) {
+        failed = keys;
+    }
+    return rc;
+}
+
+Status ObjectClientImpl::HixlReadBatch::Prepare()
+{
+    RETURN_IF_NOT_OK(client.IsClientReady());
+    RETURN_RUNTIME_ERROR_IF_NULL(client.transportLayer_);
+    RETURN_IF_NOT_OK(client.CheckValidObjectKeyVector(keys));
+    CHECK_FAIL_RETURN_STATUS(!blobs.empty() && blobs.size() == keys.size(), K_INVALID, "Invalid HCCS read batch");
+    for (const auto &object : blobs) {
+        CHECK_FAIL_RETURN_STATUS(object.deviceIdx == blobs.front().deviceIdx, K_INVALID, "Mixed HCCS read devices");
+    }
+    boundStatus = client.GetAvailableWorkerApi(api, invocation);
+    RETURN_RUNTIME_ERROR_IF_NULL(api);
+    CHECK_FAIL_RETURN_STATUS(api->ascendTransferType_.load() == client.requestedAscendType_, K_NOT_SUPPORTED,
+                             "Bound worker Ascend transfer type changed before device read");
+    auto session = std::atomic_load(&client.hixl_);
+    RETURN_IF_NOT_OK(client.CheckHccsDevice(session, blobs.front().deviceIdx));
+    if (session) {
+        device = session->physicalDevice;
+    } else {
+        RETURN_IF_NOT_OK(transfer::ClientPhysicalDevice(blobs.front().deviceIdx, device));
+    }
+    rpc = client.transportLayer_->GetRpcDispatcher();
+    RETURN_RUNTIME_ERROR_IF_NULL(rpc);
+    context = client.BuildTransportRequestContext();
+    return Status::OK();
+}
+
+Status ObjectClientImpl::HixlReadBatch::Fetch(HixlReadGroup &group, int64_t subTimeout) const
+{
+    const auto remaining = TimeoutDuration::CeilUsToMs(ApiDeadline::Instance().ApiRemainingUs());
+    CHECK_FAIL_RETURN_STATUS(remaining > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL Get deadline exceeded");
+    subTimeout = std::min(subTimeout, remaining);
+    std::vector<RpcMessage> payloads;
+    if (group.owner == api->hostPort_) {
+        RETURN_IF_NOT_OK(boundStatus);
+        std::vector<std::string> subset;
+        if (group.count != keys.size()) {
+            subset.reserve(group.count);
+            for (size_t i = 0; i < group.count; ++i) {
+                subset.push_back(keys[group.InputSlot(i)]);
+            }
+        }
+        GetParam param{ .objectKeys = subset.empty() ? keys : subset, .subTimeoutMs = subTimeout,
+                        .readParams = {}, .queryL2Cache = false, .hixlPhysicalDevice = device };
+        group.status = api->Get(param, group.version, group.response, payloads);
+    } else {
+        GetReqPb req;
+        req.set_routed_hixl_read(true);
+        req.set_physical_device_id(device);
+        req.set_client_id(context.clientId);
+        req.set_token(context.token);
+        req.set_tenant_id(context.tenantId);
+        req.set_return_object_index(true);
+        req.set_no_query_l2cache(true);
+        req.set_request_timeout(remaining);
+        req.set_sub_timeout(IClientWorkerApi::ClientGetRequestTimeout(static_cast<int32_t>(subTimeout)));
+        req.mutable_object_keys()->Reserve(group.count);
+        for (size_t i = 0; i < group.count; ++i) {
+            req.add_object_keys(keys[group.InputSlot(i)]);
+        }
+        auto attempt = rpc->Invoke(group.owner, "Get", [&](client::WorkerRpcClient &c) {
+            return c.InvokeClientGet(req, group.response, payloads);
+        });
+        if (attempt.executionState == client::RpcExecutionState::NOT_SENT && boundStatus.IsOk()) {
+            client.HandleMetadataOwnerFailure(group.owner, attempt.status);
+            group.owner = api->hostPort_;
+            return Fetch(group, subTimeout);
+        }
+        group.status = std::move(attempt.status);
+    }
+    auto refsRc = CollectDeviceReadRefs(group.response, client.hixlOptions_->mode, client.memoryRefCount_,
+                                        group.refs, group.owner == api->hostPort_);
+    RETURN_IF_NOT_OK(group.status.IsError() ? group.status : refsRc);
+    CHECK_FAIL_RETURN_STATUS(payloads.empty() && group.response.payload_info().empty()
+                                 && static_cast<size_t>(group.response.objects_size()) == group.count,
+                             K_INVALID, "Unexpected device Get response");
+    return Status::OK();
+}
+
 Status ObjectClientImpl::BondGetWithHixlTransport(const std::vector<std::string> &keys,
                                                   const std::vector<DeviceBlobList> &blobs, uint64_t timeoutMs,
                                                   std::vector<std::string> &failed)
 {
-    // Buffer destruction takes shutdownMux_; destroy mapped SHM results after dropping the read guard.
-    std::vector<std::shared_ptr<Buffer>> buffers(keys.size());
-    std::shared_lock<std::shared_timed_mutex> guard(shutdownMux_);
-    RETURN_IF_NOT_OK(IsClientReady());
-    RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
-    failed = keys;
-    RETURN_IF_NOT_OK(CheckValidObjectKeyVector(keys));
-    const bool validSize = !blobs.empty() && keys.size() == blobs.size();
-    CHECK_FAIL_RETURN_STATUS(validSize && Validator::IsBatchSizeUnderLimit(keys.size()) && timeoutMs <= INT32_MAX,
-                             K_INVALID, "Invalid HCCS read batch");
-    for (const auto &object : blobs) {
-        CHECK_FAIL_RETURN_STATUS(object.deviceIdx == blobs.front().deviceIdx, K_INVALID, "Mixed HCCS read devices");
-    }
-    ApiDeadlineGuard deadline(std::max<int64_t>(requestTimeoutMs_, timeoutMs));
-    std::shared_ptr<IClientWorkerApi> api;
-    std::unique_ptr<Raii> invocation;
-    RETURN_IF_NOT_OK(GetAvailableWorkerApi(api, invocation));
-    CHECK_FAIL_RETURN_STATUS(api->ascendTransferType_.load() == requestedAscendType_, K_NOT_SUPPORTED,
-                             "Bound worker Ascend transfer type changed before device read");
-    auto session = std::atomic_load(&hixl_);
-    RETURN_IF_NOT_OK(CheckHccsDevice(session, blobs.front().deviceIdx));
-    GetParam param{ .objectKeys = keys, .subTimeoutMs = static_cast<int64_t>(timeoutMs),
-                    .readParams = {}, .queryL2Cache = false };
-    if (session) {
-        param.hixlPhysicalDevice = session->physicalDevice;
-    } else {
-        RETURN_IF_NOT_OK(transfer::ClientPhysicalDevice(blobs.front().deviceIdx, param.hixlPhysicalDevice));
-    }
-    auto rpc = transportLayer_->GetRpcDispatcher();
-    RETURN_RUNTIME_ERROR_IF_NULL(rpc);
-    auto context = BuildTransportRequestContext();
-    HixlReadResult result;
-    RETURN_IF_NOT_OK(api->Get(param, result.version, result.response, result.payload));
-    SourceRefs refs;
-    Raii release([&] {
-        if (result.safeToRelease) {
-            for (const auto &[worker, ids] : refs) {
-                ReturnWorkerReferences(context, *rpc, worker, ids);
-                DropClientReferences(memoryRefCount_, ids);
-            }
-        }
-    });
-    RETURN_IF_NOT_OK(CollectDeviceReadRefs(result.response, hixlOptions_->mode, memoryRefCount_, refs));
-    return CopyHixlReadResult(keys, blobs, *api, result, buffers, failed);
+    HixlReadBatch batch(*this, keys, blobs);
+    RETURN_IF_NOT_OK(batch.Prepare());
+    HixlReadGroup group(batch.api->hostPort_, keys.size());
+    group.status = batch.Fetch(group, timeoutMs);
+    batch.StageGroup(group);
+    return batch.Copy(failed);
 }
 
-Status ObjectClientImpl::CopyHixlReadResult(const std::vector<std::string> &keys,
-                                            const std::vector<DeviceBlobList> &blobs, const IClientWorkerApi &api,
-                                            HixlReadResult &result, std::vector<std::shared_ptr<Buffer>> &buffers,
-                                            std::vector<std::string> &failed)
+Status ObjectClientImpl::RouteGetWithHixlTransport(const std::vector<std::string> &keys,
+                                                   const std::vector<DeviceBlobList> &blobs, uint64_t timeoutMs,
+                                                   std::vector<std::string> &failed)
 {
-    const auto &rsp = result.response;
-    const bool hasPayload = !result.payload.empty() || !rsp.payload_info().empty();
-    CHECK_FAIL_RETURN_STATUS(static_cast<size_t>(rsp.objects_size()) == keys.size() && !hasPayload,
-                             K_INVALID, "Unexpected device Get response");
-    transfer::HixlEndpointBatches batches;
-    std::vector<H2DObjectView> local;
-    std::vector<std::string> missing;
-    for (int slot = 0; slot < rsp.objects_size(); ++slot) {
-        const auto &item = rsp.objects(slot);
-        CHECK_FAIL_RETURN_STATUS(item.object_index() == static_cast<uint32_t>(slot), K_INVALID,
-                                 "Invalid device Get slot");
-        if (item.has_hixl_region()) {
-            RETURN_IF_NOT_OK(AppendHixlRead(rsp, item, blobs[slot], batches));
-        } else if (item.store_fd() == -1) {
-            missing.push_back(keys[slot]);
-        } else {
-            CHECK_FAIL_RETURN_STATUS(hixlOptions_->mode == transfer::HixlMode::BufferPool && api.IsShmEnable(),
-                                     K_INVALID, "Unexpected device Get SHM result");
-            RETURN_IF_NOT_OK(client::ValidateGetShmObject(item));
-            auto &buffer = buffers[slot];
-            RETURN_IF_NOT_OK(SetShmObjectBuffer(keys[slot], item, result.version, buffer));
-            RETURN_IF_NOT_OK(buffer->CheckDeprecated());
-            local.push_back({ &blobs[slot], buffer.get(), static_cast<size_t>(slot) });
+    HixlReadBatch batch(*this, keys, blobs);
+    RETURN_IF_NOT_OK(batch.Prepare());
+    auto routing = std::atomic_load(&routing_);
+    RETURN_RUNTIME_ERROR_IF_NULL(routing);
+    client::ReadOwnerGroups owners;
+    RETURN_IF_NOT_OK(routing->GroupReadsByOwner(keys, owners, {}, HccsPlacementKeyPrefix(*batch.api)));
+    std::vector<HixlReadGroup> groups;
+    groups.reserve(owners.size());
+    for (const auto &[owner, slots] : owners) {
+        groups.emplace_back(owner, slots);
+    }
+    FetchReadGroups(groups, batch.context.tenantId, [&](HixlReadGroup &group) {
+        return batch.Fetch(group, timeoutMs);
+    });
+    for (auto &group : groups) {
+        if (group.status.IsError()) {
+            HandleMetadataOwnerFailure(group.owner, group.status);
+        }
+        batch.StageGroup(group);
+    }
+    return batch.Copy(failed);
+}
+
+Status ObjectClientImpl::HixlReadBatch::Copy(std::vector<std::string> &failed)
+{
+    Status localRc;
+    Status remoteRc;
+    if (!local.empty()) {
+        localRc = client.devOcImpl_->MemCopyBetweenDevAndHost(local, api->enableHugeTlb_,
+                                                              HostBufferLayout::CONTIGUOUS);
+        shmCopied = localRc.IsOk();
+    }
+    if (!remote.empty()) {
+        remoteRc = client.InitClientHixl(blobs.front().deviceIdx);
+        if (remoteRc.IsOk()) {
+            safeToRelease = false;
+            auto session = std::atomic_load(&client.hixl_);
+            auto read = session->transport.ConsumeBatches(transfer::HixlOp::Read, remote, Deadline());
+            safeToRelease = read.safeToRelease;
+            remoteRc = std::move(read.status);
+            AccessTransportTracker::Record(AccessTransportKind::HIXL);
+            if (!safeToRelease) {
+                return remoteRc;  // Uncertain DMA completion must not be masked by a successful SHM copy.
+            }
         }
     }
-    if (missing.size() == keys.size()) {
-        RETURN_IF_NOT_OK(Status(static_cast<StatusCode>(rsp.last_rc().error_code()), rsp.last_rc().error_msg()));
-        RETURN_STATUS(K_NOT_FOUND, "No device object available");
+    std::vector<std::string> missing;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (!paths[i] || !*paths[i]) {
+            missing.push_back(keys[i]);
+        }
     }
-    if (!local.empty()) {
-        RETURN_IF_NOT_OK(devOcImpl_->MemCopyBetweenDevAndHost(local, api.enableHugeTlb_, HostBufferLayout::CONTIGUOUS));
+    if (missing.size() != keys.size()) {
+        failed = std::move(missing);
+        return Status::OK();
     }
-    if (!batches.empty()) {
-        RETURN_IF_NOT_OK(InitClientHixl(blobs.front().deviceIdx));
-        auto session = std::atomic_load(&hixl_);
-        result.safeToRelease = false;
-        auto read = session->transport.Transfer(transfer::HixlOp::Read, std::move(batches), Deadline());
-        result.safeToRelease = read.safeToRelease;
-        RETURN_IF_NOT_OK(read.status);
-        AccessTransportTracker::Record(AccessTransportKind::HIXL);
-    }
-    failed = std::move(missing);
-    return Status::OK();
+    RETURN_IF_NOT_OK(localRc);
+    RETURN_IF_NOT_OK(remoteRc);
+    return firstError.IsError() ? firstError : Status(K_NOT_FOUND, "No device object available");
 }
 }  // namespace object_cache
 }  // namespace datasystem

@@ -132,6 +132,13 @@ void SetRequestContext(RequestContext* ctx)
     bthread_setspecific(g_requestContextKey, ctx);
 }
 
+ScopedRequestContext::ScopedRequestContext(IsolatedTask)
+{
+    InitRequestContext();
+    saved_ = static_cast<RequestContext *>(bthread_getspecific(g_requestContextKey));
+    SetRequestContext(&ctx_);
+}
+
 RequestContext* GetActiveRequestContext()
 {
     if (g_requestContextKey == INVALID_BTHREAD_KEY) {

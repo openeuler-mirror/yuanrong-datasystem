@@ -85,6 +85,7 @@ Status GetRequest::Init(const std::string &tenantId, const GetReqPb &req,
     noQueryL2Cache_ = req.no_query_l2cache();
     enableReturnObjectIndex_ = req.return_object_index();
     clientCommId_ = req.comm_id();
+    routedHixlRead_ = req.routed_hixl_read();
     if (req.has_physical_device_id()) {
         CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested(), K_NOT_SUPPORTED, "Worker is not configured for HIXL");
         const bool hasOtherTransport = !req.comm_id().empty() || req.has_urma_info()
@@ -531,14 +532,14 @@ Status GetRequest::AddHixlObjectToResponse(size_t index, GetObjEntryParams &para
 Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::vector<RpcMessage> &payloads,
                                      std::map<std::string, uint64_t> &needDeleteObjects)
 {
-    bool shmEnabled = worker::ClientManager::Instance().ClientShmEnabled(clientId_);
+    bool shmEnabled = !routedHixlRead_ && worker::ClientManager::Instance().ClientShmEnabled(clientId_);
     bool useUbGet = IsUrmaEnabled() && !shmEnabled && hasUbGetInfo_;
     uint64_t ubWriteOffset = 0;
     const bool traceEnabled = ShouldCollectLatencyTrace(GetServerLatencyTraceConfig());
 
     if (!rawObjectKeys_.empty()) {
         resp.mutable_objects()->Reserve(static_cast<int>(rawObjectKeys_.size()));
-        if (!shmEnabled) {
+        if (!shmEnabled && !hixlReader_) {
             resp.mutable_payload_info()->Reserve(static_cast<int>(rawObjectKeys_.size()));
         }
     }

@@ -704,6 +704,7 @@ private:
                                      SetRouteContext &routeContext);
 
     client::TransportRequestContext BuildTransportRequestContext() const;
+    std::string HccsPlacementKeyPrefix(const IClientWorkerApi &bound) const;
 
     Status PublishRoutedBuffer(const std::shared_ptr<ObjectBufferInfo> &bufferInfo,
                                const std::unordered_set<std::string> &nestedObjectKeys);
@@ -760,7 +761,7 @@ private:
      * @brief Validate MGetH2D input arguments.
      */
     Status CheckMGetH2DInput(const std::vector<std::string> &objectKeys,
-                             const std::vector<DeviceBlobList> &devBlobList);
+                             const std::vector<DeviceBlobList> &devBlobList, uint64_t timeoutMs);
 
     /**
      * @brief Release device memory regions pre-registered by this client.
@@ -1109,17 +1110,13 @@ private:
                                  MemcpyKind direction = MemcpyKind::HOST_TO_DEVICE);
     Status InitClientHixl(int32_t device);
     bool UseShmForHccsTransfer(const HostPort &worker) const;
-    struct HixlReadResult {
-        GetRspPb response;
-        std::vector<RpcMessage> payload;
-        uint32_t version = 0;
-        bool safeToRelease = true;
-    };
-    Status CopyHixlReadResult(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
-                              const IClientWorkerApi &api, HixlReadResult &result,
-                              std::vector<std::shared_ptr<Buffer>> &buffers, std::vector<std::string> &failed);
+    struct HixlReadBatch;
+    Status GetWithTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                            uint64_t timeoutMs, std::vector<std::string> &failed);
     Status BondGetWithHixlTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
                                     uint64_t timeoutMs, std::vector<std::string> &failed);
+    Status RouteGetWithHixlTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                                     uint64_t timeoutMs, std::vector<std::string> &failed);
     Status BondSetWithHixlTransport(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
                                     const SetParam &param, std::vector<std::string> *confirmed);
     Status MSetD2HRouted(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
@@ -1265,7 +1262,7 @@ private:
                                   std::vector<std::shared_ptr<Buffer>> &buffers, bool queryL2Cache,
                                   bool isRH2DSupported, int32_t requestTimeoutMs, bool traceEnabled);
     Status SetShmObjectBuffer(const std::string &objectKey, const GetRspPb::ObjectInfoPb &info, uint32_t version,
-                              std::shared_ptr<Buffer> &buffer);
+                              std::shared_ptr<Buffer> &buffer, bool refAlreadyHeld = false);
     static std::shared_ptr<ObjectBufferInfo> MakeObjectBufferInfo(
         const std::string &objectKey, uint8_t *pointer, uint64_t size, uint64_t metaSize, const FullParam &param,
         uint32_t version, const ShmKey &shmId = {}, const std::shared_ptr<RpcMessage> &payloadPointer = nullptr,
@@ -1446,7 +1443,9 @@ private:
     SensitiveValue token_;
     std::string tenantId_;
     bool enableLocalCache_ = true;
-    client::DataPlacementPolicy dataPlacementPolicy_ = client::DataPlacementPolicy::PREFERRED_SAME_NODE;
+    const client::DataPlacementPolicy configuredPlacementPolicy_;
+    // Synthetic Set requests temporarily override the write policy during connection warmup.
+    client::DataPlacementPolicy dataPlacementPolicy_ = configuredPlacementPolicy_;
     std::shared_ptr<Signature> signature_{ nullptr };
     std::shared_ptr<IClientWorkerApi> workerApi_;
     // One pin queue, one deferred-unmap queue, and one operation mutex for every Worker connection

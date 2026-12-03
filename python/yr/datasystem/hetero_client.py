@@ -129,9 +129,11 @@ class HeteroClient:
             tenant_id(str): The tenant ID.
             req_timeout_ms(int): The timeout of request, when req_timeout_ms<=0, req_timeout_ms is the same with
             connect_timeout_ms.
-            enable_local_cache(bool): Prefer the bound worker for ordinary object operations. HCCS device reads use
-                the bound worker.
-            data_placement_policy(DataPlacementPolicy): Select the target Worker per key for synchronous HCCS writes.
+            enable_local_cache(bool): Prefer the bound worker for ordinary object operations. Does not select the
+                HCCS read path.
+            data_placement_policy(DataPlacementPolicy): Select the target worker per key for synchronous HCCS writes.
+                For synchronous and asynchronous HCCS reads, PREFERRED_META_OWNER groups keys by metadata owner;
+                both same-node policies send the whole batch to the bound worker.
             service_discovery(ServiceDiscovery|CoordinatorServiceDiscovery): Initialized discovery instance used to
                 select the bound Worker. Host and port can be omitted when discovery is supplied.
 

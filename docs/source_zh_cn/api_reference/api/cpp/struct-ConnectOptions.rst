@@ -5,7 +5,7 @@ ConnectOptions
 
     写入数据放置策略。``PREFERRED_SAME_NODE`` 优先同节点 Worker，
     ``REQUIRED_SAME_NODE`` 只允许同节点 Worker，``PREFERRED_META_OWNER``
-    优先 metadata owner。该枚举不改变 Get/MGet 的 metadata owner 查询协议。
+    优先 metadata owner。它不改变普通对象 Get/MGet 的查询协议，但决定 HCCS 设备读请求发给哪个 Worker。
 
 .. cpp:class:: ConnectOptions
 
@@ -78,7 +78,8 @@ ConnectOptions
 
         ``enableLocalCache=false`` 时 Set/MSet 使用的数据放置策略。该配置按客户端实例生效，
         默认值为 ``PREFERRED_SAME_NODE``，不受同一进程中其他 ``KVClient`` 的初始化顺序影响。
-        该配置不改变 Get/MGet 的 metadata owner 路由和传输行为。
+        对 HCCS 的 ``MGetH2D`` 和 ``AsyncMGetH2D``，只有 ``PREFERRED_META_OWNER`` 按 key 的元数据归属路由；
+        两个同节点策略均由绑定 Worker 处理整批请求，与 ``enableLocalCache`` 无关。
 
     .. cpp:member:: bool enableClientDirectPipelineH2D = false;
 

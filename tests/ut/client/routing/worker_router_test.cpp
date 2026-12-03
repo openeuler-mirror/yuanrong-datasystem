@@ -531,6 +531,34 @@ TEST_F(RoutingTest, TestSelectWorkersFailureDoesNotMutateOutput)
     EXPECT_EQ(groups.at(existing), std::vector<std::string>{ "existing" });
 }
 
+TEST_F(RoutingTest, GroupReadsByOwnerPreservesSlotsAcrossWorkersAndDuplicateKeys)
+{
+    auto router = CreateRouter("host-a");
+    DS_ASSERT_OK(UpdateHashRing(router, BuildRing(), BuildHostIdMap()));
+    std::vector<std::string> keys;
+    const std::string prefix = "tenant$";
+    client::ReadOwnerGroups expected;
+    for (size_t i = 0; i < 128; ++i) {
+        auto key = "read_" + std::to_string(i % 16);
+        HostPort owner;
+        DS_ASSERT_OK(router->SelectWorker(prefix + key, client::DataPlacementPolicy::PREFERRED_META_OWNER,
+                                          client::WorkerAccessAction::HCCS_SET, owner));
+        expected[owner].push_back(i);
+        keys.emplace_back(std::move(key));
+    }
+    ASSERT_EQ(expected.size(), 2u);
+    client::ReadOwnerGroups groups;
+    DS_ASSERT_OK(router->GroupReadsByOwner(keys, groups));
+    EXPECT_NE(groups, expected);
+    DS_ASSERT_OK(router->GroupReadsByOwner(keys, groups, {}, prefix));
+    EXPECT_EQ(groups, expected);
+    const auto excluded = groups.begin()->first;
+    DS_ASSERT_OK(router->GroupReadsByOwner(keys, groups, { excluded }, prefix));
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_NE(groups.begin()->first, excluded);
+    EXPECT_EQ(groups.begin()->second.size(), keys.size());
+}
+
 TEST_F(RoutingTest, TestSelectWorkersEmptyInputClearsOutput)
 {
     auto router = CreateRouter();

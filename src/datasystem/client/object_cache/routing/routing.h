@@ -82,6 +82,9 @@ public:
                          const std::vector<HostPort> &exclude = {}, const std::string &keyPrefix = {},
                          const HostPort *confirmedLocalWorker = nullptr);
 
+    Status GroupReadsByOwner(const std::vector<std::string> &keys, ReadOwnerGroups &groups,
+                             const std::vector<HostPort> &exclude = {}, const std::string &keyPrefix = {});
+
     // Group-level failover: one uniformly sampled available worker for a whole failed batch,
     // so a batch stays one RPC group per request while retries spread across requests.
     // The placement policy keeps its deterministic-path contract: REQUIRED_SAME_NODE samples only
