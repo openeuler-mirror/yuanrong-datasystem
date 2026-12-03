@@ -1468,7 +1468,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 | etcd_password | string | `""` | 否 | ETCD鉴权密码。仅在ETCD开启用户名/密码鉴权时需要配置 |
 | etcd_passphrase_path | string | `""` | 否 | 密码短语的值，需加密并进行Base64转码 |
 | etcd_target_name_override | string | `""` | 否 | 设置用于SSL主机名校验的ETCD目标名称覆盖。该配置值应与TLS证书的Subject Alternate Names（主题备用名称）中的DNS内容保持一致 |
-| host_id_env_name | string | `""` | 否 | 用于读取当前节点 `host_id` 的环境变量名。配置后，worker 在注册到 ETCD 时会同时上报 `host_id`，供客户端按同节点策略优先选择 worker |
+| host_id_env_name | string | `""` | 否 | 用于读取当前节点 `host_id` 的环境变量名。配置后，worker 在注册到 ETCD 时会同时上报 `host_id`，供客户端按同节点策略优先选择 worker。使用 `dscli up` 启动 worker 时，会自动以集群配置中对应节点的地址注入该环境变量，无需再在节点登录 shell 中另行导出 |
 
 #### Spill相关配置
 
