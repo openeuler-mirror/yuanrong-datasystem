@@ -244,6 +244,7 @@ struct ClientWorkerCommonApiAttribute {
     void SetUbHealthSummaryCallback(UbHealthSummaryApplyHook callback);
 
     std::atomic<int32_t> socketFd_{ -1 };
+    std::shared_ptr<const std::string> tokenTenantId_;
     std::atomic<transfer::AscendTransferType> ascendTransferType_{ transfer::AscendTransferType::NONE };
     std::string clientId_;
     ShmEnableType shmEnableType_{ ShmEnableType::NONE };

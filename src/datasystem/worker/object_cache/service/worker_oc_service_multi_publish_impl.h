@@ -185,12 +185,14 @@ private:
     /**
      * @brief Construct the request info for create multiple meta.
      * @param[in] objectInfos Object info list.
+     * @param[in] originalIndexes Mapping from attempt positions to the original publish request.
      * @param[in] entries The object entries.
      * @param[in] pubReq The request of multipublish.
      * @param[out] req The multimeta request to construct.
      */
     void ConstructCreateReq(const std::vector<std::pair<std::string, size_t>> &objectInfos,
-                            const std::vector<std::shared_ptr<SafeObjType>> &entries, const MultiPublishReqPb &pubReq,
+                            const std::vector<std::shared_ptr<SafeObjType>> &entries,
+                            const std::vector<size_t> &originalIndexes, const MultiPublishReqPb &pubReq,
                             master::CreateMultiMetaReqPb &req);
 
     /**
@@ -209,13 +211,15 @@ private:
      * @param[in] objectKeys Object key list.
      * @param[in] entries The object entries.
      * @param[in] pubReq The request of multipublish.
-     * @param[out] resp responese info of CreateMultiMeta
+     * @param[in] pendingIndexes Original indexes of objects to publish.
+     * @param[out] resp Response info of CreateMultiMeta
      * @param[out] versions The versions of objects.
      * @return Status of the call.
      */
     Status CreateMultiMetaToDistributedMasterNtx(const std::vector<std::string> &objectKeys,
                                                  const std::vector<std::shared_ptr<SafeObjType>> &entries,
-                                                 const MultiPublishReqPb &pubReq, master::CreateMultiMetaRspPb &resp,
+                                                 std::vector<size_t> pendingIndexes, const MultiPublishReqPb &pubReq,
+                                                 master::CreateMultiMetaRspPb &resp,
                                                  std::vector<uint64_t> &versions);
 
     Status CreateMultiMetaAttempt(const std::vector<std::string> &objectKeys,

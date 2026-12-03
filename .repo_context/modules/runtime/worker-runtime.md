@@ -188,8 +188,13 @@
 - Startup:
   - parse and validate worker/bind addresses; the local metadata endpoint is the advertised `worker_address`
   - for HCCS device access, parse Worker startup flags before creating the allocator. FabricMem initializes an engine
-    per configured device and pre-registers default arenas before serving objects. HIXL allocation and read references
-    stay in `SharedMemoryRefTable` until authenticated completion; ordinary SHM reclaim does not release them.
+    per configured device and pre-registers default arenas before serving objects. Bound and routed HiXL writes pin each target before
+    returning its address. MultiPublish claims the pending allocation IDs and releases the pins after publication.
+    On an uncertain write or detected SDK disconnect the Worker holds the abandoned targets in the same 128 ms
+    delayed-release queue used by UB. For a writer without a registered session the SHM reference scanner claims
+    outstanding targets after the write request budget expires, then starts the same grace period. The grace is an
+    operational assumption awaiting device validation. Registered writers use the existing SHM reconciliation to recover a lost create or release reply; only a writer-confirmed unused allocation enters the grace period.
+    Forwarded HIXL reads use counted SHM references.
     `common/object_cache/hixl_source_table.h` indexes source endpoints per Get response. A forwarded location is
     stored on the Worker's locked `ObjCacheShmUnit` only until the Get takes its snapshot via
     `GetObjEntryParams::Create`; it cannot be broadcast to another reader. On late publication a host waiter requires

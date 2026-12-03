@@ -79,7 +79,8 @@ public:
     Status SelectWorkers(const std::vector<std::string> &keys, DataPlacementPolicy policy,
                          WorkerAccessAction action,
                          std::unordered_map<HostPort, std::vector<std::string>> &groups,
-                         const std::vector<HostPort> &exclude = {});
+                         const std::vector<HostPort> &exclude = {}, const std::string &keyPrefix = {},
+                         const HostPort *confirmedLocalWorker = nullptr);
 
     // Group-level failover: one uniformly sampled available worker for a whole failed batch,
     // so a batch stays one RPC group per request while retries spread across requests.

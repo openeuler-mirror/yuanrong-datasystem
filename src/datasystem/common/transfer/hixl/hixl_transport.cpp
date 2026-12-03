@@ -10,9 +10,9 @@
 namespace datasystem {
 namespace transfer {
 namespace {
-std::future<Status> Completed(Status status)
+std::future<HixlTransferResult> Completed(Status status)
 {
-    std::promise<Status> promise;
+    std::promise<HixlTransferResult> promise;
     promise.set_value(std::move(status));
     return promise.get_future();
 }
@@ -62,7 +62,7 @@ Status HixlTransport::GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevi
     return transferExecutor_->GetLocalEndpoint(physicalDevice, arenaDevice, endpoint);
 }
 
-std::future<Status> HixlTransport::Submit(HixlTransferTask task)
+std::future<HixlTransferResult> HixlTransport::Submit(HixlTransferTask task)
 {
     std::unique_lock<std::mutex> lock(mutex_);
     if (!pool_ || stopping_) {
@@ -91,9 +91,9 @@ std::future<Status> HixlTransport::Submit(HixlTransferTask task)
     }
 }
 
-Status HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline)
+HixlTransferResult HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline)
 {
-    std::vector<std::future<Status>> pending;
+    std::vector<std::future<HixlTransferResult>> pending;
     pending.reserve(batches.size());
     // A packaged_task future does not join on destruction. Keep every caller-owned buffer live on early exit.
     Raii join([&pending] {
@@ -107,14 +107,22 @@ Status HixlTransport::Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadl
         pending.emplace_back(Submit({ op, batch.first, std::move(batch.second.segments), deadline,
                                       batch.second.registrationEpoch }));
     }
+    HixlTransferResult batch{ Status::OK() };
     for (auto &future : pending) {
         try {
-            RETURN_IF_NOT_OK(future.get());
+            auto result = future.get();
+            batch.safeToRelease &= result.safeToRelease;
+            if (batch.status.IsOk()) {
+                batch.status = std::move(result.status);
+            }
         } catch (const std::exception &e) {
-            return Status(K_RUNTIME_ERROR, e.what());
+            batch.safeToRelease = false;
+            if (batch.status.IsOk()) {
+                batch.status = Status(K_RUNTIME_ERROR, e.what());
+            }
         }
     }
-    return Status::OK();
+    return batch;
 }
 
 bool HixlTransport::IsQuarantined() const

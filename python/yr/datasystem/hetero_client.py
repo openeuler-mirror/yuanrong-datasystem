@@ -20,6 +20,7 @@ from typing import List
 
 from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.util import Validator as validator
+from yr.datasystem.service_discovery import CoordinatorServiceDiscovery, ServiceDiscovery
 from yr.datasystem.kv_client import DataPlacementPolicy, SetParam
 
 
@@ -97,8 +98,8 @@ class HeteroClient:
 
     def __init__(
         self,
-        host,
-        port,
+        host="",
+        port=0,
         connect_timeout_ms=9000,
         token="",
         client_public_key="",
@@ -111,6 +112,7 @@ class HeteroClient:
         *,
         enable_local_cache=True,
         data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE,
+        service_discovery=None,
     ):
         """Constructor of the HeteroClient class
 
@@ -127,10 +129,11 @@ class HeteroClient:
             tenant_id(str): The tenant ID.
             req_timeout_ms(int): The timeout of request, when req_timeout_ms<=0, req_timeout_ms is the same with
             connect_timeout_ms.
-            enable_local_cache(bool): Keyword-only. Prefer the bound worker instead of routing directly.
-                Required for HCCS device transfers.
-            data_placement_policy(DataPlacementPolicy): Keyword-only. Select the target for routed writes,
-                including fallback when the preferred worker is unavailable; does not select the transfer backend.
+            enable_local_cache(bool): Prefer the bound worker for ordinary object operations. HCCS device reads use
+                the bound worker.
+            data_placement_policy(DataPlacementPolicy): Select the target Worker per key for synchronous HCCS writes.
+            service_discovery(ServiceDiscovery|CoordinatorServiceDiscovery): Initialized discovery instance used to
+                select the bound Worker. Host and port can be omitted when discovery is supplied.
 
         Raises:
             TypeError: Raise a type error if the input parameter is invalid.
@@ -149,7 +152,12 @@ class HeteroClient:
             ["enable_local_cache", enable_local_cache, bool],
             ["data_placement_policy", data_placement_policy, DataPlacementPolicy],
         ]
+        if service_discovery is not None:
+            args.append(["service_discovery", service_discovery, ServiceDiscovery, CoordinatorServiceDiscovery])
         validator.check_args_types(args)
+        if service_discovery is not None:
+            if not service_discovery.initialized:
+                raise RuntimeError("Call service_discovery.init() before creating HeteroClient")
         self._client = ds.HeteroClient(
             host,
             port,
@@ -164,6 +172,7 @@ class HeteroClient:
             req_timeout_ms,
             enableLocalCache=enable_local_cache,
             dataPlacementPolicy=data_placement_policy.value,
+            serviceDiscovery=service_discovery.native_discovery if service_discovery else None,
         )
 
     @staticmethod
@@ -753,8 +762,7 @@ class HeteroClient:
 
     def get_meta_info(self, keys, is_dev_key) -> list:
         """
-        Get the meta info of keys. HCCS host payloads have no per-blob metadata; retain the lengths
-        in the application if needed.
+        Get the meta info of keys, including the original blob lengths published by MSetD2H.
 
         Args:
             keys(list): The data list of string type. Constraint: The number of keys cannot exceed 10,000.

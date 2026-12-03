@@ -32,6 +32,7 @@
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/rpc/rpc_constants.h"
 #include "datasystem/common/shared_memory/allocator.h"
+#include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
 #include "datasystem/common/string_intern/string_ref.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/raii.h"
@@ -60,6 +61,10 @@ uint64_t GetMaybeExpiredDeadlineMs(int64_t requestTimeoutMs)
     auto expireMs = std::min<uint64_t>(std::max<int64_t>(requestTimeoutMs, SHM_REF_RECONCILE_MIN_EXPIRE_MS),
                                        SHM_REF_RECONCILE_MAX_EXPIRE_MS);
     return GetCurrentTimeMs() + expireMs;
+}
+void DelayHixlWriteRelease(const std::shared_ptr<ShmUnit> &unit)
+{
+    DelayedReleaseShmManager::Instance().Add(unit, std::chrono::milliseconds(DEFAULT_SHM_DELAY_RELEASE_MS));
 }
 }  // namespace
 
@@ -138,6 +143,7 @@ void SharedMemoryRefTable::InitShmRefForClient(const ClientKey &clientId, bool s
     } else {
         LOG(WARNING) << "Client " << clientId << " already exists";
     }
+    accessor->second->registered = true;
 }
 
 void SharedMemoryRefTable::AddShmUnit(const ClientKey &clientId, std::shared_ptr<ShmUnit> &shmUnit,
@@ -146,6 +152,81 @@ void SharedMemoryRefTable::AddShmUnit(const ClientKey &clientId, std::shared_ptr
     TbbMemoryClientRefTable::const_accessor clientAccessor;
     ClientTableGetOrInsert(clientId, clientAccessor);
     AddShmUnit(clientAccessor, shmUnit, requestTimeoutMs, reclaimable);
+}
+
+Status SharedMemoryRefTable::PinHixlWrites(const TbbMemoryClientRefTable::const_accessor &writer,
+                                           const std::vector<std::shared_ptr<ShmUnit>> &units,
+                                           uint64_t requestTimeoutMs)
+{
+    const auto &client = writer->first;
+    const uint64_t deadlineMs = writer->second->registered ? 0 : GetCurrentTimeMs() + requestTimeoutMs;
+    std::lock_guard<std::mutex> lock(hixlWriteMutex_);
+    size_t inserted = 0;
+    Raii rollback([&] {
+        for (size_t i = 0; i < inserted; ++i) {
+            if (units[i]) {
+                TakeHixlWriteLocked(hixlWrites_.find(units[i]->GetId()));
+            }
+        }
+    });
+    auto insertPins = [&] {
+        for (const auto &unit : units) {
+            if (!unit) {
+                ++inserted;
+                continue;
+            }
+            auto pin = hixlWrites_.emplace(unit->GetId(),
+                                           PendingHixlWrite{ writerAllocations_.end(), unit, deadlineMs });
+            if (!pin.second) {
+                return;
+            }
+            ++inserted;
+            pin.first->second.owner = writerAllocations_.emplace(client, unit->GetId());
+            if (deadlineMs) {
+                maybeExpiredShmStagingQueue_.push({ 0, deadlineMs, client, unit->GetId(), ExpiryAction::HIXL_WRITE });
+            }
+        }
+    };
+    RETURN_IF_EXCEPTION_OCCURS(insertPins());
+    CHECK_FAIL_RETURN_STATUS(inserted == units.size(), K_DUPLICATED, "HIXL allocation is already in use");
+    inserted = 0;
+    return Status::OK();
+}
+
+Status SharedMemoryRefTable::CompleteHixlWrites(const std::string &tenant, const ClientKey &client,
+                                                const std::vector<ShmKey> &ids, const std::function<Status()> &publish,
+                                                bool delayRelease)
+{
+    std::vector<std::shared_ptr<ShmUnit>> completed;
+    RETURN_IF_EXCEPTION_OCCURS(completed.reserve(ids.size()));
+    {
+        std::lock_guard<std::mutex> lock(hixlWriteMutex_);
+        for (const auto &id : ids) {
+            auto it = hixlWrites_.find(id);
+            CHECK_FAIL_RETURN_STATUS(!publish || it != hixlWrites_.end(), K_NOT_FOUND,
+                                     "No pending HIXL write for this allocation");
+            if (it != hixlWrites_.end()) {
+                CHECK_FAIL_RETURN_STATUS(it->second.owner->first == client && it->second.unit->GetTenantId() == tenant,
+                                         K_NOT_AUTHORIZED, "HIXL allocation belongs to another writer");
+            }
+        }
+        for (const auto &id : ids) {
+            auto it = hixlWrites_.find(id);
+            if (it != hixlWrites_.end()) {
+                completed.emplace_back(TakeHixlWriteLocked(it));
+            }
+        }
+    }
+    // Keep the allocation and reference through publication. Object-table work runs outside the pin lock.
+    Raii release([&] {
+        for (const auto &unit : completed) {
+            if (delayRelease) {
+                DelayHixlWriteRelease(unit);
+            }
+            LOG_IF_ERROR(RemoveShmUnit(client, unit->GetId()), "Return HIXL allocation");
+        }
+    });
+    return publish ? publish() : Status::OK();
 }
 
 Status SharedMemoryRefTable::AddReadReference(const ClientKey &clientId, std::shared_ptr<ShmUnit> &unit,
@@ -191,7 +272,7 @@ void SharedMemoryRefTable::AddShmUnit(const TbbMemoryClientRefTable::const_acces
 
 void SharedMemoryRefTable::AddShmUnits(TbbMemoryClientRefTable::const_accessor &clientAccessor,
                                        std::vector<std::shared_ptr<ShmUnit>> &shmUnits, int64_t requestTimeoutMs,
-                                       bool reclaimable)
+                                       ExpiryAction action)
 {
     TbbMemoryObjectRefTable::accessor objectAccessor;
     const ClientKey &clientId = clientAccessor->first;
@@ -218,7 +299,9 @@ void SharedMemoryRefTable::AddShmUnits(TbbMemoryClientRefTable::const_accessor &
             datasystem::memory::Allocator::Instance()->ChangeRefPageCount(1);
             firstRefBytes += shmUnit->size;
         }
-        RecordMaybeExpiredShm(clientId, shmId, requestTimeoutMs, reclaimable);
+        if (action != ExpiryAction::HIXL_WRITE) {
+            RecordMaybeExpiredShm(clientId, shmId, requestTimeoutMs, action == ExpiryAction::HARD_RECLAIM);
+        }
         ++addedCount;
         VLOG(1) << "AddShmUnit for shmid: " << shmUnit->id << " client id: " << clientId;
     }
@@ -342,7 +425,8 @@ void SharedMemoryRefTable::RecordMaybeExpiredShm(const ClientKey &clientId, cons
     if (reclaimable && FLAGS_shm_ref_hard_reclaim_timeout_ms > 0) {
         expireTimeMs += FLAGS_shm_ref_hard_reclaim_timeout_ms;
     }
-    maybeExpiredShmStagingQueue_.push({ requestTimeoutMs, expireTimeMs, clientId, shmId, reclaimable });
+    maybeExpiredShmStagingQueue_.push({ requestTimeoutMs, expireTimeMs, clientId, shmId,
+                                       reclaimable ? ExpiryAction::HARD_RECLAIM : ExpiryAction::RECONCILE });
     VLOG(1) << "RecordMaybeExpiredShm: clientId=" << clientId << " shmId=" << shmId
                << " requestTimeoutMs=" << requestTimeoutMs << " expireTimeMs=" << expireTimeMs
                << " reclaimable=" << reclaimable;
@@ -382,6 +466,26 @@ void SharedMemoryRefTable::ClearMaybeExpiredShmIds(const ClientKey &clientId, co
     }
 }
 
+void SharedMemoryRefTable::ReleaseConfirmedHixlWrites(const ClientKey &clientId, const std::vector<ShmKey> &ids)
+{
+    std::vector<std::shared_ptr<ShmUnit>> abandoned;
+    {
+        std::lock_guard<std::mutex> lock(hixlWriteMutex_);
+        if (writerAllocations_.find(clientId) != writerAllocations_.end()) {
+            abandoned.reserve(ids.size());
+            for (const auto &id : ids) {
+                auto it = hixlWrites_.find(id);
+                if (it != hixlWrites_.end() && it->second.owner->first == clientId) {
+                    abandoned.emplace_back(TakeHixlWriteLocked(it));
+                }
+            }
+        }
+    }
+    for (const auto &unit : abandoned) {
+        DelayHixlWriteRelease(unit);
+    }
+}
+
 void SharedMemoryRefTable::ReconcileClientShmRefs(const ClientKey &clientId,
                                                   const std::vector<ShmKey> &confirmedExpiredShmIds,
                                                   std::vector<ShmKey> &maybeExpiredShmIds)
@@ -402,7 +506,21 @@ void SharedMemoryRefTable::ReconcileClientShmRefs(const ClientKey &clientId,
 Status SharedMemoryRefTable::RemoveClient(const ClientKey &clientId)
 {
     TbbMemoryClientRefTable::accessor clientAccessor;
-    if (!clientRefTable_.find(clientAccessor, clientId)) {
+    const bool found = clientRefTable_.find(clientAccessor, clientId);
+    // MultiCreate holds the client accessor until it pins the targets.
+    std::vector<std::shared_ptr<ShmUnit>> abandoned;
+    {
+        std::lock_guard<std::mutex> lock(hixlWriteMutex_);
+        auto range = writerAllocations_.equal_range(clientId);
+        for (auto it = range.first; it != range.second;) {
+            auto write = hixlWrites_.find((it++)->second);
+            abandoned.emplace_back(TakeHixlWriteLocked(write));
+        }
+    }
+    for (const auto &unit : abandoned) {
+        DelayHixlWriteRelease(unit);
+    }
+    if (!found) {
         return Status::OK();
     }
     std::vector<ShmKey> shmIds;
@@ -428,8 +546,35 @@ Status SharedMemoryRefTable::RemoveClient(const ClientKey &clientId)
     return Status::OK();
 }
 
+std::shared_ptr<ShmUnit> SharedMemoryRefTable::TakeHixlWriteLocked(HixlWrites::iterator write)
+{
+    auto unit = std::move(write->second.unit);
+    if (write->second.owner != writerAllocations_.end()) {
+        writerAllocations_.erase(write->second.owner);
+    }
+    hixlWrites_.erase(write);
+    return unit;
+}
+
+void SharedMemoryRefTable::ExpireHixlWrite(const MaybeExpiredShmItem &item)
+{
+    std::shared_ptr<ShmUnit> unit;
+    {
+        std::lock_guard<std::mutex> lock(hixlWriteMutex_);
+        auto it = hixlWrites_.find(item.shmId);
+        if (it == hixlWrites_.end() || it->second.owner->first != item.clientId
+            || it->second.deadlineMs != item.expireTimeMs) {
+            return;
+        }
+        unit = TakeHixlWriteLocked(it);
+    }
+    DelayHixlWriteRelease(unit);
+    LOG_IF_ERROR(RemoveShmUnit(item.clientId, item.shmId), "Return expired HIXL allocation");
+}
+
 void SharedMemoryRefTable::FlushMaybeExpiredQueue(uint64_t nowMs)
 {
+    std::vector<MaybeExpiredShmItem> hixlItems;
     std::vector<MaybeExpiredShmItem> expiredItems;
     std::vector<MaybeExpiredShmItem> hardReclaimItems;
     size_t queueSize = 0;
@@ -445,7 +590,9 @@ void SharedMemoryRefTable::FlushMaybeExpiredQueue(uint64_t nowMs)
             // Reclaimable items carry the hard-reclaim deadline as their expireTimeMs (set in
             // RecordMaybeExpiredShm), so a pop here means the hard timeout fired -> reclaim.
             // Non-reclaimable items carry the soft deadline -> move to the per-client table.
-            if (item.reclaimable && FLAGS_shm_ref_hard_reclaim_timeout_ms > 0) {
+            if (item.action == ExpiryAction::HIXL_WRITE) {
+                hixlItems.push_back(item);
+            } else if (item.action == ExpiryAction::HARD_RECLAIM && FLAGS_shm_ref_hard_reclaim_timeout_ms > 0) {
                 hardReclaimItems.push_back(item);
             } else {
                 expiredItems.push_back(item);
@@ -458,6 +605,9 @@ void SharedMemoryRefTable::FlushMaybeExpiredQueue(uint64_t nowMs)
     LOG_EVERY_T(INFO, logIntervalSec) << "The size of maybeExpiredShmQueue_ is " << queueSize
                                       << ", the size of shmRefTable_ is " << shmRefTable_.size();
 
+    for (const auto &item : hixlItems) {
+        ExpireHixlWrite(item);
+    }
     MoveExpiredToMaybeTable(expiredItems);
 
     HardReclaimExpiredShmUnits(hardReclaimItems);
@@ -478,7 +628,8 @@ void SharedMemoryRefTable::MoveExpiredToMaybeTable(const std::vector<MaybeExpire
     }
     // delay if already expired, re-insert into queue
     for (const auto &item : failedItems) {
-        RecordMaybeExpiredShm(item.clientId, item.shmId, item.requestTimeoutMs, item.reclaimable);
+        RecordMaybeExpiredShm(item.clientId, item.shmId, item.requestTimeoutMs,
+                              item.action == ExpiryAction::HARD_RECLAIM);
     }
 }
 
@@ -504,7 +655,8 @@ void SharedMemoryRefTable::HardReclaimExpiredShmUnits(const std::vector<MaybeExp
                 << FLAGS_shm_ref_hard_reclaim_timeout_ms << "ms";
         Status rc = RemoveShmUnit(item.clientId, item.shmId);
         if (rc.IsError()) {
-            RecordMaybeExpiredShm(item.clientId, item.shmId, item.requestTimeoutMs, item.reclaimable);
+            RecordMaybeExpiredShm(item.clientId, item.shmId, item.requestTimeoutMs,
+                                  item.action == ExpiryAction::HARD_RECLAIM);
             ++requeuedThisTick;
         } else {
             METRIC_INC(metrics::KvMetricId::WORKER_SHM_REF_HARD_RECLAIM_TOTAL);

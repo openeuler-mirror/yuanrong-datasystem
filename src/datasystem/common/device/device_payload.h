@@ -9,8 +9,7 @@
 #include "datasystem/utils/device_blob.h"
 
 namespace datasystem {
-// COMPOSED decodes the stored blob-offset header; CONTIGUOUS splits raw payload using this call's blob sizes.
-enum class HostBufferLayout { COMPOSED, CONTIGUOUS };
+enum class HostBufferLayout { COMPOSED, CONTIGUOUS, DEVICE_READ };
 
 template <typename Visitor>
 Status VisitDevicePayload(const std::vector<Blob> &blobs, uint64_t capacity, uint64_t &bytes, Visitor visit)
@@ -31,6 +30,12 @@ Status VisitDevicePayload(const std::vector<Blob> &blobs, uint64_t capacity, uin
 inline Status DevicePayloadSize(const DeviceBlobList &object, uint64_t &bytes)
 {
     return VisitDevicePayload(object.blobs, INT64_MAX, bytes, [](const Blob &, uint64_t) {});
+}
+// NX may discard an object before its source is accessed. New objects validate the full range before copying.
+inline uint64_t DeviceReservationSize(const DeviceBlobList &object)
+{
+    uint64_t bytes = 0;
+    return DevicePayloadSize(object, bytes).IsOk() ? bytes : 1;
 }
 }  // namespace datasystem
 #endif

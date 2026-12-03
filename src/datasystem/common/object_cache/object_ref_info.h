@@ -18,6 +18,8 @@
 #define DATASYSTEM_COMMON_OBJECT_CACHE_OBJECTREFINFO_H
 
 #include <atomic>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -446,6 +448,7 @@ private:
 struct MemoryClientRefs : ObjectRefInfo<ShmKey> {
     MemoryClientRefs(bool countEachRef, bool transient)
         : ObjectRefInfo<ShmKey>(!countEachRef), transient(transient) {}
+    bool registered = false;
     bool transient;  // Accessed under the client table accessor. Unregistered readers have no disconnect callback.
 };
 using TbbMemoryClientRefTable = tbb::concurrent_hash_map<ClientKey, std::shared_ptr<MemoryClientRefs>>;
@@ -453,15 +456,13 @@ using TbbMemoryObjectRefTable =
     tbb::concurrent_hash_map<ShmKey, std::pair<std::shared_ptr<ShmUnit>, std::unordered_set<ClientKey>>>;
 class SharedMemoryRefTable {
 public:
+    enum class ExpiryAction { RECONCILE, HARD_RECLAIM, HIXL_WRITE };
     struct MaybeExpiredShmItem {
         int64_t requestTimeoutMs;
         uint64_t expireTimeMs;
         ClientKey clientId;
         ShmKey shmId;
-        bool reclaimable;  // true for create path under ClientShmEnabled=false (enableLocalCache=false,
-                           // covers urma and TCP fallback); worker caller sets it. Get's SHM fd-passing
-                           // path keeps false so proactive reclaim never touches a shmUnit the local-cache
-                           // client may still be using.
+        ExpiryAction action;
     };
 
     SharedMemoryRefTable();
@@ -482,8 +483,8 @@ public:
      * @param[in] shmUnits The safe objects.
      */
     void AddShmUnits(TbbMemoryClientRefTable::const_accessor &clientAccessor,
-                     std::vector<std::shared_ptr<ShmUnit>> &shmUnits, int64_t requestTimeoutMs = 0,
-                     bool reclaimable = false);
+                     std::vector<std::shared_ptr<ShmUnit>> &shmUnits, int64_t requestTimeoutMs,
+                     ExpiryAction action);
 
     /**
      * @brief Check one shared memory unit whether be referred by client.
@@ -514,6 +515,13 @@ public:
 
     void ClientTableGetOrInsert(const ClientKey &clientId, TbbMemoryClientRefTable::const_accessor &accessor,
                                 bool countEachReference = false);
+    Status PinHixlWrites(const TbbMemoryClientRefTable::const_accessor &writer,
+                         const std::vector<std::shared_ptr<ShmUnit>> &units,
+                         uint64_t requestTimeoutMs);
+    Status CompleteHixlWrites(const std::string &tenant, const ClientKey &client, const std::vector<ShmKey> &ids,
+                              const std::function<Status()> &publish = {},
+                              bool delayRelease = false);
+    void ReleaseConfirmedHixlWrites(const ClientKey &clientId, const std::vector<ShmKey> &ids);
     Status AddReadReference(const ClientKey &clientId, std::shared_ptr<ShmUnit> &unit, int64_t requestTimeoutMs = 0);
 
     void InitShmRefForClient(const ClientKey &clientId, bool supportMultiShmRefCount);
@@ -611,7 +619,18 @@ private:
      */
     bool ClientContainsShm(const ClientKey &clientId, const ShmKey &shmId) const;
 
-    // The map is client id and the shared memory ids referenced by this client.
+    using WriterAllocations = std::multimap<ClientKey, ShmKey>;
+    struct PendingHixlWrite {
+        WriterAllocations::iterator owner;
+        std::shared_ptr<ShmUnit> unit;
+        uint64_t deadlineMs;
+    };
+    using HixlWrites = std::unordered_map<ShmKey, PendingHixlWrite>;
+    std::shared_ptr<ShmUnit> TakeHixlWriteLocked(HixlWrites::iterator write);
+    void ExpireHixlWrite(const MaybeExpiredShmItem &item);
+    std::mutex hixlWriteMutex_;
+    WriterAllocations writerAllocations_;
+    HixlWrites hixlWrites_;
     TbbMemoryClientRefTable clientRefTable_;
     // The map is shared memory id and the client ids referenced by this object.
     TbbMemoryObjectRefTable shmRefTable_;

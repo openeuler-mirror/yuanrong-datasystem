@@ -131,6 +131,8 @@ message RegisterClientRspPb {
     uint32 ub_numa_src_chip_policy = 33;
     // Effective Ascend data plane. Empty on workers without configured NPU devices.
     string ascend_transfer_type = 34;
+    // Token authentication can override the tenant supplied by the client for placement.
+    string token_tenant_id = 35;
 
     // put to the end, the previous data is used to generate AK and SK signatures.
     uint64 timestamp = 100;

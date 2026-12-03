@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from yr.datasystem.hetero_client import HeteroClient
 from yr.datasystem.kv_client import DataPlacementPolicy, SetParam
+from yr.datasystem.service_discovery import CoordinatorServiceDiscovery, CoordinatorServiceDiscoveryOptions
 from yr.datasystem.lib import libds_client_py as ds
 
 
@@ -80,7 +81,7 @@ class TestHeteroClientMultiBuffer(unittest.TestCase):
             HeteroClient("127.0.0.1", 31501, enable_local_cache=False,
                          data_placement_policy=DataPlacementPolicy.PREFERRED_META_OWNER)
             self.assertEqual(native.call_args.kwargs, {
-                "enableLocalCache": False, "dataPlacementPolicy": ds.DataPlacementPolicy.PREFERRED_META_OWNER,
+                "serviceDiscovery": None, "enableLocalCache": False, "dataPlacementPolicy": ds.DataPlacementPolicy.PREFERRED_META_OWNER,
             })
 
     def test_removed_positional_switch_cannot_change_worker_placement(self):
@@ -89,11 +90,16 @@ class TestHeteroClientMultiBuffer(unittest.TestCase):
                 HeteroClient("127.0.0.1", 31501, 9000, "", "", "", "", "", "", "", 0, False)
             native.assert_not_called()
 
-    def test_hccs_requires_bound_mode_before_connecting(self):
-        with patch.dict(os.environ, {"DS_ASCEND_TRANSFER_TYPE": "HccsBufferPool", "DS_ASCEND_HCCS_BUFFER_POOL": "4:8"}):
-            client = HeteroClient("127.0.0.1", 31501, enable_local_cache=False)
-            with self.assertRaisesRegex(RuntimeError, "require bound-worker mode"):
-                client.init()
+    def test_coordinator_discovery_reaches_native_constructor(self):
+        with patch.object(ds, "CoordinatorServiceDiscovery") as backend, patch.object(ds, "HeteroClient") as native:
+            discovery = CoordinatorServiceDiscovery(CoordinatorServiceDiscoveryOptions())
+            with self.assertRaisesRegex(RuntimeError, "service_discovery.init"):
+                HeteroClient(service_discovery=discovery)
+            native.assert_not_called()
+            backend.return_value.init.return_value = _Status()
+            discovery.init()
+            HeteroClient(service_discovery=discovery)
+            self.assertIs(native.call_args.kwargs["serviceDiscovery"], discovery.native_discovery)
 
     def test_invalid_type_and_missing_pool_fail_before_connecting(self):
         for env, message in [({"DS_ASCEND_TRANSFER_TYPE": "HCCS"}, "DS_ASCEND_TRANSFER_TYPE"),

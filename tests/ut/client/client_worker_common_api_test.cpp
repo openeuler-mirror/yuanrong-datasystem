@@ -211,6 +211,21 @@ TEST(ClientWorkerCommonApiTest, SeparatesWorkerUbCapabilityFromEndpointTransport
     EXPECT_EQ(rsp.ub_numa_src_chip_policy(), 1u);
 }
 
+TEST(ClientWorkerCommonApiTest, ReconnectClearsPreviousTokenTenantForPlacement)
+{
+    TestClientWorkerRemoteCommonApi api(HostPort("127.0.0.1", 1));
+    RegisterClientRspPb rsp;
+    rsp.set_token_tenant_id("token-tenant");
+    api.RunPostRegisterClient(rsp);
+    const auto tenant = std::atomic_load(&api.tokenTenantId_);
+    ASSERT_NE(tenant, nullptr);
+    EXPECT_EQ(*tenant, "token-tenant");
+
+    rsp.clear_token_tenant_id();
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(std::atomic_load(&api.tokenTenantId_), nullptr);
+}
+
 TEST(ClientWorkerCommonApiTest, AppliesUbConfigDuringPostRegisterBeforeDeferredHandshake)
 {
     TestClientWorkerRemoteCommonApi api(HostPort("127.0.0.1", 1));

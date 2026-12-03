@@ -34,6 +34,7 @@
 #include <random>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -43,6 +44,7 @@
 
 #include <bthread/mutex.h>
 #include <tbb/concurrent_hash_map.h>
+#include <tbb/parallel_for.h>
 
 #include "datasystem/client/client_flags_monitor.h"
 #include "datasystem/client/mmap_manager/host_memory_pin_manager.h"
@@ -126,6 +128,7 @@ static constexpr size_t OBJ_META_MAX_SIZE_LIMIT = 64;
 
 namespace datasystem {
 namespace {
+const std::string K_SEPARATOR = "$";
 constexpr size_t MIN_SHUFFLE_CANDIDATE_COUNT = 2;
 
 void ShuffleWorkerCandidates(std::vector<HostPort> &candidates)
@@ -981,8 +984,9 @@ Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, con
 
     if (kind == ClientKind::HETERO) {
         RETURN_IF_NOT_OK(transfer::ReadClientAscendConfig(requestedAscendType_, hixlOptions_));
-        CHECK_FAIL_RETURN_STATUS(!hixlOptions_ || enableLocalCache_, K_NOT_SUPPORTED,
-                                 "HCCS device transfers require bound-worker mode");
+        if (hixlOptions_) {
+            LOG_IF_ERROR(metrics::InitKvMetrics(), "Initialize HiXL metrics");
+        }
     }
     if (serviceDiscovery_ != nullptr) {
         rc = InitWithServiceDiscovery(enableHeartbeat);
@@ -1346,8 +1350,9 @@ Status ObjectClientImpl::MGetH2D(const std::vector<std::string> &objectKeys,
                                  uint64_t timeoutMs)
 {
     PerfPoint perfPoint(PerfKey::HETERO_CLIENT_MGET_H2D);
+    AccessTransportTracker::Reset();
     auto access = AccessRecorder::Object(AccessRecorderKey::DS_HETERO_CLIENT_MGETH2D);
-    access.ObjectKeysSummaryRef(objectKeys)
+    access.ObjectKeysSummaryRef(objectKeys).TrackedTransportType()
         .DataSizeProvider([&devBlobList] { return CalculateDeviceBlobSize(devBlobList); });
 
     auto rc = CheckMGetH2DInput(objectKeys, devBlobList);
@@ -1473,7 +1478,8 @@ Status ValidateDeviceDataCreatePayload(const std::vector<DeviceBlobList> &devBlo
     return Status::OK();
 }
 
-void BuildD2HObjectViews(const std::vector<DeviceBlobList> &devBlobList, const std::vector<bool> &exists,
+template <typename BlobAt>
+void BuildD2HObjectViews(BlobAt blobAt, const std::vector<bool> &exists,
                          std::vector<std::shared_ptr<Buffer>> &bufferList,
                          std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs,
                          std::vector<D2HObjectView> &d2hObjects)
@@ -1489,7 +1495,7 @@ void BuildD2HObjectViews(const std::vector<DeviceBlobList> &devBlobList, const s
         }
         filterBufferList.emplace_back(std::move(bufferList[idx]));
         // Non-owning ref into devBlobList; the caller-owned list outlives the synchronous compose, copy and publish.
-        filteredDeviceBlobRefs.emplace_back(&devBlobList[idx]);
+        filteredDeviceBlobRefs.emplace_back(blobAt(idx));
         d2hObjects.emplace_back(D2HObjectView{ filteredDeviceBlobRefs.back(), filterBufferList.back().get(), idx });
     }
     bufferList = std::move(filterBufferList);
@@ -1819,7 +1825,8 @@ Status ObjectClientImpl::HostDataCopy2Device(const std::vector<DeviceBlobList> &
             localObjects.emplace_back(object_cache::H2DObjectView{ &devBlobList[i], existBufferList[i], i });
         }
         if (!localObjects.empty()) {
-            RETURN_IF_NOT_OK(devOcImpl_->MemCopyBetweenDevAndHost(localObjects, workerApi_->enableHugeTlb_));
+            RETURN_IF_NOT_OK(devOcImpl_->MemCopyBetweenDevAndHost(localObjects, workerApi_->enableHugeTlb_,
+                hixlOptions_ ? HostBufferLayout::DEVICE_READ : HostBufferLayout::COMPOSED));
         }
         stagePoint.RecordAndReset(PerfKey::CLIENT_BATCH_BUFFER_DESTRUCT_GET);
     } else {
@@ -1849,8 +1856,7 @@ Status ObjectClientImpl::HostDataCopy2Device(const std::vector<DeviceBlobList> &
 Status ObjectClientImpl::DeviceDataCreate(const std::vector<std::string> &objectKeys,
                                           const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
                                           std::vector<std::shared_ptr<Buffer>> &bufferList, std::vector<bool> &exists,
-                                          std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs,
-                                          bool requireBoundShm)
+                                          std::vector<const DeviceBlobList *> &filteredDeviceBlobRefs)
 {
     PerfPoint point(PerfKey::CLIENT_MULTI_CREATE_OBJECT);
     CHECK_FAIL_RETURN_STATUS(!objectKeys.empty(), K_INVALID, "The keys are empty");
@@ -1863,37 +1869,26 @@ Status ObjectClientImpl::DeviceDataCreate(const std::vector<std::string> &object
     std::vector<size_t> dataSizeList;
     dataSizeList.reserve(objectKeys.size());
     const auto expectedDeviceIdx = devBlobList.front().deviceIdx;
-    RETURN_IF_NOT_OK(ValidateDeviceDataCreateBlobs(devBlobList, expectedDeviceIdx));
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CheckDeviceValid({ static_cast<uint32_t>(expectedDeviceIdx) }),
                                      "Check device failed.");
     BlobListInfo blobInfo;
     const auto memoryAlignment = workerApi_->GetMemoryAlignment();
     PerfPoint prepareInputPoint(PerfKey::CLIENT_D2H_PREPARE_INPUT);
-    if (requireBoundShm) {
-        for (const auto &object : devBlobList) {
-            uint64_t bytes;
-            RETURN_IF_NOT_OK(DevicePayloadSize(object, bytes));
-            dataSizeList.push_back(bytes);
-        }
-    } else {
-        RETURN_IF_NOT_OK(PrepareDataSizeList(dataSizeList, devBlobList, blobInfo, memoryAlignment));
-        VLOG(1) << blobInfo.ToString(true);
-    }
+    RETURN_IF_NOT_OK(PrepareDataSizeList(dataSizeList, devBlobList, blobInfo, memoryAlignment));
+    VLOG(1) << blobInfo.ToString(true);
     prepareInputPoint.Record();
     exists.resize(objectKeys.size(), false);
-    RETURN_IF_NOT_OK(MultiCreate(objectKeys, dataSizeList, param, false, bufferList, exists, requireBoundShm));
+    RETURN_IF_NOT_OK(MultiCreate(objectKeys, dataSizeList, param, false, bufferList, exists));
     RETURN_IF_NOT_OK(ValidateDeviceDataCreatePayload(devBlobList, exists));
     PerfPoint filterPoint(PerfKey::CLIENT_D2H_FILTER_SOURCES);
     std::vector<D2HObjectView> d2hObjects;
-    BuildD2HObjectViews(devBlobList, exists, bufferList, filteredDeviceBlobRefs, d2hObjects);
+    BuildD2HObjectViews([&](size_t i) { return &devBlobList[i]; }, exists, bufferList, filteredDeviceBlobRefs,
+                        d2hObjects);
     filterPoint.Record();
     if (bufferList.empty()) {
         return Status::OK();
     }
     point.RecordAndReset(PerfKey::CLIENT_D2H_MEMCPY);
-    if (requireBoundShm) {
-        return CopyDeviceDataToBoundShm(d2hObjects);
-    }
     // Compose from refs and run D2H via the views built during filtering. The Buffer pointees remain stable
     // when filterBufferList is moved into bufferList.
     PerfPoint composePoint(PerfKey::CLIENT_D2H_COMPOSE_PREFIX);
@@ -1921,8 +1916,9 @@ Status ObjectClientImpl::MSetD2H(const std::vector<std::string> &objectKeys,
                                  std::vector<std::string> *outLocalSetKeys)
 {
     PerfPoint perfPoint(PerfKey::HETERO_CLIENT_MSET_D2H);
+    AccessTransportTracker::Reset();
     auto access = AccessRecorder::Object(AccessRecorderKey::DS_HETERO_CLIENT_MSETD2H);
-    access.ObjectKeysSummaryRef(objectKeys)
+    access.ObjectKeysSummaryRef(objectKeys).TrackedTransportType()
         .DataSizeProvider([&devBlobList] { return CalculateDeviceBlobSize(devBlobList); });
     if (outLocalSetKeys != nullptr) {
         outLocalSetKeys->clear();
@@ -1932,7 +1928,7 @@ Status ObjectClientImpl::MSetD2H(const std::vector<std::string> &objectKeys,
         access.Result(rc).Record();
         return rc;
     }
-    auto status = MSetD2HImpl(objectKeys, devBlobList, setParam, outLocalSetKeys);
+    auto status = MSetD2HImpl(objectKeys, devBlobList, setParam, outLocalSetKeys, true);
     access.Result(status).Record();
     return status;
 }
@@ -1964,29 +1960,155 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMSetD2H(const std::vector
         });
 }
 
+namespace {
+struct D2HWriteGroup {
+    const HostPort &worker;
+    const std::vector<std::string> &keys;
+    std::vector<const DeviceBlobList *> sources;
+    Status status;
+    bool usedHixl = false;
+};
+
+Status GroupD2HSources(const std::unordered_map<HostPort, std::vector<std::string>> &groups,
+                       const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
+                       std::vector<D2HWriteGroup> &writes)
+{
+    std::unordered_map<std::string_view, size_t> indexes;
+    indexes.reserve(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i) {
+        CHECK_FAIL_RETURN_STATUS(indexes.emplace(keys[i], i).second, K_INVALID, "Duplicate D2H object key");
+    }
+    writes.reserve(groups.size());
+    for (const auto &[worker, groupKeys] : groups) {
+        writes.push_back({ worker, groupKeys, {}, {} });
+        auto &sources = writes.back().sources;
+        sources.reserve(groupKeys.size());
+        for (const auto &key : groupKeys) {
+            auto slot = indexes.find(key);
+            CHECK_FAIL_RETURN_STATUS(slot != indexes.end(), K_RUNTIME_ERROR, "Routing returned an unknown D2H key");
+            sources.push_back(&blobs[slot->second]);
+        }
+    }
+    return Status::OK();
+}
+
+template <typename Write>
+Status DispatchD2HWrites(std::vector<D2HWriteGroup> &writes, const Write &run)
+{
+    const auto traceId = Trace::Instance().GetTraceID();
+    const auto tenant = GetRequestContext()->tenantId;
+    const auto dispatchTime = std::chrono::steady_clock::now();
+    const auto remainingUs = ApiDeadline::Instance().ApiRemainingUs();
+    tbb::parallel_for(size_t{ 0 }, writes.size(), [&](size_t i) {
+        ScopedRequestContext context(traceId);
+        GetRequestContext()->tenantId = tenant;
+        ApiDeadlineGuard groupDeadline(remainingUs, InUs{});
+        auto &group = writes[i];
+        group.status = InitTimeoutsFromDispatch(remainingUs, dispatchTime);
+        if (group.status.IsOk()) {
+            group.status = run(group);
+        }
+    });
+    Status firstError;
+    for (const auto &group : writes) {
+        if (group.usedHixl) {
+            AccessTransportTracker::Record(AccessTransportKind::HIXL);
+        }
+        if (firstError.IsOk() && group.status.IsError()) {
+            firstError = group.status;
+        }
+    }
+    return firstError;
+}
+}  // namespace
+
+Status ObjectClientImpl::MSetD2HRouted(const std::vector<std::string> &keys,
+                                       const std::vector<DeviceBlobList> &blobs, const SetParam &param,
+                                       std::vector<std::string> *confirmedKeys)
+{
+    std::shared_lock<std::shared_timed_mutex> lock(shutdownMux_);
+    RETURN_IF_NOT_OK(IsClientReady());
+    RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
+    ApiDeadlineGuard deadline(requestTimeoutMs_);
+    auto routing = std::atomic_load(&routing_);
+    RETURN_RUNTIME_ERROR_IF_NULL(routing);
+    std::unordered_map<HostPort, std::vector<std::string>> groups;
+    const auto tokenTenant = std::atomic_load(&workerApi_->tokenTenantId_);
+    const auto &requestTenant = GetRequestContext()->tenantId;
+    const auto &tenant = tokenTenant ? *tokenTenant : (requestTenant.empty() ? tenantId_ : requestTenant);
+    const HostPort boundWorker = workerApi_->hostPort_;
+    const bool hasBoundShm = transportLayer_->HasBoundShmChannel(boundWorker);
+    RETURN_IF_NOT_OK(routing->SelectWorkers(keys, dataPlacementPolicy_, client::WorkerAccessAction::HCCS_SET,
+                                            groups, {}, tenant.empty() ? "" : tenant + K_SEPARATOR,
+                                            hasBoundShm ? &boundWorker : nullptr));
+    const bool useBoundShm = UseShmForHccsTransfer(boundWorker);
+    if (groups.size() == 1 && useBoundShm && groups.begin()->first == boundWorker) {
+        lock.unlock();
+        return BondSetWithHixlTransport(keys, blobs, param, confirmedKeys);
+    }
+    RETURN_IF_NOT_OK(CheckDeviceValid({ static_cast<uint32_t>(blobs.front().deviceIdx) }));
+    std::vector<D2HWriteGroup> writes;
+    RETURN_IF_NOT_OK(GroupD2HSources(groups, keys, blobs, writes));
+    if (writes.size() == 1) {
+        auto &group = writes.front();
+        return WriteHccsGroup(group.worker, group.keys, group.sources, param, true,
+                              group.worker == boundWorker ? confirmedKeys : nullptr);
+    }
+    lock.unlock();
+    return DispatchD2HWrites(writes, [&](D2HWriteGroup &group) -> Status {
+        std::shared_lock<std::shared_timed_mutex> guard(shutdownMux_);
+        RETURN_IF_NOT_OK(IsClientReady());
+        RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
+        auto *confirmed = group.worker == boundWorker ? confirmedKeys : nullptr;
+        if (useBoundShm && group.worker == boundWorker) {
+            RETURN_IF_NOT_OK(CheckHccsDevice(std::atomic_load(&hixl_), blobs.front().deviceIdx));
+            guard.unlock();
+            return WriteLocalHccsGroup(group.keys, group.sources, param, confirmed);
+        }
+        return WriteHccsGroup(group.worker, group.keys, group.sources, param, true, confirmed, &group.usedHixl);
+    });
+}
+
+Status ObjectClientImpl::WriteLocalHccsGroup(const std::vector<std::string> &keys,
+                                             const std::vector<const DeviceBlobList *> &sources, const SetParam &param,
+                                             std::vector<std::string> *confirmed)
+{
+    FullParam create;
+    create.writeMode = param.writeMode;
+    std::vector<size_t> sizes;
+    sizes.reserve(sources.size());
+    for (auto *source : sources) {
+        sizes.push_back(DeviceReservationSize(*source));
+    }
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    std::vector<bool> exists(keys.size());
+    RETURN_IF_NOT_OK(MultiCreate(keys, sizes, create, false, buffers, exists, true));
+    std::vector<const DeviceBlobList *> fresh;
+    std::vector<D2HObjectView> views;
+    BuildD2HObjectViews([&](size_t i) { return sources[i]; }, exists, buffers, fresh, views);
+    RETURN_OK_IF_TRUE(views.empty());
+    RETURN_IF_NOT_OK(CopyDeviceDataToBoundShm(views));
+    return MultiPublish(buffers, param, fresh, confirmed);
+}
+
 Status ObjectClientImpl::MSetD2HImpl(const std::vector<std::string> &objectKeys,
                                      const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
-                                     std::vector<std::string> *outLocalSetKeys)
+                                     std::vector<std::string> *outLocalSetKeys, bool routed)
 {
     transfer::AscendTransferType type;
     RETURN_IF_NOT_OK(PrepareDeviceTransfer(devBlobList.front().deviceIdx, type, MemcpyKind::DEVICE_TO_HOST));
     if (transfer::UsesHixl(type)) {
+        if (routed) {
+            return MSetD2HRouted(objectKeys, devBlobList, setParam, outLocalSetKeys);
+        }
         return BondSetWithHixlTransport(objectKeys, devBlobList, setParam, outLocalSetKeys);
     }
-    return MSetD2HViaBuffers(objectKeys, devBlobList, setParam, outLocalSetKeys, false);
-}
 
-Status ObjectClientImpl::MSetD2HViaBuffers(const std::vector<std::string> &objectKeys,
-                                           const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
-                                           std::vector<std::string> *outLocalSetKeys,
-                                           bool requireBoundShm)
-{
     // Step1: execute Exist check
     std::vector<std::shared_ptr<Buffer>> bufferList;
     std::vector<bool> exists;
     std::vector<const DeviceBlobList *> filteredDeviceBlobRefs;
-    RETURN_IF_NOT_OK(DeviceDataCreate(objectKeys, devBlobList, setParam, bufferList, exists, filteredDeviceBlobRefs,
-                                      requireBoundShm));
+    RETURN_IF_NOT_OK(DeviceDataCreate(objectKeys, devBlobList, setParam, bufferList, exists, filteredDeviceBlobRefs));
 
     // If all objects already exist, return success immediately
     if (filteredDeviceBlobRefs.empty()) {
@@ -1995,9 +2117,6 @@ Status ObjectClientImpl::MSetD2HViaBuffers(const std::vector<std::string> &objec
     // Step3: Execute final MultiPublish operation. Serialize blob sizes directly from the filtered
     // device-blob refs; the synchronous request construction does not retain them.
     PerfPoint point(PerfKey::CLIENT_MULTI_PUBLISH_OBJECT);
-    if (requireBoundShm) {
-        return MultiPublish(bufferList, setParam, {}, outLocalSetKeys);
-    }
     return MultiPublish(bufferList, setParam, filteredDeviceBlobRefs, outLocalSetKeys);
 }
 
@@ -2024,7 +2143,7 @@ Status ObjectClientImpl::CheckMSetD2HInput(const std::vector<std::string> &objec
     if (!Validator::IsBatchSizeUnderLimit(objectKeys.size())) {
         RETURN_STATUS(K_INVALID, FormatString("The objectKeys size exceed %d.", OBJECT_KEYS_MAX_SIZE_LIMIT));
     }
-    return Status::OK();
+    return ValidateDeviceDataCreateBlobs(devBlobList, devBlobList.front().deviceIdx);
 }
 
 bool ObjectClientImpl::IsBufferAlive(uint32_t version)
@@ -2114,9 +2233,8 @@ Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyLi
     RETURN_IF_NOT_OK(
         ConstructMultiCreateParam(objectKeyList, dataSizeList, bufferList, multiCreateParamList, dataSizeSum));
     point.Record();
-    if (!enableLocalCache_) {
+    if (!enableLocalCache_ && !requireBoundShm) {
         // Route each buffer to its hash-ring-selected worker via the transport layer.
-        CHECK_FAIL_RETURN_STATUS(!requireBoundShm, K_INVALID, "Bound SHM is incompatible with routed placement");
         return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
     }
     // If failed with create, need to rollback.
@@ -5124,7 +5242,6 @@ Status GetWorkerGetFailure(const GetRspPb &rsp, const HostPort &worker, const st
     return WithRpcDiag(WithProviderUbFailureDetail(std::move(status), rsp), "Get", worker);
 }
 
-const std::string K_SEPARATOR = "$";
 constexpr size_t MAX_UB_GET_ATTEMPTS = 4;
 
 #ifdef USE_URMA

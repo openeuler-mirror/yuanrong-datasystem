@@ -103,6 +103,10 @@ public:
     virtual Status InvokeDecreaseReferences(const TransportRequestContext &context,
                                             const std::vector<ShmKey> &shmIds, bool delayRelease = false);
 
+    /** @brief Release D2RH targets immediately or with the Worker DMA grace period. */
+    Status ReleaseHixlWrites(const TransportRequestContext &context, const std::vector<ShmKey> &shmIds,
+                             bool delayRelease);
+
     /** @brief Exchange URMA connection data over this worker's cached brpc channel. */
     virtual Status ExchangeUrmaConnectInfo(UrmaHandshakeRspPb &response);
 
@@ -193,6 +197,9 @@ protected:
     void ObserveUbHealthSummary(const UbHealthSummaryPb &encoded);
 
 private:
+    Status DecreaseReferences(const TransportRequestContext &context, const std::vector<ShmKey> &shmIds,
+                              DecreaseReferenceRequest &request);
+
     HostPort workerAddress_;
     std::shared_ptr<Signature> signature_;
     BrpcChannelConfig channelConfig_;

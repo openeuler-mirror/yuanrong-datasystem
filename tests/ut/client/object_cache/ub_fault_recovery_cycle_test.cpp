@@ -149,6 +149,8 @@ void IsolateWorkerViaWriteTargetFault(UbHealthFilter &filter, FaultCycleDataPlan
     manager.RunAndWait();
     ASSERT_EQ(manager.queryCount, 1u);
     EXPECT_FALSE(filter.IsAvailable(WORKER, client::WorkerAccessAction::CONTROL));
+    EXPECT_FALSE(filter.IsAvailable(WORKER, client::WorkerAccessAction::SET));
+    EXPECT_TRUE(filter.IsAvailable(WORKER, client::WorkerAccessAction::HCCS_SET));
     EXPECT_FALSE(filter.IsWriteTargetAvailable(WORKER));
 }
 }  // namespace

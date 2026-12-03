@@ -68,6 +68,7 @@
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/status_helper.h"
+#include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/client/object_cache/transport/object_read/object_read_types.h"
 #include "datasystem/protos/master_object.pb.h"
@@ -80,7 +81,6 @@
 #include "datasystem/worker/object_cache/cache_hit_info.h"
 #include "datasystem/worker/object_cache/device/worker_device_oc_manager.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
-#include "datasystem/worker/object_cache/service/worker_oc_service_multi_publish_impl.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/worker_health_check.h"
 #include "datasystem/worker/worker_liveness_check.h"
@@ -90,6 +90,7 @@
 #define private public
 #include "datasystem/worker/object_cache/data_migrator/data_migrator.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_delete_impl.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_multi_publish_impl.h"
 #include "datasystem/worker/object_cache/worker_oc_constants.h"
 #include "datasystem/worker/object_cache/worker_oc_service_impl.h"
 #include "datasystem/worker/object_cache/worker_worker_oc_service_impl.h"
@@ -2343,6 +2344,57 @@ TEST_F(WorkerOcServiceImplTest, CreateMetadataMapsUndispatchedOwnerPeerDead)
     EXPECT_EQ(api->CreateMetaCallCount(), 0);
 }
 
+TEST_F(WorkerOcServiceImplTest, MultiPublishPreservesLayoutsAfterNxSkipAndPartialRetry)
+{
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    std::vector<std::string> keys{ "nx-hit", "first", "retry" };
+    MultiPublishReqPb req;
+    std::vector<std::shared_ptr<SafeObjType>> entries;
+    for (const auto &key : keys) {
+        placement_.SetOwner(key, localAddress_);
+        auto *info = req.add_object_info();
+        info->set_object_key(key);
+        info->add_blob_sizes(key == "retry" ? 16 : 8);
+        if (key != "retry") {
+            info->add_blob_sizes(8);
+        }
+        entries.emplace_back(MakeMetadataFailureObject(ObjectLifeState::OBJECT_INVALID));
+        (*entries.back())->SetDataSize(16);
+    }
+    entries.front().reset();
+    auto api = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    api->SetCreateMultiMetaHandler([](master::CreateMultiMetaReqPb &request, master::CreateMultiMetaRspPb &rsp) {
+        if (request.metas_size() == 2) {
+            rsp.add_failed_object_keys("retry");
+            rsp.mutable_last_rc()->set_error_code(K_TRY_AGAIN);
+        }
+        return Status::OK();
+    });
+    auto manager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, metadataRoute_);
+    manager->SetApi(localAddress_, api);
+    auto param = MakeCrudParam(manager);
+    auto pool = std::make_shared<ThreadPool>(1);
+    WorkerOcServiceMultiPublishImpl publish(param, pool, pool, requestAuthenticator_, localAddress_);
+    std::unordered_set<std::string> failed;
+    std::unordered_set<std::string> rollback;
+    Status lastRc;
+    DS_ASSERT_OK(publish.SendToMasterAndUpdateObject(req, keys, failed, entries, lastRc, rollback));
+    pool->Submit([] {}).get();
+    DS_ASSERT_OK(lastRc);
+    auto requests = api->CreateMultiMetaRequests();
+    ASSERT_EQ(requests.size(), 2U);
+    ASSERT_EQ(requests.front().metas_size(), 2);
+    ASSERT_EQ(requests.back().metas_size(), 1);
+    for (const auto &request : requests) {
+        const auto &meta = request.metas(request.metas_size() - 1);
+        EXPECT_EQ(meta.object_key(), "retry");
+        ASSERT_EQ(meta.device_info().blob_sizes_size(), 1);
+        EXPECT_EQ(meta.device_info().blob_sizes(0), 16);
+    }
+}
+
 TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaFollowsRedirectToTarget)
 {
     ScopedRequestContext requestContext;
@@ -4518,14 +4570,19 @@ TEST_F(WorkerOcServiceImplTest, OwnerOnlyHixlMultiCreateAndLocalOrPeerGetDescrib
     MultiCreateReqPb req;
     req.set_client_id("device-client");
     req.set_physical_device_id(9);
+    req.set_is_routed(true);
+    req.set_request_timeout(30000);
+    req.set_protect_hixl_write(true);
     impl_->memoryRefTable_->InitShmRefForClient(ClientKey::Intern(req.client_id()), true);
     for (const char *key : { "first", "second", "third", "fourth", "present" }) {
         req.add_object_key(key);
         req.add_data_size(32);
+        req.add_allocation_ids(GetStringUuid());
     }
     AddObject("present");
     MultiCreateRspPb create;
     DS_ASSERT_OK(impl_->createProc_->MultiCreate(req, create));
+    ASSERT_TRUE(create.hixl_write_protected());
     ASSERT_EQ(create.results_size(), 5);
     EXPECT_TRUE(create.exists(4));
     EXPECT_FALSE(create.results(4).has_hixl_endpoint_index());
@@ -4535,11 +4592,15 @@ TEST_F(WorkerOcServiceImplTest, OwnerOnlyHixlMultiCreateAndLocalOrPeerGetDescrib
     MultiCreateReqPb existing;
     existing.set_client_id(req.client_id());
     existing.set_physical_device_id(req.physical_device_id());
+    existing.set_request_timeout(req.request_timeout());
+    existing.set_protect_hixl_write(true);
+    existing.add_allocation_ids(GetStringUuid());
     existing.add_object_key("present");
     existing.add_data_size(32);
     MultiCreateRspPb noWrites;
     DS_ASSERT_OK(impl_->createProc_->MultiCreate(existing, noWrites));
     ASSERT_EQ(noWrites.results_size(), 1);
+    EXPECT_FALSE(noWrites.hixl_write_protected());
     EXPECT_TRUE(noWrites.exists(0));
     EXPECT_FALSE(noWrites.results(0).has_hixl_endpoint_index());
     EXPECT_TRUE(noWrites.hixl_endpoints().empty());

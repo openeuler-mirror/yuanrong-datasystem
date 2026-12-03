@@ -48,6 +48,12 @@ struct HixlTransferTask {
     uint64_t registrationEpoch = 0;
 };
 
+struct HixlTransferResult {
+    HixlTransferResult(Status rc, bool safe = true) : status(std::move(rc)), safeToRelease(safe) {}
+    Status status;
+    bool safeToRelease;
+};
+
 class HixlTransferExecutor {
 public:
     HixlTransferExecutor(HixlOptions options, const DsHixlApi &api, HixlDeviceBinder bind);
@@ -57,7 +63,7 @@ public:
     Status RegisterMemory(void *address, size_t bytes);
     Status UnregisterMemory(void *address);
     Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
-    Status Execute(const HixlTransferTask &task);
+    HixlTransferResult Execute(const HixlTransferTask &task);
     Status Shutdown();
     const HixlOptions &Options() const { return options_; }
     bool IsQuarantined() const { return quarantined_.load(); }
@@ -73,17 +79,18 @@ private:
         std::vector<std::pair<int32_t, DsHixlMemHandle>> handles;
     };
     struct Connection {
-        std::timed_mutex mutex;
+        std::shared_timed_mutex mutex;
         bool connected = false;
         uint64_t registrationEpoch = 0;
     };
     Status InitEngine(int32_t device);
-    Status CheckAndConnect(const HixlTransferTask &task, std::unique_lock<std::timed_mutex> &lease);
+    Status CheckAndConnect(const HixlTransferTask &task, std::shared_lock<std::shared_timed_mutex> &lease);
+    Status RefreshConnection(const HixlTransferTask &task, Connection &connection);
     Status RegisterRegion(uintptr_t address, size_t size, int32_t allocationDevice, bool *backingAdopted);
     Status ReleaseRegion(uintptr_t address, Region &region);
     bool Covers(uintptr_t address, size_t bytes) const;
-    Status TransferSync(const HixlTransferTask &task);
-    Status TransferBufferPool(const HixlTransferTask &task);
+    HixlTransferResult TransferSync(const HixlTransferTask &task);
+    HixlTransferResult TransferBufferPool(const HixlTransferTask &task);
 
     const HixlOptions options_;
     const DsHixlApi &api_;

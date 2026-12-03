@@ -49,6 +49,7 @@
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/strings_util.h"
+#include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/hetero_client.h"
@@ -568,8 +569,12 @@ protected:
         create.set_physical_device_id(physicalDevice);
         create.add_object_key(GetStringUuid());
         create.add_data_size(8);
+        create.add_allocation_ids(GetStringUuid());
+        create.set_request_timeout(30'000);
+        create.set_protect_hixl_write(true);
         MultiCreateRspPb allocation;
         DS_ASSERT_OK(target.InvokeMultiCreate(30'000, create, allocation, version));
+        ASSERT_TRUE(allocation.hixl_write_protected());
         ASSERT_EQ(allocation.results_size(), 1);
         ASSERT_EQ(allocation.hixl_endpoints_size(), 1);
         ASSERT_EQ(allocation.hixl_registration_epoch_size(), 1);
@@ -580,7 +585,8 @@ protected:
         EXPECT_EQ(allocation.hixl_registration_epoch(0), source.hixl_registration_epoch());
         EXPECT_EQ(allocation.results(0).hixl_region().size(), 8u);
         ASSERT_FALSE(allocation.results(0).shm_id().empty());
-        DS_ASSERT_OK(reader.DecreaseWorkerRef({ ShmKey::Intern(allocation.results(0).shm_id()) }));
+        DS_ASSERT_OK(target.ReleaseHixlWrites({ reader.clientId_, "", options.tenantId },
+                                             { ShmKey::Intern(allocation.results(0).shm_id()) }, false));
 
         std::shared_ptr<KVClient> publisher;
         InitTestKVClientForRemoteH2D(1, publisher);

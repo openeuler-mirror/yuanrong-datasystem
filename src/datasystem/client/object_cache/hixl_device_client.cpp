@@ -7,8 +7,11 @@
 #include <string_view>
 #include "datasystem/client/object_cache/hixl_device_batch.h"
 #include "datasystem/client/object_cache/transport/data_plane/shm_connection.h"
+#include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/util/raii.h"
+#include "datasystem/common/util/rpc_util.h"
+#include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/uuid_generator.h"
 
 namespace datasystem {
@@ -19,62 +22,29 @@ transfer::HixlDeadline Deadline()
     return std::chrono::steady_clock::now() + std::chrono::microseconds(ApiDeadline::Instance().ApiRemainingUs());
 }
 
-Status CheckSession(const std::shared_ptr<transfer::HixlSession> &session, int32_t device)
+constexpr int64_t RELEASE_TIMEOUT_MS = 1000;
+
+void DropClientReferences(ClientMemoryRefTable &refs, const std::vector<ShmKey> &ids)
 {
-    if (session) {
-        CHECK_FAIL_RETURN_STATUS(session->options.devices.front() == device, K_INVALID, "HIXL SDK device changed");
-        CHECK_FAIL_RETURN_STATUS(!session->transport.IsQuarantined(), K_NOT_READY, "HIXL SDK requires restart");
+    for (const auto &id : ids) {
+        (void)refs.DecreaseRef(id);
     }
-    return Status::OK();
 }
 
-void ReturnReferences(const client::TransportRequestContext &context, client::WorkerRpcDispatcher &rpc,
-                      const HostPort &worker, const std::vector<ShmKey> &ids, ClientMemoryRefTable &clientRefs)
+void ReturnWorkerReferences(const client::TransportRequestContext &context, client::WorkerRpcDispatcher &rpc,
+                            const HostPort &worker, const std::vector<ShmKey> &ids)
 {
-    if (ids.empty()) {
-        return;
-    }
-    constexpr int64_t releaseMs = 1000;
-    ApiDeadlineGuard releaseDeadline(releaseMs);
+    ApiDeadlineGuard deadline(RELEASE_TIMEOUT_MS);
     auto result = rpc.Invoke(worker, "DecreaseReference", [&](client::WorkerRpcClient &c) {
         return c.InvokeDecreaseReferences(context, ids);
     });
     LOG_IF_ERROR(result.status, "Failed to return object references to data worker");
-    for (const auto &id : ids) {
-        (void)clientRefs.DecreaseRef(id);
-    }
 }
 
-Status PrepareWrite(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &blobs,
-                    const client::TransportRequestContext &context, const HostPort &worker,
-                    client::WorkerRpcDispatcher &rpc, const transfer::HixlSession &session,
-                    ClientMemoryRefTable &clientRefs, std::vector<ShmKey> &allocations, MultiPublishReqPb &publish,
-                    transfer::HixlEndpointBatches &batches)
+Status BuildWriteBatch(const MultiCreateReqPb &req, const MultiCreateRspPb &rsp,
+                       const std::vector<const DeviceBlobList *> &blobs, MultiPublishReqPb &publish,
+                       transfer::HixlEndpointBatches &batches)
 {
-    MultiCreateReqPb req;
-    req.set_client_id(context.clientId);
-    req.set_tenant_id(context.tenantId);
-    req.set_token(context.token);
-    req.set_physical_device_id(session.physicalDevice);
-    req.set_request_timeout(TimeoutDuration::CeilUsToMs(ApiDeadline::Instance().ApiRemainingUs()));
-    for (size_t i = 0; i < keys.size(); ++i) {
-        uint64_t size;
-        RETURN_IF_NOT_OK(DevicePayloadSize(blobs[i], size));
-        req.add_object_key(keys[i]);
-        req.add_data_size(size);
-        auto id = GetStringUuid();
-        allocations.push_back(ShmKey::Intern(id));
-        clientRefs.IncreaseRef(allocations.back());
-        req.add_allocation_ids(std::move(id));
-    }
-    MultiCreateRspPb rsp;
-    uint32_t version = 0;
-    RETURN_IF_NOT_OK(rpc.Invoke(worker, "MultiCreate", [&](client::WorkerRpcClient &c) {
-        return c.InvokeMultiCreate(req.request_timeout(), req, rsp, version);
-    }).status);
-    CHECK_FAIL_RETURN_STATUS(rsp.results_size() == req.object_key_size() && rsp.exists_size() == rsp.results_size(),
-                             K_INVALID, "Incomplete HIXL MultiCreate");
-    RETURN_IF_NOT_OK(CheckHixlWriteTargets(session.options.mode, rsp));
     for (int i = 0; i < rsp.results_size(); ++i) {
         if (rsp.exists(i)) {
             continue;
@@ -83,19 +53,78 @@ Status PrepareWrite(const std::vector<std::string> &keys, const std::vector<Devi
         const bool matchesRegion = item.has_hixl_region() && item.hixl_region().size() == req.data_size(i);
         CHECK_FAIL_RETURN_STATUS(matchesRegion && item.shm_id() == req.allocation_ids(i), K_INVALID,
                                  "Invalid HIXL allocation");
-        RETURN_IF_NOT_OK(AppendHixlWrite(rsp, item, blobs[i], batches));
+        RETURN_IF_NOT_OK(AppendHixlWrite(rsp, item, *blobs[i], batches));
         auto *object = publish.add_object_info();
-        object->set_object_key(keys[i]);
+        object->set_object_key(req.object_key(i));
         object->set_shm_id(item.shm_id());
         object->set_data_size(req.data_size(i));
+        for (const auto &blob : blobs[i]->blobs) {
+            object->add_blob_sizes(blob.size);
+        }
     }
     return Status::OK();
 }
 
-Status PublishWrite(const client::TransportRequestContext &context, const HostPort &worker,
-                    client::WorkerRpcDispatcher &rpc, int32_t timeoutMs, const SetParam &param,
-                    MultiPublishReqPb &publish, std::vector<std::string> *confirmed)
+Status PrepareWrite(const std::vector<std::string> &keys, const std::vector<const DeviceBlobList *> &blobs, bool routed,
+                    const client::TransportRequestContext &context, const HostPort &worker,
+                    client::WorkerRpcDispatcher &rpc, const transfer::HixlSession &session,
+                    ClientMemoryRefTable &clientRefs, const std::shared_ptr<client::Routing> &routing,
+                    std::vector<ShmKey> &allocations, MultiPublishReqPb &publish,
+                    transfer::HixlEndpointBatches &batches)
 {
+    MultiCreateReqPb req;
+    req.set_client_id(context.clientId);
+    req.set_tenant_id(context.tenantId);
+    req.set_token(context.token);
+    req.set_physical_device_id(session.physicalDevice);
+    req.set_is_routed(routed);
+    req.set_request_timeout(TimeoutDuration::CeilUsToMs(ApiDeadline::Instance().ApiRemainingUs()));
+    for (size_t i = 0; i < keys.size(); ++i) {
+        req.add_object_key(keys[i]);
+        req.add_data_size(DeviceReservationSize(*blobs[i]));
+        auto id = GetStringUuid();
+        allocations.push_back(ShmKey::Intern(id));
+        clientRefs.IncreaseRef(allocations.back());
+        req.add_allocation_ids(std::move(id));
+    }
+    MultiCreateRspPb rsp;
+    uint32_t version = 0;
+    req.set_protect_hixl_write(true);
+    const auto create = rpc.Invoke(worker, "MultiCreate", [&](client::WorkerRpcClient &c) {
+        return c.InvokeMultiCreate(req.request_timeout(), req, rsp, version);
+    });
+    if (routing && IsRoutingEvictionFailure(create.status)) {
+        routing->UpdateState(worker, create.status.GetCode());
+    }
+    if (create.executionState == client::RpcExecutionState::NOT_SENT) {
+        DropClientReferences(clientRefs, allocations);
+        allocations.clear();
+    }
+    RETURN_IF_NOT_OK(create.status);
+    CHECK_FAIL_RETURN_STATUS(rsp.results_size() == req.object_key_size() && rsp.exists_size() == rsp.results_size(),
+                             K_INVALID, "Incomplete HIXL MultiCreate");
+    RETURN_OK_IF_TRUE(std::all_of(rsp.exists().begin(), rsp.exists().end(), [](bool exists) { return exists; }));
+    if (!rsp.hixl_write_protected()) {
+        ReturnWorkerReferences(context, rpc, worker, allocations);
+        DropClientReferences(clientRefs, allocations);
+        allocations.clear();
+        RETURN_STATUS(K_NOT_SUPPORTED, "Target worker does not support protected HIXL writes");
+    }
+    RETURN_IF_NOT_OK(CheckHixlWriteTargets(session.options.mode, rsp));
+    return BuildWriteBatch(req, rsp, blobs, publish, batches);
+}
+
+Status PublishWrite(client::WorkerRpcDispatcher &rpc, const HostPort &worker,
+                    const client::TransportRequestContext &context, const SetParam &param,
+                    int32_t timeoutMs, bool routed, MultiPublishReqPb &publish,
+                    std::vector<std::string> *confirmed, bool *usedHixl)
+{
+    if (usedHixl) {
+        *usedHixl = true;
+    }
+    AccessTransportTracker::Record(AccessTransportKind::HIXL);
+    publish.set_is_routed(routed);
+    publish.set_hixl_write_complete(true);
     publish.set_client_id(context.clientId);
     publish.set_tenant_id(context.tenantId);
     publish.set_token(context.token);
@@ -146,6 +175,14 @@ Status CollectDeviceReadRefs(const GetRspPb &rsp, transfer::HixlMode mode, Clien
 }
 }  // namespace
 
+Status ObjectClientImpl::CheckHccsDevice(const std::shared_ptr<transfer::HixlSession> &session, int32_t device)
+{
+    if (session) {
+        CHECK_FAIL_RETURN_STATUS(session->options.devices.front() == device, K_INVALID, "HIXL SDK device changed");
+    }
+    return Status::OK();
+}
+
 Status ObjectClientImpl::InitClientHixl(int32_t device)
 {
     auto existing = std::atomic_load(&hixl_);
@@ -157,7 +194,8 @@ Status ObjectClientImpl::InitClientHixl(int32_t device)
         RETURN_IF_NOT_OK(transfer::AcquireClientHixl(std::move(options), device, existing));
         std::atomic_store(&hixl_, existing);
     }
-    return CheckSession(existing, device);
+    CHECK_FAIL_RETURN_STATUS(!existing->transport.IsQuarantined(), K_NOT_READY, "HIXL SDK requires restart");
+    return CheckHccsDevice(existing, device);
 }
 
 bool ObjectClientImpl::UseShmForHccsTransfer(const HostPort &worker) const
@@ -174,44 +212,62 @@ Status ObjectClientImpl::BondSetWithHixlTransport(const std::vector<std::string>
     std::shared_lock<std::shared_timed_mutex> guard(shutdownMux_);
     RETURN_IF_NOT_OK(IsClientReady());
     RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
-    CHECK_FAIL_RETURN_STATUS(!blobs.empty() && keys.size() == blobs.size(), K_INVALID, "Invalid HCCS write batch");
     ApiDeadlineGuard deadline(requestTimeoutMs_);
     std::unordered_set<std::string_view> unique;
-    for (size_t i = 0; i < keys.size(); ++i) {
-        CHECK_FAIL_RETURN_STATUS(blobs[i].deviceIdx == blobs.front().deviceIdx && unique.emplace(keys[i]).second,
-                                 K_INVALID, "Mixed devices or duplicate HCCS write key");
+    unique.reserve(keys.size());
+    for (const auto &key : keys) {
+        CHECK_FAIL_RETURN_STATUS(unique.emplace(key).second, K_INVALID, "Duplicate HCCS write key");
+    }
+    std::vector<const DeviceBlobList *> sources;
+    sources.reserve(blobs.size());
+    for (const auto &object : blobs) {
+        sources.push_back(&object);
     }
     HostPort worker;
     RETURN_IF_NOT_OK(GetCurrentWorkerHostPort(worker));
     CHECK_FAIL_RETURN_STATUS(workerApi_->ascendTransferType_.load() == requestedAscendType_, K_NOT_SUPPORTED,
                              "Bound worker Ascend transfer type changed before device write");
     if (UseShmForHccsTransfer(worker)) {
-        RETURN_IF_NOT_OK(CheckSession(std::atomic_load(&hixl_), blobs.front().deviceIdx));
+        RETURN_IF_NOT_OK(CheckHccsDevice(std::atomic_load(&hixl_), blobs.front().deviceIdx));
+        RETURN_IF_NOT_OK(CheckDeviceValid({ static_cast<uint32_t>(blobs.front().deviceIdx) }));
         guard.unlock();
-        return MSetD2HViaBuffers(keys, blobs, param, confirmed, true);
+        return WriteLocalHccsGroup(keys, sources, param, confirmed);
     }
-    RETURN_IF_NOT_OK(InitClientHixl(blobs.front().deviceIdx));
+    return WriteHccsGroup(worker, keys, sources, param, false, confirmed);
+}
+
+Status ObjectClientImpl::WriteHccsGroup(const HostPort &worker, const std::vector<std::string> &keys,
+                                        const std::vector<const DeviceBlobList *> &blobs, const SetParam &param,
+                                        bool routed, std::vector<std::string> *confirmed, bool *usedHixl)
+{
+    RETURN_IF_NOT_OK(InitClientHixl(blobs.front()->deviceIdx));
     auto session = std::atomic_load(&hixl_);
     auto rpc = transportLayer_->GetRpcDispatcher();
     RETURN_RUNTIME_ERROR_IF_NULL(rpc);
     auto context = BuildTransportRequestContext();
     std::vector<ShmKey> allocations;
-    bool safe = true;
-    Raii release([&] {
-        if (safe) {
-            ReturnReferences(context, *rpc, worker, allocations, memoryRefCount_);
-        }
-    });
+    Raii release([&] { DropClientReferences(memoryRefCount_, allocations); });
     MultiPublishReqPb publish;
     transfer::HixlEndpointBatches batches;
-    RETURN_IF_NOT_OK(PrepareWrite(keys, blobs, context, worker, *rpc, *session, memoryRefCount_, allocations,
-                                  publish, batches));
-    RETURN_OK_IF_TRUE(publish.object_info().empty());
-    safe = false;
-    auto rc = session->transport.Transfer(transfer::HixlOp::Write, std::move(batches), Deadline());
-    safe = !session->transport.IsQuarantined();
-    RETURN_IF_NOT_OK(rc);
-    return PublishWrite(context, worker, *rpc, requestTimeoutMs_, param, publish, confirmed);
+    bool safeToRelease = true;
+    auto rc = PrepareWrite(keys, blobs, routed, context, worker, *rpc, *session, memoryRefCount_,
+                           routed ? std::atomic_load(&routing_) : nullptr, allocations, publish, batches);
+    if (rc.IsOk() && !publish.object_info().empty()) {
+        auto write = session->transport.Transfer(transfer::HixlOp::Write, std::move(batches), Deadline());
+        safeToRelease = write.safeToRelease;
+        rc = std::move(write.status);
+        if (rc.IsOk()) {
+            rc = PublishWrite(*rpc, worker, context, param, requestTimeoutMs_, routed, publish, confirmed, usedHixl);
+        }
+    }
+    if (rc.IsError() && !allocations.empty()) {
+        ApiDeadlineGuard deadline(RELEASE_TIMEOUT_MS);
+        const auto cleanup = rpc->Invoke(worker, "DecreaseReference", [&](client::WorkerRpcClient &c) {
+            return c.ReleaseHixlWrites(context, allocations, !safeToRelease);
+        });
+        LOG_IF_ERROR(cleanup.status, "Worker will recover unreturned HIXL writes");
+    }
+    return rc;
 }
 
 Status ObjectClientImpl::BondGetWithHixlTransport(const std::vector<std::string> &keys,
@@ -238,7 +294,7 @@ Status ObjectClientImpl::BondGetWithHixlTransport(const std::vector<std::string>
     CHECK_FAIL_RETURN_STATUS(api->ascendTransferType_.load() == requestedAscendType_, K_NOT_SUPPORTED,
                              "Bound worker Ascend transfer type changed before device read");
     auto session = std::atomic_load(&hixl_);
-    RETURN_IF_NOT_OK(CheckSession(session, blobs.front().deviceIdx));
+    RETURN_IF_NOT_OK(CheckHccsDevice(session, blobs.front().deviceIdx));
     GetParam param{ .objectKeys = keys, .subTimeoutMs = static_cast<int64_t>(timeoutMs),
                     .readParams = {}, .queryL2Cache = false };
     if (session) {
@@ -255,7 +311,8 @@ Status ObjectClientImpl::BondGetWithHixlTransport(const std::vector<std::string>
     Raii release([&] {
         if (result.safeToRelease) {
             for (const auto &[worker, ids] : refs) {
-                ReturnReferences(context, *rpc, worker, ids, memoryRefCount_);
+                ReturnWorkerReferences(context, *rpc, worker, ids);
+                DropClientReferences(memoryRefCount_, ids);
             }
         }
     });
@@ -304,9 +361,10 @@ Status ObjectClientImpl::CopyHixlReadResult(const std::vector<std::string> &keys
         RETURN_IF_NOT_OK(InitClientHixl(blobs.front().deviceIdx));
         auto session = std::atomic_load(&hixl_);
         result.safeToRelease = false;
-        auto rc = session->transport.Transfer(transfer::HixlOp::Read, std::move(batches), Deadline());
-        result.safeToRelease = !session->transport.IsQuarantined();
-        RETURN_IF_NOT_OK(rc);
+        auto read = session->transport.Transfer(transfer::HixlOp::Read, std::move(batches), Deadline());
+        result.safeToRelease = read.safeToRelease;
+        RETURN_IF_NOT_OK(read.status);
+        AccessTransportTracker::Record(AccessTransportKind::HIXL);
     }
     failed = std::move(missing);
     return Status::OK();

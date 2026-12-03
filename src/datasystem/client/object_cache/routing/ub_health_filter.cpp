@@ -369,7 +369,7 @@ void UbHealthFilter::EnablePortHealthVerificationIfSupportedLocked(const HostPor
 
 bool UbHealthFilter::IsAvailable(const HostPort &addr, WorkerAccessAction action) const
 {
-    if (!IsClientUbFaultIsolationEnabled()) {
+    if (action == WorkerAccessAction::HCCS_SET || !IsClientUbFaultIsolationEnabled()) {
         return true;
     }
     if (action == WorkerAccessAction::GET) {

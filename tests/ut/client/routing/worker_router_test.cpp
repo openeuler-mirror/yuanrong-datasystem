@@ -96,6 +96,70 @@ protected:
 
 // === WorkerRouter Tests ===
 
+TEST_F(RoutingTest, HccsPlacementHashesTenantNamespaceAndReturnsRawKeys)
+{
+    auto router = CreateRouter();
+    DS_ASSERT_OK(UpdateHashRing(router, BuildRing(), BuildHostIdMap()));
+    const auto policy = client::DataPlacementPolicy::PREFERRED_META_OWNER;
+    const auto action = client::WorkerAccessAction::HCCS_SET;
+    std::vector<std::string> keys;
+    std::unordered_map<HostPort, std::vector<std::string>> scoped;
+    std::unordered_map<HostPort, std::vector<std::string>> raw;
+    std::unordered_map<HostPort, std::vector<std::string>> groups;
+    for (int i = 0; i < 100; ++i) {
+        const auto key = "key-" + std::to_string(i);
+        keys.emplace_back(key);
+        HostPort owner;
+        DS_ASSERT_OK(router->SelectWorker("tenant$" + key, policy, action, owner));
+        scoped[owner].push_back(key);
+        DS_ASSERT_OK(router->SelectWorker(key, policy, action, owner));
+        raw[owner].push_back(key);
+    }
+    ASSERT_NE(scoped, raw);
+    DS_ASSERT_OK(router->SelectWorkers(keys, policy, action, groups, {}, "tenant$"));
+    EXPECT_EQ(groups, scoped);
+    DS_ASSERT_OK(router->SelectWorkers(keys, policy, action, groups));
+    EXPECT_EQ(groups, raw);
+}
+
+TEST_F(RoutingTest, ConfirmedLocalWorkerWithoutHostIdsHonorsPlacementAndHealth)
+{
+    auto router = CreateRouter("");
+    auto emptyHosts = std::make_shared<std::unordered_map<std::string, std::string>>();
+    DS_ASSERT_OK(UpdateHashRing(router, BuildRing(), emptyHosts));
+    const HostPort local("127.0.0.1", 1000);
+    const HostPort remote("127.0.0.1", 2000);
+    const auto action = client::WorkerAccessAction::HCCS_SET;
+    using Policy = client::DataPlacementPolicy;
+    std::vector<std::string> keys;
+    for (int i = 0; i < 100; ++i) {
+        keys.emplace_back("placement-" + std::to_string(i));
+    }
+    std::unordered_map<HostPort, std::vector<std::string>> owners;
+    DS_ASSERT_OK(router->SelectWorkers(keys, Policy::PREFERRED_META_OWNER, action, owners));
+    ASSERT_EQ(owners.size(), 2U);
+    std::unordered_map<HostPort, std::vector<std::string>> groups;
+    auto select = [&](Policy policy) {
+        return router->SelectWorkers(keys, policy, action, groups, {}, {}, &local);
+    };
+    DS_ASSERT_OK(select(Policy::PREFERRED_META_OWNER));
+    EXPECT_EQ(groups, owners);
+    for (auto policy : { Policy::PREFERRED_SAME_NODE, Policy::REQUIRED_SAME_NODE }) {
+        DS_ASSERT_OK(select(policy));
+        ASSERT_EQ(groups.size(), 1U);
+        EXPECT_EQ(groups.at(local), keys);
+    }
+    DS_ASSERT_OK(router->SelectWorkers(keys, Policy::PREFERRED_SAME_NODE, action, groups));
+    EXPECT_EQ(groups, owners);
+    EXPECT_EQ(router->SelectWorkers(keys, Policy::REQUIRED_SAME_NODE, action, groups).GetCode(),
+              K_NO_AVAILABLE_WORKER);
+    router->UpdateState(local, K_SCALE_DOWN);
+    EXPECT_EQ(select(Policy::REQUIRED_SAME_NODE).GetCode(), K_NO_AVAILABLE_WORKER);
+    DS_ASSERT_OK(select(Policy::PREFERRED_SAME_NODE));
+    ASSERT_EQ(groups.size(), 1U);
+    EXPECT_EQ(groups.at(remote), keys);
+}
+
 TEST_F(RoutingTest, TestSelectWorkerEmptyRing)
 {
     auto router = CreateRouter();

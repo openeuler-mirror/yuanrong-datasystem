@@ -177,7 +177,7 @@ PybindDefineRegisterer g_pybind_define_f_HeteroClient("HeteroClient", PRIORITY_L
                          const std::string &clientPublicKey, const std::string &clientPrivateKey,
                          const std::string &serverPublicKey, const std::string &accessKey, const std::string &secretKey,
                          const std::string &tenantId, int32_t reqTimeoutMs, bool enableLocalCache,
-                         std::optional<DataPlacementPolicy> placement) {
+                         std::optional<DataPlacementPolicy> placement, std::shared_ptr<IServiceDiscovery> discovery) {
             ConnectOptions connectOpts{
                 .host = host,
                 .port = port,
@@ -191,13 +191,14 @@ PybindDefineRegisterer g_pybind_define_f_HeteroClient("HeteroClient", PRIORITY_L
                 .secretKey = secretKey,
                 .tenantId = tenantId,
                 .enableLocalCache = enableLocalCache,
-                .dataPlacementPolicy = placement.value_or(DataPlacementPolicy::PREFERRED_SAME_NODE)
+                .dataPlacementPolicy = placement.value_or(DataPlacementPolicy::PREFERRED_SAME_NODE),
+                .serviceDiscovery = std::move(discovery)
             };
             return std::make_unique<HeteroClient>(connectOpts);
         }), py::arg("host"), py::arg("port"), py::arg("connectTimeoutMs"), py::arg("token"), py::arg("clientPublicKey"),
              py::arg("clientPrivateKey"), py::arg("serverPublicKey"), py::arg("accessKey"), py::arg("secretKey"),
              py::arg("tenantId"), py::arg("reqTimeoutMs"), py::kw_only(), py::arg("enableLocalCache") = true,
-             py::arg("dataPlacementPolicy") = py::none())
+             py::arg("dataPlacementPolicy") = py::none(), py::arg("serviceDiscovery") = py::none())
         .def("init",
              [](HeteroClient &client) {
                  py::gil_scoped_release release;

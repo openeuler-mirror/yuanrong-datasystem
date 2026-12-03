@@ -228,7 +228,7 @@ public:
     Status Exist(const std::vector<std::string> &keys, std::vector<bool> &exists);
 
     /// \brief Get device meta info of the keys.
-    ///     HCCS host payloads do not have per-blob metadata; retain the lengths in the application if needed.
+    ///     HCCS host objects published by MSetD2H include the original device blob lengths.
     /// \param[in] keys The keys to be queried. Constraint: The number of keys cannot exceed 10000.
     /// \param[in] isDevKey It indicates whether the keys are used for D2H or D2D transmission, and when it is true, it
     /// represents D2D transmission.
