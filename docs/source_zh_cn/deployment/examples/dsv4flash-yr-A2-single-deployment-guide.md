@@ -56,7 +56,7 @@
 docker pull quay.io/ascend/vllm-ascend:v0.20.2rc1
 ```
 
-如果下载较慢，可将 `quay.io` 替换为 `m.daocloud.io/quay.io` 或 `quay.nju.edu.cn` 以加速拉取。更多镜像说明可参考[安装文档](../../installation.md#set-up-using-docker)。
+如果下载较慢，可将 `quay.io` 替换为 `m.daocloud.io/quay.io` 或 `quay.nju.edu.cn` 以加速拉取。安装与部署见[安装指南](../../installation/index.md)。
 
 #### 创建容器
 
