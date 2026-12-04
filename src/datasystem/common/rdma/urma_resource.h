@@ -534,6 +534,12 @@ public:
     Status ChangeBondingBalanceMode() const;
 
     /**
+     * @brief Enable context-scoped automatic skipping of faulty ports.
+     * @return Status of the call.
+     */
+    Status EnableAutoSkipFaulty() const;
+
+    /**
      * @brief Disable MSN
      * @return Status of the call.
      */

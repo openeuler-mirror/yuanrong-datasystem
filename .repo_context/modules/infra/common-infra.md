@@ -169,6 +169,10 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     is torn down before the next candidate. This lets a bare-metal worker start when its default bonding device
     (EID 0, from `DS_UB_DEV_EID` default `0`) is occupied by a container; previous behavior selected only the first
     `bonding*` device and failed startup when it was unavailable.
+  - Bonding URMA contexts enable UMDK's one-way `BONDP_USER_CTL_AUTO_SKIP_FAULTY` control after switching to balance
+    mode and before creating completion queues or send Jettys. The provider owns context-level faulty-port marking,
+    scheduling avoidance, and health-probe recovery. Enablement errors follow the existing URMA resource-init failure
+    path. Non-bonding devices do not issue this control.
   - URMA writes up to and including 4 MiB use one chunk; larger writes target two balanced chunks. If the device's
     maximum write size requires more chunks, the device-derived count wins. The split remains exact, differs by at
     most one byte, and never exceeds the device limit. Normal completion handling polls up to 16 records per call.

@@ -246,6 +246,22 @@ Status UrmaContext::ChangeBondingBalanceMode() const
     return Status::OK();
 }
 
+Status UrmaContext::EnableAutoSkipFaulty() const
+{
+#ifdef BONDP_HAS_AUTO_SKIP_FAULTY
+    CHECK_FAIL_RETURN_STATUS(raw_ != nullptr, K_INVALID, "URMA context is null");
+
+    urma_user_ctl_in_t in{ .addr = 0, .len = 0, .opcode = BONDP_USER_CTL_AUTO_SKIP_FAULTY };
+    urma_user_ctl_out_t out{};
+    const auto ret = ds_urma_user_ctl(raw_, &in, &out);
+    if (ret != URMA_SUCCESS) {
+        RETURN_STATUS(K_URMA_ERROR, FormatString("Failed to enable URMA AUTO_SKIP_FAULTY, ret = %d", ret));
+    }
+    LOG(INFO) << "URMA AUTO_SKIP_FAULTY enabled";
+#endif
+    return Status::OK();
+}
+
 UrmaJfce::~UrmaJfce()
 {
     if (raw_ == nullptr) {
@@ -980,7 +996,12 @@ Status UrmaResource::Init(urma_device_t *device, uint32_t eidIndex, bool isBondi
         RETURN_IF_NOT_OK(context_->BondpDisableMSN());
     }
     if (isBondingDevice) {
-        LOG_IF_ERROR(context_->ChangeBondingBalanceMode(), "Failed to change bonding balance mode");
+        auto balanceStatus = context_->ChangeBondingBalanceMode();
+        if (balanceStatus.IsOk()) {
+            RETURN_IF_NOT_OK(context_->EnableAutoSkipFaulty());
+        } else {
+            LOG_IF_ERROR(balanceStatus, "Failed to change bonding balance mode");
+        }
     }
     RETURN_IF_NOT_OK(UrmaJfce::Create(context_->Raw(), jfce_));
     eventModeEnabled_ = FLAGS_urma_event_mode;
