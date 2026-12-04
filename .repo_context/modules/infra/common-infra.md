@@ -90,8 +90,8 @@ Detailed follow-up docs now exist for:
 
 ## URMA Orphan Client Cleanup
 
-- Workers run a dedicated sweep thread; each tick scans the complete map and removes at most
-  `urma_orphan_sweep_batch` idle, unmapped client connections. TTL zero disables removal.
+- Workers scan the connection map every 60 seconds on a dedicated thread. Each sweep removes at most
+  2048 unmapped client connections that have been idle for more than 600 seconds and have no in-flight requests.
 - Sweep holds `remoteMapMutex_` exclusively. Handshake registration and formal removal use map-then-client lock order;
   empty entity IDs have no owner, and the last formal owner removes the connection.
 - Removed connections remain referenced until map locks are released, so provider cleanup is outside those locks.

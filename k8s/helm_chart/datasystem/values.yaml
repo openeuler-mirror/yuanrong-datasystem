@@ -425,12 +425,6 @@ global:
     urmaEventMode: false
     # Enable fast transport (urma/rdma) fallback to tcp transport.
     enableTransportFallback: true
-    # Time-to-live (seconds) for URMA orphan connections before they are swept.
-    urmaOrphanConnTtlS: 600
-    # Interval (seconds) between URMA orphan connection sweeps.
-    urmaOrphanSweepIntervalS: 60
-    # Maximum number of URMA orphan connections swept per batch.
-    urmaOrphanSweepBatch: 100
     # Enable pipeline Host-to-Device (H2D) transfer to overlap host-side data preparation
     # with device-side copies. Only effective when enableUrma is true; otherwise ignored.
     enablePipelineH2d: false
