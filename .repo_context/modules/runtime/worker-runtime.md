@@ -61,6 +61,21 @@
   - new object metadata and worker object-entry construction admit only `BINARY` and `HETERO` formats. The legacy
     `HASH_MAP` numeric value remains reserved for decoding historical metadata, while an unset/unknown format maps to
     `DataFormat::UNKNOWN` instead of being interpreted as `HASH_MAP`.
+  - `CreateMultiMeta` reports capacity rejection through `failed_object_keys` and `last_rc`, with a successful RPC
+    status. Redirect aggregation preserves successful keys and versions from other owners, and a later successful
+    subresponse keeps any earlier error. Admission still counts the full request; this does not restore old values
+    of rejected overwrites. Sources: `oc_metadata_manager.cpp`, `worker_oc_service_multi_publish_impl.cpp`.
+    Regression tests: `OCMetadataCapacityTest.RejectsBatchExceedingRemainingCapacityAndAdmitsExactFit` and
+    `WorkerOcServiceImplTest.MultiPublishCreateMultiMetaPreservesSuccessAcrossCapacityRejection` in `ds_ut_object`.
+  - `OCMetadataManager::SaveMigrationMetadata` checks batch capacity once. When admission fails, `only_ref` records
+    still transfer control state; ordinary records require existing metadata with the same version and report
+    per-item failures otherwise. This fallback holds the existing entry through persistence and preserves its
+    current metadata. Capacity-admitted batches retain the original save path without an extra lookup per key.
+    Sources: `oc_metadata_manager.cpp`, `master_oc_service_impl.cpp`; regression tests: the migration cases in
+    `OCMetadataCapacityTest` (`ds_ut_object`).
+  - Single `CreateMeta` checks capacity before NX existence handling; a request reaching this path at capacity
+    returns `K_OUT_OF_MEMORY`, including NX requests for existing keys. Worker single-publish preserves this error
+    code. Regression test: `WorkerOcServiceImplTest.CreateMetadataPreservesCapacityRejection` in `ds_ut_object`.
   - deprecated `Hget/Hset/Hdel/Hgetall` RPC declarations remain in `WorkerOCService` to preserve generated method
     indexes, but their handlers return `K_INVALID`. `UpdateObjectInfoPb.secondary_keys` is removed with field 5
     reserved, and worker cache-invalidation notifications no longer carry a field-level hash erase path.

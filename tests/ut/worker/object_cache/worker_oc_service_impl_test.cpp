@@ -2239,6 +2239,32 @@ TEST_F(WorkerOcServiceImplTest, CreateMetadataMapsDispatchedOwnerPeerDead)
     EXPECT_EQ(api->CreateMetaCallCount(), 1);
 }
 
+TEST_F(WorkerOcServiceImplTest, CreateMetadataPreservesCapacityRejection)
+{
+    ScopedRequestContext requestContext;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    const std::string objectKey = "create-metadata-capacity-rejection";
+    placement_.SetOwner(objectKey, localAddress_);
+    auto api = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    api->SetCreateMetaHandler([](master::CreateMetaReqPb &, master::CreateMetaRspPb &) {
+        return Status(K_OUT_OF_MEMORY, "metadata capacity exceeded").WithExtra(K_METADATA_FAILURE_TEST_EXTRA);
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, metadataRoute_);
+    apiManager->SetApi(api);
+    auto publish = MakePublishProcessor(apiManager);
+    auto safeObj = MakeMetadataFailureObject(ObjectLifeState::OBJECT_INVALID);
+    ObjectKV objectKV(objectKey, *safeObj);
+    const std::vector<std::string> nestedKeys;
+    const WorkerOcServicePublishImpl::PublishParams params{
+        ObjectLifeState::OBJECT_PUBLISHED, nestedKeys, false, 0, ExistenceOptPb::NONE
+    };
+    const Status rc = publish->RequestingToMasterCore(objectKV, params);
+    EXPECT_EQ(rc.GetCode(), K_OUT_OF_MEMORY);
+    EXPECT_EQ(rc.GetMsg(), "metadata capacity exceeded");
+    EXPECT_EQ(rc.GetExtra(), K_METADATA_FAILURE_TEST_EXTRA);
+    EXPECT_EQ(api->CreateMetaCallCount(), 1);
+}
+
 TEST_F(WorkerOcServiceImplTest, PublishSetsFirstHopRedirectOnCreateMeta)
 {
     ScopedRequestContext requestContext;
@@ -2552,6 +2578,62 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPartitionsLocalAndMul
     EXPECT_EQ(versionsByKey.at(targetAKey), 101U);
     EXPECT_EQ(versionsByKey.at(targetBKey), 102U);
     EXPECT_EQ(versionsByKey.count(existingKey), 0U);
+}
+
+TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPreservesSuccessAcrossCapacityRejection)
+{
+    ScopedRequestContext requestContext;
+    const HostPort targetAddress("127.0.0.1", 18483);
+    const std::string localKey = "capacity-local-key";
+    const std::string targetKey = "capacity-target-key";
+    auto sourceApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    auto targetApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, metadataRoute_);
+    apiManager->SetApi(targetAddress, targetApi);
+    WorkerOcServiceCrudParam param = MakeCrudParam(apiManager);
+    auto memCpyThreadPool = std::make_shared<ThreadPool>(1);
+    auto notifyThreadPool = std::make_shared<ThreadPool>(1);
+    WorkerOcServiceMultiPublishImpl multiPublish(param, memCpyThreadPool, notifyThreadPool, requestAuthenticator_,
+                                                 localAddress_);
+    for (const bool rejectLocal : { false, true }) {
+        SCOPED_TRACE(rejectLocal);
+        GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+        const std::string &failedKey = rejectLocal ? localKey : targetKey;
+        const std::string &successKey = rejectLocal ? targetKey : localKey;
+        auto handler = [&](master::CreateMultiMetaReqPb &request, master::CreateMultiMetaRspPb &response) {
+            if (request.redirect()) {
+                auto *info = response.add_info();
+                info->set_redirect_meta_address(targetAddress.ToString());
+                info->add_change_meta_ids(targetKey);
+            } else if (request.metas_size() == 1 && request.metas(0).object_key() == failedKey) {
+                response.add_failed_object_keys(failedKey);
+                response.mutable_last_rc()->set_error_code(K_OUT_OF_MEMORY);
+                response.mutable_last_rc()->set_error_msg("Metadata capacity exceeded");
+            } else {
+                EXPECT_EQ(request.metas_size(), 1);
+                EXPECT_EQ(request.metas(0).object_key(), successKey);
+                response.set_version(42);
+                response.mutable_last_rc()->set_error_code(K_OK);
+            }
+            return Status::OK();
+        };
+        sourceApi->SetCreateMultiMetaHandler(handler);
+        targetApi->SetCreateMultiMetaHandler(handler);
+        master::CreateMultiMetaReqPb request;
+        request.set_redirect(true);
+        request.add_metas()->set_object_key(localKey);
+        request.add_metas()->set_object_key(targetKey);
+        master::CreateMultiMetaRspPb response;
+        std::unordered_map<std::string, uint64_t> versionsByKey;
+        DS_ASSERT_OK(multiPublish.RetryCreateMultiMetaForTest(sourceApi, request, response, versionsByKey));
+        ASSERT_EQ(response.failed_object_keys_size(), 1);
+        EXPECT_EQ(response.failed_object_keys(0), failedKey);
+        EXPECT_EQ(response.last_rc().error_code(), K_OUT_OF_MEMORY);
+        EXPECT_EQ(response.last_rc().error_msg(), "Metadata capacity exceeded");
+        ASSERT_EQ(versionsByKey.size(), 1U);
+        EXPECT_EQ(versionsByKey.at(successKey), 42U);
+        EXPECT_TRUE(response.existing_object_keys().empty());
+    }
 }
 
 TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaRetriesTargetWhenMoving)

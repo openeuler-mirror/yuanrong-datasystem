@@ -3,6 +3,16 @@ load("//bazel:build_defs.bzl", "ds_cc_test")
 package(default_visibility = ["//visibility:public"])
 
 ds_cc_test(
+    name = "cgroup_memory_test",
+    srcs = ["cgroup_memory_test.cpp"],
+    deps = [
+        "//src/datasystem/common/inject:common_inject",
+        "//src/datasystem/common/util:common_util",
+        "//tests/ut:ut_common",
+    ],
+)
+
+ds_cc_test(
     name = "blocking_queue_test",
     srcs = ["blocking_queue_test.cpp"],
     deps = [
@@ -356,6 +366,7 @@ test_suite(
         "hash_algorithm_test",
         "immutable_string_test",
         "memory_test",
+        "cgroup_memory_test",
         "net_util_test",
         "priority_queue_test",
         "protobuf_util_test",

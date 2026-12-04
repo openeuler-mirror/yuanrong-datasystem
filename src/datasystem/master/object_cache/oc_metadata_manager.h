@@ -1047,13 +1047,15 @@ public:
                            object_cache::WorkerWorkerOCServiceImpl *workerWorkerService, const HostPort &masterAddr);
 
     /**
-     * @brief Get object Meta type
-     * @param[in] objectKey The key of object.
-     * @param[in] metaCache The object meta.
-     * @param[out] status last failed status.
-     * @return status of the call.
+     * @brief Save migrated object metadata and locations.
+     * @param[in] objMeta The migration record.
+     * @param[in] metaPb The parsed object metadata.
+     * @param[out] locationsToReconcile Worker locations to check after saving.
+     * @param[in] allowNewMetadata Whether this batch passed capacity admission.
+     * @return Status of the save; rejected new entries have no persistence side effects.
      */
-    Status SaveMigrationData(const std::string &objectKey, ObjectMeta &metaCache, Status &status);
+    Status SaveMigrationData(const MetaForMigrationPb &objMeta, const ObjectMetaPb &metaPb,
+                             std::vector<std::string> &locationsToReconcile, bool allowNewMetadata);
 
     /**
      * @brief Saves metadata migrated from other masters.
@@ -1274,6 +1276,13 @@ public:
         }
         return total;
     }
+
+    /**
+     * @brief Check whether the incoming metadata fits within the startup capacity.
+     * @param[in] incomingCount Number of request entries, including overwrites and duplicates. Zero bypasses admission.
+     * @return K_OUT_OF_MEMORY if the capacity is exceeded, otherwise OK.
+     */
+    Status CheckMetadataCapacity(size_t incomingCount) const;
 
     // Public helper for friend classes to access sharded meta table.
     MetaTableShard& GetShardFor(const std::string& key)
@@ -1653,6 +1662,13 @@ private:
     Status InitGlobalRef();
 
     /**
+     * @brief Initialize metadata capacity from the cgroup limit after reserving shared memory and fixed overhead.
+     * @note Unlimited or unreadable limits leave admission unlimited; call once before serving requests.
+     * @return K_OUT_OF_MEMORY if the finite budget cannot hold one object, otherwise OK.
+     */
+    Status InitMetadataCapacity();
+
+    /**
      * @brief Add subscription request to cache in order to publish later.
      * @param[in] subMeta The subscribe meta info.
      * @return Status of the call.
@@ -1958,9 +1974,10 @@ private:
      * @brief Save one obj meta.
      * @param objMeta ObjMeta info.
      * @param status Last error status.
+     * @param allowNewMetadata Whether this batch passed capacity admission.
      * @return True if save success.
      */
-    bool SaveOneMeta(const MetaForMigrationPb &objMeta, Status &status);
+    bool SaveOneMeta(const MetaForMigrationPb &objMeta, Status &status, bool allowNewMetadata = true);
 
     Status AddMigrationLocations(const MetaForMigrationPb &objMeta, const ObjectMetaPb &metaPb, ObjectMeta &metaCache,
                                std::vector<std::string> &locationsToReconcile);
@@ -2083,6 +2100,9 @@ private:
                                  uint32_t dataFormat, TbbMetaTable::accessor &accessor, bool &isExpired);
 
     std::string masterAddress_;
+
+    // Set before publishing the manager to request handlers; zero means unlimited.
+    uint64_t metadataCapacity_ = 0;
 
     const cluster::MembershipEndpointView *topologyMembership_{ nullptr };
     const std::string localAddress_;

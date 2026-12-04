@@ -24,6 +24,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
@@ -47,6 +48,7 @@
 #include "datasystem/common/rpc/bthread_utils.h"
 #include "datasystem/common/rpc/timeout_duration.h"
 #include "datasystem/common/util/format.h"
+#include "datasystem/common/util/cgroup_memory.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/util/meta_route_tool.h"
 #include "datasystem/common/util/net_util.h"
@@ -84,6 +86,8 @@ DS_DECLARE_bool(async_delete);
 DS_DECLARE_string(rocksdb_write_mode);
 
 DS_DECLARE_bool(enable_reconciliation);
+DS_DECLARE_bool(enable_huge_tlb);
+DS_DECLARE_uint64(shared_memory_size_mb);
 
 namespace datasystem {
 namespace master {
@@ -198,6 +202,7 @@ OCMetadataManager::OCMetadataManager(RocksStore *rocksStore,
 
 Status OCMetadataManager::Init()
 {
+    RETURN_IF_NOT_OK(InitMetadataCapacity());
     RETURN_IF_NOT_OK(objectStore_->Init());
     nestedRefManager_ = std::make_unique<OCNestedManager>(objectStore_);
     RETURN_IF_NOT_OK(InitGlobalRef());
@@ -221,6 +226,58 @@ Status OCMetadataManager::Init()
     StartMetaMonitor();
     masterDevOcManager_ = std::make_shared<MasterDevOcManager>();
     masterDevOcManager_->Init();
+    return Status::OK();
+}
+
+Status OCMetadataManager::InitMetadataCapacity()
+{
+    constexpr uint64_t MIB = 1024UL * 1024UL;
+    constexpr uint64_t BASE_MEMORY_BYTES = 300 * MIB;
+    constexpr uint64_t SAFETY_MARGIN_BYTES = 100 * MIB;
+    constexpr uint64_t PER_OBJECT_BYTES = 2 * 1024UL;
+    const uint64_t sharedMemoryBytes = FLAGS_shared_memory_size_mb * MIB;
+    CgroupMemoryInfo memoryInfo;
+    const Status status = ReadCgroupMemoryInfo(memoryInfo);
+    const uint64_t chargedSharedMemoryBytes =
+        FLAGS_enable_huge_tlb && !memoryInfo.hugeTlbAccounted ? 0 : sharedMemoryBytes;
+    const std::string details = FormatString(
+        "shared_memory=%llu bytes, charged_shared_memory=%llu bytes, enable_huge_tlb=%d, hugetlb_accounted=%d, "
+        "base=%llu bytes, safety_margin=%llu bytes, per_object=%llu bytes",
+        sharedMemoryBytes, chargedSharedMemoryBytes, FLAGS_enable_huge_tlb, memoryInfo.hugeTlbAccounted,
+        BASE_MEMORY_BYTES, SAFETY_MARGIN_BYTES, PER_OBJECT_BYTES);
+    if (status.IsError()) {
+        LOG(WARNING) << "Metadata capacity: " << details << ", error=" << status.ToString()
+                     << "; object count limit is disabled";
+        return Status::OK();
+    }
+    if (!memoryInfo.limitBytes.has_value()) {
+        LOG(INFO) << "Metadata capacity: " << details
+                  << "; no memory limit configured, management budget is not calculated, object count is unlimited";
+        return Status::OK();
+    }
+    const uint64_t memoryLimit = memoryInfo.limitBytes.value();
+    const uint64_t minimumBudget = BASE_MEMORY_BYTES + SAFETY_MARGIN_BYTES + PER_OBJECT_BYTES;
+    if (memoryLimit < chargedSharedMemoryBytes || memoryLimit - chargedSharedMemoryBytes < minimumBudget) {
+        LOG(ERROR) << "Metadata capacity: " << details << ", memory_limit=" << memoryLimit
+                   << " bytes; management budget is smaller than " << PER_OBJECT_BYTES << " bytes";
+        RETURN_STATUS(K_OUT_OF_MEMORY, "Cgroup memory budget cannot hold one object's metadata");
+    }
+    const uint64_t budget = memoryLimit - chargedSharedMemoryBytes - BASE_MEMORY_BYTES - SAFETY_MARGIN_BYTES;
+    metadataCapacity_ = budget / PER_OBJECT_BYTES;
+    LOG(INFO) << "Metadata capacity: " << details << ", memory_limit=" << memoryLimit << " bytes, management_budget="
+              << budget << " bytes, object_capacity=" << metadataCapacity_;
+    return Status::OK();
+}
+
+Status OCMetadataManager::CheckMetadataCapacity(size_t incomingCount) const
+{
+    if (metadataCapacity_ == 0 || incomingCount == 0) {
+        return Status::OK();
+    }
+    const size_t size = GetMetaTableSize();
+    CHECK_FAIL_RETURN_STATUS(size <= metadataCapacity_ && incomingCount <= metadataCapacity_ - size, K_OUT_OF_MEMORY,
+                             FormatString("Metadata capacity exceeded: objects=%zu, incoming=%zu, capacity=%llu", size,
+                                          incomingCount, metadataCapacity_));
     return Status::OK();
 }
 
@@ -802,6 +859,9 @@ Status OCMetadataManager::CreateMetaForBinaryFormat(const ObjectMetaPb &newMeta,
 Status OCMetadataManager::CreateMultiMeta(const CreateMultiMetaReqPb &req, CreateMultiMetaRspPb &rsp)
 {
     PerfPoint point(PerfKey::MASTER_CREATE_MULTI_META);
+    if (req.address().empty()) {
+        return Status(K_INVALID, "CreateMeta: Cannot CreateMeta with server address.");
+    }
     std::vector<std::string> objectKeys;
     for (const auto &info : req.metas()) {
         objectKeys.emplace_back(info.object_key());
@@ -810,6 +870,13 @@ Status OCMetadataManager::CreateMultiMeta(const CreateMultiMetaReqPb &req, Creat
                               req.address());
     RETURN_IF_NOT_OK(FillObjectRedirectResponses(rsp, objectKeys, req.redirect()));
     RETURN_OK_IF_TRUE(rsp.meta_is_moving() || !rsp.info().empty());
+    const Status capacityStatus = CheckMetadataCapacity(objectKeys.size());
+    if (capacityStatus.IsError()) {
+        rsp.mutable_failed_object_keys()->Add(objectKeys.begin(), objectKeys.end());
+        rsp.mutable_last_rc()->set_error_code(capacityStatus.GetCode());
+        rsp.mutable_last_rc()->set_error_msg(capacityStatus.GetMsg());
+        return Status::OK();
+    }
     return CreateMultiMetaNtx(req, rsp);
 }
 
@@ -904,9 +971,6 @@ Status OCMetadataManager::CreateMultiMetaNtx(const CreateMultiMetaReqPb &req, Cr
 {
     std::vector<std::string> rollBackIds;
     Status lastRc;
-    if (req.address().empty()) {
-        return Status(K_INVALID, "CreateMeta: Cannot CreateMeta with server address.");
-    }
     PerfPoint point(PerfKey::MASTER_CREATE_MULTI_META_CONSTRUCT);
     std::vector<std::string> objsFirst;
     objsFirst.reserve(req.metas_size());
@@ -1075,6 +1139,7 @@ Status OCMetadataManager::CreateMeta(const CreateMetaReqPb &request, CreateMetaR
                                          "CreateMeta: Cannot CreateMeta with empty objectKey or server address.");
     RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, objectKey, redirect));
     RETURN_OK_IF_TRUE(redirect);
+    RETURN_IF_NOT_OK(CheckMetadataCapacity(1));
     int64_t version = 0;
     bool firstOne = false;
     auto status = CreateMeta(request.meta(), request.address(), nestedObjectKeys, version, firstOne);
@@ -4212,22 +4277,35 @@ void OCMetadataManager::AsyncDeleteByExpired(DeleteObjectMediator &mediator)
     }
 }
 
-Status OCMetadataManager::SaveMigrationData(const std::string &objectKey, ObjectMeta &metaCache, Status &status)
+Status OCMetadataManager::SaveMigrationData(const MetaForMigrationPb &objMeta, const ObjectMetaPb &metaPb,
+                                            std::vector<std::string> &locationsToReconcile, bool allowNewMetadata)
 {
-    std::string serializedStr;
-    status = objectStore_->CreateSerializedStringForMeta(objectKey, metaCache.meta, serializedStr);
-    if (status.IsError()) {
-        LOG(WARNING) << "Save migrate data failed. objectKey[" << objectKey << "] Msg: " << status.GetMsg();
-        return status;
+    const std::string &objectKey = metaPb.object_key();
+    const size_t shardIdx = GetShardIndex(objectKey);
+    ObjectMeta metaCache;
+    metaCache.meta = metaPb;
+    metaCache.value = static_cast<int64_t>(objMeta.value());
+    auto persist = [&]() {
+        RETURN_IF_NOT_OK(AddMigrationLocations(objMeta, metaCache.meta, metaCache, locationsToReconcile));
+        INJECT_POINT_NO_RETURN("OCMetadataManager.SaveOneMeta.before_save");
+        std::string serializedStr;
+        RETURN_IF_NOT_OK(objectStore_->CreateSerializedStringForMeta(objectKey, metaCache.meta, serializedStr));
+        return objectStore_->CreateOrUpdateMeta(objectKey, serializedStr);
+    };
+    if (!allowNewMetadata) {
+        bthread::RWLockRdGuard lck(metaShards_[shardIdx].mutex);
+        TbbMetaTable::accessor accessor;
+        CHECK_FAIL_RETURN_STATUS(metaShards_[shardIdx].table.find(accessor, objectKey), K_OUT_OF_MEMORY,
+                                 "Metadata capacity exceeded for new migration object");
+        CHECK_FAIL_RETURN_STATUS(accessor->second.meta.version() == metaCache.meta.version(), K_TRY_AGAIN,
+                                 "Migration replay does not match the existing metadata version");
+        // Hold the existing entry through persistence so replay cannot restore a concurrently deleted record.
+        metaCache.meta = accessor->second.meta;
+        metaCache.meta.set_object_key(objectKey);
+        return persist();
     }
-    status = objectStore_->CreateOrUpdateMeta(objectKey, serializedStr);
-    if (status.IsError()) {
-        LOG(WARNING) << "Save migrate data failed. objectKey[" << objectKey << "] Msg: " << status.GetMsg();
-        return status;
-    }
-
+    RETURN_IF_NOT_OK(persist());
     Timer timer;
-    size_t shardIdx = GetShardIndex(objectKey);
     bthread::RWLockRdGuard lck(metaShards_[shardIdx].mutex);
     GetMasterTimeCost().Append("SaveMigrationMetadata get lock", timer.ElapsedMilliSecond());
     (void)metaShards_[shardIdx].table.insert({ objectKey, std::move(metaCache) });
@@ -4299,7 +4377,7 @@ Status OCMetadataManager::ReconcileDeadMigrationLocations(
     return Status::OK();
 }
 
-bool OCMetadataManager::SaveOneMeta(const MetaForMigrationPb &objMeta, Status &status)
+bool OCMetadataManager::SaveOneMeta(const MetaForMigrationPb &objMeta, Status &status, bool allowNewMetadata)
 {
     ObjectMetaPb metaPb;
     if (!metaPb.ParseFromString(objMeta.meta())) {
@@ -4316,17 +4394,10 @@ bool OCMetadataManager::SaveOneMeta(const MetaForMigrationPb &objMeta, Status &s
         }
     }
     VLOG(1) << "receive migrate object meta:" << objectKey;
-    ObjectMeta metaCache;
-    metaCache.meta = metaPb;
     std::vector<std::string> locationsToReconcile;
-    status = AddMigrationLocations(objMeta, metaPb, metaCache, locationsToReconcile);
+    status = SaveMigrationData(objMeta, metaPb, locationsToReconcile, allowNewMetadata);
     if (status.IsError()) {
-        return false;
-    }
-
-    metaCache.value = static_cast<int64_t>(objMeta.value());
-    INJECT_POINT_NO_RETURN("OCMetadataManager.SaveOneMeta.before_save");
-    if (SaveMigrationData(objectKey, metaCache, status).IsError()) {
+        LOG(WARNING) << "Save migrate data failed. objectKey[" << objectKey << "] Msg: " << status.GetMsg();
         return false;
     }
 
@@ -4355,6 +4426,9 @@ Status OCMetadataManager::SaveMigrationWorkerOps(const MetaForMigrationPb &meta)
 
 Status OCMetadataManager::SaveMigrationMetadata(const MigrateMetadataReqPb &req, MigrateMetadataRspPb &rsp)
 {
+    const Status capacityStatus = CheckMetadataCapacity(req.object_metas_size());
+    const bool allowNewMetadata = capacityStatus.IsOk();
+    LOG_IF_ERROR(capacityStatus, "Migration capacity exhausted; accepting only control records and existing metadata");
     auto injectTest = []() {
         INJECT_POINT("master.save_minration_data_failed", []() { return true; });
         return false;
@@ -4367,7 +4441,7 @@ Status OCMetadataManager::SaveMigrationMetadata(const MigrateMetadataReqPb &req,
             continue;
         }
         if (!objMeta.only_ref()) {
-            if (!SaveOneMeta(objMeta, status)) {
+            if (!SaveOneMeta(objMeta, status, allowNewMetadata)) {
                 rsp.add_results(MigrateMetadataRspPb::FAILED);
                 continue;
             }

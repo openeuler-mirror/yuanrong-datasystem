@@ -66,6 +66,15 @@
 | `os_transport_pipeline` | optional pipeline H2D transport path                                             | only built when `BUILD_PIPLN_H2D` is enabled                                         |
 | `task_action`           | subscriber registry mirroring `HashRingEvent` migration/recovery/cleanup actions | builds `common_task_action`; callers use `datasystem::TaskActionRegistry`; subscribers are registered today by OC/SC metadata managers, `WorkerOcServiceClearDataFlow`, and `WorkerOCServer`, but `Dispatch` is not yet called by any production path (hash ring still drives execution via `HashRingEvent::NotifyAll`) |
 
+`util/cgroup_memory.cpp` reads the process's memory limit during metadata-capacity initialization. Mount selection
+prefers a root that covers the process membership path, with directory-boundary matching; namespace-relative paths
+are a fallback only when no direct mapping is found. An unrelated earlier mount cannot hide a later direct mapping.
+Regression coverage is in `tests/ut/common/util/cgroup_memory_test.cpp` (`CgroupMemoryTest`).
+`ReadCgroupMemoryInfo` returns the limit and HugeTLB accounting mode from the same selected mount. HugeTLB is
+independent for v1; v2 charges it to memory only with the exact `memory_hugetlb_accounting` superblock option.
+Failed reads reset both outputs. Metadata startup subtracts shared memory unless `enable_huge_tlb` is enabled
+and independent accounting was confirmed; ordinary pages and THP still reserve the full configured amount.
+
 Detailed follow-up docs now exist for:
 
 - `modules/infra/l2cache/README.md`
