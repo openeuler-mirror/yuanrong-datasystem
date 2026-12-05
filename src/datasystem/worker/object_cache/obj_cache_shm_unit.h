@@ -21,6 +21,7 @@
 #define DATASYSTEM_WORKER_OBJECT_CACHE_OBJ_CACHE_SHM_UNIT_H
 
 #include <sys/mman.h>
+#include <atomic>
 #include <memory>
 #include <utility>
 
@@ -47,7 +48,7 @@ public:
     /**
      * @brief Default destructor.
      */
-    ~ObjCacheShmUnit() override = default;
+    ~ObjCacheShmUnit() override;
 
     /**
      * @brief Free memory resources.
@@ -66,6 +67,15 @@ public:
      * @return True if the state is OBJECT_PUBLISHED.
      */
     bool IsPublished() const override;
+
+    // Turn the entry into an Append object before it serves requests. An entry keeps its type afterwards.
+    void SetAppend();
+
+    // The Append layout of this entry, or nullptr for an ordinary object. The caller holds the entry lock.
+    ObjectAppendState *GetAppendState() const override
+    {
+        return appendState_.get();
+    }
 
     /**
      * @brief Get life state.
@@ -168,8 +178,9 @@ public:
 #endif
 private:
     std::shared_ptr<ShmUnit> shmUnit_{ nullptr };
-    // The metadata and data bytes, the struct of entry is |metadata frame|data frame|
-    uint64_t dataSize_{ 0 };
+    // Published logical payload length, shared with ObjectAppendState on an Append object.
+    std::atomic<uint64_t> dataSize_{ 0 };
+    std::unique_ptr<ObjectAppendState> appendState_;
     uint64_t metadataSize_{ 0 };
     // When this object was created.
     uint64_t createTime_{ 0 };

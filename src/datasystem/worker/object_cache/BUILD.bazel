@@ -268,6 +268,7 @@ ds_cc_library(
         "worker_self_port_health.h",
     ],
     deps = [
+        "//src/datasystem/worker/object_cache/service:worker_oc_service_append_impl",
         "//src/datasystem/cluster:remote_ub_port_health_verifier",
         "//src/datasystem/cluster:cluster_topology_scope",
         "//src/datasystem/worker:metadata_route_resolver",
@@ -405,8 +406,18 @@ ds_cc_library(
     ],
 )
 
+# The public eviction target also links its Append task implementation from the service.
 ds_cc_library(
     name = "worker_oc_eviction_manager",
+    deps = [
+        ":worker_oc_eviction_manager_core",
+        "//src/datasystem/worker/object_cache/service:worker_oc_service_append_impl",
+    ],
+)
+
+ds_cc_library(
+    name = "worker_oc_eviction_manager_core",
+    visibility = ["//src/datasystem/worker/object_cache/service:__pkg__"],
     srcs = [
         "eviction_strategy.cpp",
         "worker_oc_eviction_manager.cpp",
@@ -417,6 +428,9 @@ ds_cc_library(
         "worker_oc_eviction_manager.h",
     ],
     deps = [
+        "//src/datasystem/common/rpc:api_deadline",
+        "//src/datasystem/common/util:raii",
+        "//src/datasystem/common/util:request_context",
         "//src/datasystem/worker:metadata_route_resolver",
         "//src/datasystem/worker/object_cache:object_endpoint_policy",
         "//src/datasystem/common/immutable_string",
@@ -473,6 +487,7 @@ ds_cc_library(
     ],
     deps = [
         ":worker_master_oc_api_header",
+        "//src/datasystem/common/rpc:brpc_status_util",
         "//src/datasystem/common/ak_sk:ak_sk_manager",
         "//src/datasystem/common/eventloop:common_event_loop",
         "//src/datasystem/common/inject:common_inject",
@@ -538,6 +553,7 @@ ds_cc_library(
         "worker_oc_spill.h",
     ],
     deps = [
+        ":worker_master_oc_api_header",
         "//src/datasystem/worker:metadata_route_resolver",
         "//src/datasystem/worker/object_cache:object_endpoint_policy",
         "//include/datasystem/hetero:hetero_headers",

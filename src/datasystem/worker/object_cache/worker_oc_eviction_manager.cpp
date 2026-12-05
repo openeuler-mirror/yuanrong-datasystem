@@ -37,6 +37,7 @@
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/l2cache/persistence_api.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/object_cache/shm_guard.h"
 #include "datasystem/common/object_cache/eviction_policy_common.h"
 #include "datasystem/common/perf/perf_manager.h"
@@ -60,6 +61,7 @@
 #include "datasystem/worker/object_cache/kv_event/kv_event_publisher.h"
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/object_endpoint_policy.h"
+#include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/object_cache/worker_oc_spill.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
 
@@ -990,10 +992,18 @@ void WorkerOcEvictionManager::RemoveEvictionMetaGroup(
 void WorkerOcEvictionManager::GetObjectNextAction(SafeObjType &entry, std::unique_ptr<EvictionTrace> &trace,
                                                   size_t pendingSpillSize)
 {
+    // Append objects cannot spill. Eligible primaries use the regular end-life path.
+    if (entry->IsAppend()) {
+        const bool evictable = entry->IsNoneL2CacheEvictMode() && entry->IsPublished() &&
+                               entry->stateInfo.IsPrimaryCopy();
+        trace->action = evictable ? Action::END_LIFE : Action::RETAIN;
+        trace->info = "Append write mode";
+        return;
+    }
     Action nextAction;
     std::string info;
     bool hasL2Cache = IsObjectExistInL2Cache(entry);
-    size_t needSpillSize = pendingSpillSize + entry->GetDataSize();
+    size_t needSpillSize = pendingSpillSize + trace->objectSize;
     if (!entry->stateInfo.IsPrimaryCopy()) {
         info = "not primary copy";
         nextAction = Action::DELETE;
@@ -1031,13 +1041,14 @@ void WorkerOcEvictionManager::GetObjectNextAction(SafeObjType &entry, std::uniqu
 
 Status WorkerOcEvictionManager::EvictObject(ObjectKV &objectKV, Action nextAction, EvictDeletedObjects *deletedObjects,
                                             uint64_t needSize, const EvictionCandidate *candidate,
-                                            bool forceEvict)
+                                            bool *forceEndLifeAccepted)
 {
     const auto &objectKey = objectKV.GetObjKey();
     SafeObjType &entry = objectKV.GetObjEntry();
     if (nextAction == Action::END_LIFE) {
-        bool accepted = false;
-        Status rc = SubmitPrimaryEndLifeTask(objectKV, needSize, accepted, candidate, forceEvict);
+        bool normalAccepted = false;
+        bool &accepted = forceEndLifeAccepted ? *forceEndLifeAccepted : normalAccepted;
+        Status rc = SubmitPrimaryEndLifeTask(objectKV, needSize, accepted, candidate, forceEndLifeAccepted != nullptr);
         Erase(objectKey);
         RETURN_IF_NOT_OK(rc);
         VLOG(1) << FormatString("[ObjectKey %s] Object will be end of life, accepted: %d", objectKey, accepted);
@@ -1111,14 +1122,14 @@ uint64_t WorkerOcEvictionManager::EstimatePretriggerMarginBytes()
     return std::max(MIN_PRETRIGGER_MARGIN_BYTES, usedBytes / objectCount);
 }
 
-bool WorkerOcEvictionManager::IsAboveLowWaterMark(uint64_t needSize, size_t pendingSpillSize)
+bool WorkerOcEvictionManager::IsAboveLowWaterMark(uint64_t needSize, uint64_t pendingSpillShmBytes)
 {
     uint64_t max = std::numeric_limits<uint64_t>::max();
     auto realMemoryUsage = datasystem::memory::Allocator::Instance()->GetTotalRealMemoryUsage(
         ServiceType::OBJECT, memory::CacheType::MEMORY);
     realMemoryUsage = (realMemoryUsage > max - needSize) ? max : realMemoryUsage + needSize;
     auto lowWater = GetLowWaterMark();
-    lowWater = (lowWater > max - pendingSpillSize) ? max : lowWater + pendingSpillSize;
+    lowWater = (lowWater > max - pendingSpillShmBytes) ? max : lowWater + pendingSpillShmBytes;
     return realMemoryUsage > lowWater;
 }
 
@@ -1203,18 +1214,17 @@ void WorkerOcEvictionManager::RunEvictionLoop(EvictionLoopState &st)
     // a candidate mix of END_LIFE and in-flight spill never advances the confirmed budget, so
     // stopping on confirmed bytes alone would drain the whole list for a 1MiB need.
     auto forceObligationCovered = [&st]() {
-        return st.forceEvictedSize + st.pendingSpillSize + st.forceEndLifeAcceptedSize >= st.needSize;
+        return st.forceReclaimShmBytes + st.pendingSpillShmBytes >= st.needSize;
     };
     const auto forceDeadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(FORCE_EVICT_MAX_DURATION_MS);
     uint32_t consecutiveSkipped = 0;
     while (!evictionCancelRequested_.load(std::memory_order_acquire)
-           && (IsAboveLowWaterMark(st.needSize, st.pendingSpillSize)
+           && (IsAboveLowWaterMark(st.needSize, st.pendingSpillShmBytes)
                || (st.forceEvict && !forceObligationCovered()
                    && std::chrono::steady_clock::now() < forceDeadline))
            && st.evictionList->Size() != 0) {
-        uint64_t candidateSize = 0;
-        auto result = EvictOneObject(st, candidateSize);
+        auto result = EvictOneObject(st);
         if (result == EvictOneResult::SKIPPED) {
             // All-skip spins hammer the list write lock and starve foreground cache hits.
             if (st.forceEvict && ++consecutiveSkipped >= FORCE_SKIP_BACKOFF_THRESHOLD) {
@@ -1229,7 +1239,10 @@ void WorkerOcEvictionManager::RunEvictionLoop(EvictionLoopState &st)
             flushDeletedObjects();
         }
         ResolveSpillFutures(st, false);
-        INJECT_POINT("worker.Evict", [&st](size_t size) { st.pendingSpillSize = size; });
+        INJECT_POINT("worker.Evict", [&st](size_t size) {
+            st.pendingSpillSize = size;
+            st.pendingSpillShmBytes = size;
+        });
     }
     flushDeletedObjects();
     // Blocking wait (last=true) for ALL remaining async spill futures, so that every EvictionTrace
@@ -1241,9 +1254,11 @@ void WorkerOcEvictionManager::ResolveSpillFutures(EvictionLoopState &st, bool bl
 {
     auto reclaim = ReleaseSpillFutures(*st.spillTasks, *st.evictFailedIds, blocking);
     st.pendingSpillSize -= std::min(st.pendingSpillSize, reclaim.resolvedSize);
+    st.pendingSpillShmBytes -= std::min(st.pendingSpillShmBytes, reclaim.resolvedShmBytes);
     if (st.forceEvict) {
         // Only successful futures released shared memory; failed ones re-add for retry.
         st.forceEvictedSize += reclaim.freedSize;
+        st.forceReclaimShmBytes += reclaim.freedShmBytes;
     }
 }
 
@@ -1273,8 +1288,7 @@ void WorkerOcEvictionManager::LogForceEvictionSummary(const EvictionLoopState &s
               << " bytes (exempted from low-water gate, freed asynchronously), needSize " << st.needSize;
 }
 
-WorkerOcEvictionManager::EvictOneResult WorkerOcEvictionManager::EvictOneObject(EvictionLoopState &st,
-                                                                                uint64_t &candidateSize)
+WorkerOcEvictionManager::EvictOneResult WorkerOcEvictionManager::EvictOneObject(EvictionLoopState &st)
 {
     EvictionCandidate candidate;
     if (st.strategy->SelectCandidate(st.round, candidate).IsError()) {
@@ -1297,14 +1311,12 @@ WorkerOcEvictionManager::EvictOneResult WorkerOcEvictionManager::EvictOneObject(
             entry->WUnlock();
         }
     });
-    if (!ValidateLockedCandidate(st, candidate, *entry, objectKV, trace, candidateSize)) {
+    if (!ValidateLockedCandidate(st, candidate, *entry, objectKV, trace)) {
         return EvictOneResult::SKIPPED;
     }
     GetObjectNextAction(*entry, trace, st.pendingSpillSize);
-    st.lastAction = trace->action;
     bool wasDeletedObjectsEmpty = st.deletedObjects->empty();
-    rc = TryEvictObject(entry, std::move(trace), st.pendingSpillSize, *st.spillTasks, locked, candidate,
-                        st.deletedObjects, st.needSize, st.forceEvict);
+    rc = TryEvictObject(entry, std::move(trace), st, locked, candidate);
     if (wasDeletedObjectsEmpty && !st.deletedObjects->empty()) {
         st.deletedObjectsFlushTimer->Reset();
     }
@@ -1316,22 +1328,7 @@ WorkerOcEvictionManager::EvictOneResult WorkerOcEvictionManager::EvictOneObject(
         st.evictFailedIds->push_back({ candidate, counter });
         return EvictOneResult::FAILED;
     }
-    if (st.forceEvict) {
-        AccountForceEviction(st, candidateSize);
-    }
     return EvictOneResult::EVICTED;
-}
-
-void WorkerOcEvictionManager::AccountForceEviction(EvictionLoopState &st, uint64_t candidateSize)
-{
-    // Only synchronous DELETE/FREE_MEMORY reclaim now; SPILL counts via ResolveSpillFutures on
-    // future success, END_LIFE acceptance is tracked separately as an async reclaim.
-    if (st.lastAction == Action::DELETE || st.lastAction == Action::FREE_MEMORY) {
-        st.forceEvictedSize += candidateSize;
-        st.forceSyncFreedSize += candidateSize;
-    } else if (st.lastAction == Action::END_LIFE) {
-        st.forceEndLifeAcceptedSize += candidateSize;
-    }
 }
 
 Status WorkerOcEvictionManager::PrepareEvictionEntry(EvictionLoopState &st, const EvictionCandidate &candidate,
@@ -1355,7 +1352,7 @@ Status WorkerOcEvictionManager::PrepareEvictionEntry(EvictionLoopState &st, cons
 
 bool WorkerOcEvictionManager::ValidateLockedCandidate(EvictionLoopState &st, const EvictionCandidate &candidate,
                                                       SafeObjType &entry, const ObjectKV &objectKV,
-                                                      std::unique_ptr<EvictionTrace> &trace, uint64_t &candidateSize)
+                                                      std::unique_ptr<EvictionTrace> &trace)
 {
     // Heat selection consumes a bounded snapshot batch. Revalidate after taking the object write lock so a cache
     // hit, decay, reinsert, or same-key recreation cannot evict a stale snapshot.
@@ -1365,20 +1362,22 @@ bool WorkerOcEvictionManager::ValidateLockedCandidate(EvictionLoopState &st, con
         trace->rc = Status(K_NOT_READY, "Eviction candidate changed after selection");
         return false;
     }
-    if (IsObjectBeingRebalanced(candidate.objectKey)) {
-        trace->rc = Status(K_NOT_READY, "Object is being rebalanced");
+    auto *append = entry->GetAppendState();
+    const bool deferAppend = append != nullptr && entry->IsNoneL2CacheEvictMode() && !append->CanEvict();
+    if (deferAppend || IsObjectBeingRebalanced(candidate.objectKey)) {
+        trace->rc = Status(K_NOT_READY, deferAppend ? "Append is in use or expiring" : "Object is being rebalanced");
         (void)st.evictionList->Erase(candidate.objectKey);
         st.evictFailedIds->push_back({ candidate, READD_COUNTER });
         return false;
     }
-    candidateSize = entry->GetDataSize();
-    trace->AddObjectKeySize(candidate.objectKey, candidateSize);
+    trace->AddObjectKeySize(candidate.objectKey, entry->GetDataSize());
     // The object key may have been erased from the EvictionList elsewhere after candidate selection,
     // so recheck evictability under the lock before evicting.
     if (!IsObjectEvictable(objectKV)) {
         trace->rc = Status(K_RUNTIME_ERROR, "IsObjectEvictable return false");
         return false;
     }
+    trace->shmBytes = GetShmReclaimSize(entry);
     return true;
 }
 
@@ -1388,16 +1387,15 @@ void WorkerOcEvictionManager::NotifyEvictionStopped()
 }
 
 Status WorkerOcEvictionManager::TryEvictObject(std::shared_ptr<SafeObjType> &entry,
-                                               std::unique_ptr<EvictionTrace> trace, size_t &pendingSpillSize,
-                                               std::unordered_map<std::string, SpillTask> &spillTasks, bool &locked,
-                                               const EvictionCandidate &candidate,
-                                               EvictDeletedObjects *deletedObjects, uint64_t needSize,
-                                               bool forceEvict)
+                                               std::unique_ptr<EvictionTrace> trace, EvictionLoopState &st,
+                                               bool &locked, const EvictionCandidate &candidate)
 {
     const auto &objectKey = trace->taskId;
     ObjectKV objectKV(objectKey, *entry);
     PerfPoint point(PerfKey::WORKER_EVICT_ONE_OBJECT);
-    Status rc = EvictObject(objectKV, trace->action, deletedObjects, needSize, &candidate, forceEvict);
+    bool accepted = true;
+    Status rc = EvictObject(objectKV, trace->action, st.deletedObjects, st.needSize, &candidate,
+                            st.forceEvict ? &accepted : nullptr);
     if (rc.IsError()) {
         trace->rc = rc;
         if (rc.GetCode() != K_NOT_READY) {
@@ -1406,7 +1404,7 @@ Status WorkerOcEvictionManager::TryEvictObject(std::shared_ptr<SafeObjType> &ent
         return rc;
     }
     if (trace->action == Action::SPILL) {
-        auto objectSize = (*entry)->GetDataSize();
+        auto &spillTasks = *st.spillTasks;
         auto version = (*entry)->GetCreateTime();
         // Ensure the spill task for the same object are not concurrent
         if (spillTasks.count(objectKey) > 0) {
@@ -1414,8 +1412,17 @@ Status WorkerOcEvictionManager::TryEvictObject(std::shared_ptr<SafeObjType> &ent
         }
         entry->WUnlock();
         locked = false;
-        pendingSpillSize += objectSize;
+        st.pendingSpillSize += trace->objectSize;
+        st.pendingSpillShmBytes += trace->shmBytes;
         spillTasks.emplace(objectKey, SpillTask{ SubmitSpillTask(objectKey, version), std::move(trace), candidate });
+    } else if (st.forceEvict && accepted) {
+        st.forceReclaimShmBytes += trace->shmBytes;
+        if (trace->action == Action::END_LIFE) {
+            st.forceEndLifeAcceptedSize += trace->objectSize;
+        } else {
+            st.forceEvictedSize += trace->objectSize;
+            st.forceSyncFreedSize += trace->objectSize;
+        }
     }
     return Status::OK();
 }
@@ -2500,7 +2507,7 @@ Status WorkerOcEvictionManager::PreparePrimaryEndLifeCandidates(const std::vecto
             skippedTasks.emplace_back(task);
             continue;
         }
-        auto releaseSize = GetPrimaryEndLifeReleaseSize(*entry);
+        auto releaseSize = GetShmReclaimSize(*entry);
         auto budget = GetPrimaryEndLifeReleaseBudget(task.needSize);
         auto selectedSize = selectedReleaseSize;
         // The first candidate is allowed so a single large object can still relieve pressure.
@@ -2830,6 +2837,10 @@ Status WorkerOcEvictionManager::DeletePrimaryEndLifeLocal(const PrimaryEndLifeCa
 {
     const auto &objectKey = candidate.task.objectKey;
     auto &entry = *candidate.entry;
+    // An Append may have reserved space while the object lock was released for the Master RPC.
+    auto *append = entry->GetAppendState();
+    CHECK_FAIL_RETURN_STATUS(append == nullptr || append->CanEvict(), K_TRY_AGAIN,
+                             "Append is in use or expiring");
     const bool hadCpuCopy = entry.Get() != nullptr && !entry->stateInfo.IsCacheInvalid();
     if (entry->IsSpilled()) {
         RETURN_IF_NOT_OK_PRINT_ERROR_MSG(WorkerOcSpill::Instance()->Delete(objectKey, true),
@@ -2853,12 +2864,10 @@ Status WorkerOcEvictionManager::DeletePrimaryEndLifeLocalForTest(const std::stri
 }
 #endif
 
-uint64_t WorkerOcEvictionManager::GetPrimaryEndLifeReleaseSize(const SafeObjType &entry)
+uint64_t WorkerOcEvictionManager::GetShmReclaimSize(const SafeObjType &entry)
 {
-    auto dataSize = entry->GetDataSize();
-    auto metaSize = entry->GetMetadataSize();
-    auto max = std::numeric_limits<uint64_t>::max();
-    return dataSize > max - metaSize ? max : dataSize + metaSize;
+    const auto block = entry->GetShmUnit();
+    return block ? block->GetMigratableSize() : 0;
 }
 
 void WorkerOcEvictionManager::UnlockPrimaryEndLifeCandidates(const std::vector<PrimaryEndLifeCandidate> &candidates)
@@ -3119,6 +3128,7 @@ WorkerOcEvictionManager::SpillReclaim WorkerOcEvictionManager::ReleaseSpillFutur
             released = result.released;
         }
         reclaim.resolvedSize += trace->objectSize;
+        reclaim.resolvedShmBytes += trace->shmBytes;
         if (spillRc.IsError()) {
             // Transient spill lock contention uses Q1, persistent spill failure uses READD.
             auto counter = spillRc.GetCode() == StatusCode::K_TRY_AGAIN ? Q1 : READD_COUNTER;
@@ -3128,6 +3138,7 @@ WorkerOcEvictionManager::SpillReclaim WorkerOcEvictionManager::ReleaseSpillFutur
             // lock lost). Only the futures that really released local shared memory may advance the
             // freed-bytes accounting, otherwise the force budget stops on bytes still in the arena.
             reclaim.freedSize += trace->objectSize;
+            reclaim.freedShmBytes += trace->shmBytes;
         }
         trace->rc = spillRc;
         trace->spillCost = result.elapsed;

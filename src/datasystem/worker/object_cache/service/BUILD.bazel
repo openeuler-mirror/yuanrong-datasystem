@@ -169,6 +169,29 @@ ds_cc_library(
     ],
 )
 
+ds_cc_library(
+    name = "worker_oc_service_append_impl",
+    alwayslink = True,
+    srcs = ["worker_oc_service_append_impl.cpp"],
+    hdrs = ["worker_oc_service_append_impl.h"],
+    deps = [
+        "//src/datasystem/worker/object_cache:object_kv",
+        "//src/datasystem/worker/object_cache:worker_master_oc_api",
+        "//src/datasystem/worker/object_cache:worker_oc_eviction_manager_core",
+        "//src/datasystem/common/eventloop:common_event_loop",
+        "//src/datasystem/common/iam:common_iam",
+        "//src/datasystem/common/object_cache:object_base",
+        "//src/datasystem/common/rpc:api_deadline",
+        "//src/datasystem/common/rpc:brpc_status_util",
+        "//src/datasystem/common/rpc:timeout_duration",
+        "//src/datasystem/common/util:request_context",
+        "@tbb",
+        "//src/datasystem/common/util:memory",
+        "//src/datasystem/common/util:raii",
+        ":worker_oc_service_crud_common_api",
+    ],
+)
+
 # success
 ds_cc_library(
     name = "worker_oc_service_create_impl",
@@ -179,6 +202,7 @@ ds_cc_library(
         "worker_oc_service_create_impl.h",
     ],
     deps = [
+        ":worker_oc_service_append_impl",
         "//src/datasystem/common/object_cache:common_object_cache",
         "//include/datasystem/object:object_headers",
         "//include/datasystem/utils:utils_headers",
@@ -204,6 +228,7 @@ ds_cc_library(
         "worker_oc_service_publish_impl.h",
     ],
     deps = [
+        ":worker_oc_service_append_impl",
         "//include/datasystem/utils:utils_headers",
         "//src/datasystem/common/ak_sk:ak_sk_manager",
         "//src/datasystem/common/object_cache:object_base",
@@ -224,6 +249,7 @@ ds_cc_library(
         "worker_oc_service_publish_impl.h",
     ],
     deps = [
+        ":worker_oc_service_append_impl",
         ":worker_oc_service_publish_impl_header",
         "//include/datasystem/utils:utils_headers",
         "//src/datasystem/common/iam:common_iam",
@@ -305,17 +331,20 @@ ds_cc_library(
         "worker_oc_service_delete_impl.h",
     ],
     deps = [
+        ":worker_oc_service_append_impl",
         ":worker_oc_service_delete_impl_header",
         ":service_execution_policy",
         "//src/datasystem/common/flags:ds_flags",
         "//src/datasystem/common/iam:common_iam",
         "//src/datasystem/common/log:common_log",
+        "//src/datasystem/common/rpc:api_deadline",
         "//src/datasystem/common/util:container_util",
         "//src/datasystem/common/util:deadlock_util",
         "//src/datasystem/common/util:format",
         "//src/datasystem/common/util:status_helper",
         "//src/datasystem/protos:master_object_cc_proto",
         "//src/datasystem/worker:authenticate",
+        "//src/datasystem/worker/object_cache:object_kv",
         "//src/datasystem/worker/object_cache:worker_master_oc_api",
     ],
     alwayslink = True,
@@ -405,6 +434,7 @@ ds_cc_library(
         "worker_oc_service_crud_common_api.h",
     ],
     deps = [
+        "@tbb",
         "//include/datasystem/utils:utils_headers",
         "//src/datasystem/common/l2cache:l2_storage",
         "//src/datasystem/common/l2cache:persistence_api_header",
@@ -431,6 +461,9 @@ ds_cc_library(
         "worker_oc_service_crud_common_api.h",
     ],
     deps = [
+        "//src/datasystem/common/inject:common_inject",
+        "//src/datasystem/common/rdma:fast_transport_manager_wrapper",
+        "//src/datasystem/common/util:uuid_generator",
         ":worker_oc_service_crud_common_api_header",
         "//include/datasystem/utils:utils_headers",
         "//src/datasystem/common/flags:ds_flags",

@@ -299,6 +299,7 @@ message UpdateMetaReqPb {
   repeated string nested_keys = 9;
   uint32 ttl_second = 10;
   bool redirect = 11; // redirect to get hash meta address
+  uint64 append_version = 13; // Refresh TTL for this Append generation; zero selects the ordinary update.
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;

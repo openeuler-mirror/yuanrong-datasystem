@@ -2222,8 +2222,8 @@ TEST_F(OCMetadataManagerTopologyTest, PartialShutdownRequeuesLocallyOwnedFailedT
     }
 
     ExpiredObjectManager expiredManager(LOCAL_ADDRESS, &manager);
-    BINEXPECT_CALL(&OCMetadataManager::FindNeedDeleteIds, (testing::_))
-        .WillRepeatedly(testing::Invoke([&objectKey](DeleteObjectMediator &mediator) {
+    BINEXPECT_CALL(&OCMetadataManager::FindNeedDeleteIds, (testing::_, testing::_))
+        .WillRepeatedly(testing::Invoke([&objectKey](DeleteObjectMediator &mediator, DeleteAllCopyMetaRspPb *) {
             mediator.AddFailedDelId(objectKey);
             mediator.SetStatus(Status(K_RUNTIME_ERROR, "injected delete failure"));
         }));
@@ -2276,8 +2276,9 @@ TEST_F(OCMetadataManagerTopologyTest, SuccessfulTtlRetryClearsFailedState)
     }
 
     size_t deleteAttempts = 0;
-    BINEXPECT_CALL(&OCMetadataManager::FindNeedDeleteIds, (testing::_))
-        .WillRepeatedly(testing::Invoke([&objectKey, &deleteAttempts](DeleteObjectMediator &mediator) {
+    BINEXPECT_CALL(&OCMetadataManager::FindNeedDeleteIds, (testing::_, testing::_))
+        .WillRepeatedly(testing::Invoke([&objectKey, &deleteAttempts](DeleteObjectMediator &mediator,
+                                                                DeleteAllCopyMetaRspPb *) {
             if (deleteAttempts++ == 0) {
                 mediator.AddFailedDelId(objectKey);
                 mediator.SetStatus(Status(K_RUNTIME_ERROR, "injected delete failure"));

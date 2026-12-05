@@ -407,6 +407,7 @@ message ObjectMetaPb {
   ExistenceOptPb existence = 8;
   DeviceMetaInfoPb device_info = 9;
   bool is_recovered = 10;
+  bool is_append = 11; // data_size for an Append directory is the initial published length hint.
 }
 
 

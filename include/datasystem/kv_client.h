@@ -56,6 +56,21 @@ struct SetParam {
     ExistenceOpt existence = ExistenceOpt::NONE;
 };
 
+struct AppendParam {
+    // Write mode for a new key: NONE_L2_CACHE or NONE_L2_CACHE_EVICT. Ignored for an existing key.
+    WriteMode writeMode = WriteMode::NONE_L2_CACHE;
+    // TTL in seconds. Zero sets no expiration deadline when creating a key or refreshing its TTL.
+    uint32_t ttlSecond = 0;
+    // Whether to refresh an existing key's TTL using ttlSecond when appending.
+    // If false, the existing expiration time is preserved.
+    bool isUpdateTtl = false;
+    // Initial allocation size in bytes for a new key. Zero selects the default allocation strategy.
+    // This value must not exceed maxTotalSizeBytes when the latter is nonzero.
+    uint32_t initialCapacityBytes = 0;
+    // Maximum committed size in bytes, bound at key creation. Existing keys keep their bound limit.
+    uint64_t maxTotalSizeBytes = 0;
+};
+
 struct MSetParam {
     WriteMode writeMode = WriteMode::NONE_L2_CACHE;  // The default value of writeMode is WriteMode::NONE_L2_CACHE.
     uint32_t ttlSecond =
@@ -141,6 +156,14 @@ public:
     ///         K_METADATA_OWNER_UNAVAILABLE: metadata publication result is unknown; do not automatically replay.
     ///         For ExistenceOpt::NX, if key already exists, returns K_OK and keeps existing value unchanged.
     Status Set(const std::string &key, const StringView &val, const SetParam &param = {});
+
+    /// \brief Append a binary suffix.
+    /// \param[in] key A new key or a key created by Append.
+    /// \param[in] suffix The nonempty bytes to append.
+    /// \param[in] param Allocation, cumulative size limit, write mode and TTL options.
+    /// \return K_OK when the suffix is published, K_NOT_SUPPORTED when local cache is enabled,
+    ///         K_OUT_OF_RANGE if the suffix would exceed the object's committed size limit.
+    Status Append(const std::string &key, const StringView &suffix, const AppendParam &param);
 
     /// \brief Invoke worker client to set the value of a key.
     ///

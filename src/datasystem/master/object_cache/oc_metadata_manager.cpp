@@ -594,6 +594,11 @@ Status OCMetadataManager::PersistCreatedMeta(const ObjectMetaPb &newMeta, const 
 
     SetMetaInfo(newMeta, address, version, metaCache);
     accessor->second = metaCache;
+    if (newMeta.is_append()) {
+        RETURN_IF_NOT_OK(expiredObjectManager_->InsertObject(objectKey, version, newMeta.ttl_second()));
+        accessor.release();
+        return Status::OK();
+    }
     // Multi-create persists metadata when committing the batch.
     std::string serializedStr;
     auto status = objectStore_->CreateSerializedStringForMeta(objectKey, accessor->second.meta, serializedStr);
@@ -661,6 +666,7 @@ Status OCMetadataManager::CheckBinaryFormatParamMatch(const std::string &objectK
                                                       const BinaryFormatParamsStruct &newMeta,
                                                       const std::set<ImmutableString> &nestedObjectKeys)
 {
+    CHECK_FAIL_RETURN_STATUS(!prevMeta.meta.is_append(), K_INVALID, "Set cannot overwrite an Append object");
     const auto &prevConfig = prevMeta.meta.config();
     const auto oldConsistencyType = prevConfig.consistency_type();
     const auto oldWriteMode = prevConfig.write_mode();
@@ -725,6 +731,7 @@ Status OCMetadataManager::CreatePendingMeta(const ObjectMetaPb &newMeta, const s
     };
     // Strip the previous expiry task only after the existence checks passed, so a rejected create
     // keeps the entry's ttl cleanup registered.
+    CHECK_FAIL_RETURN_STATUS(!accessor->second.meta.is_append(), K_INVALID, "MSet cannot overwrite an Append object");
     RETURN_IF_NOT_OK(StripExpiryTaskAfterChecks(objectKey, accessor, firstOne));
     ObjectMeta metaCache;
     SetMetaInfo(newMeta, address, 0, metaCache);
@@ -1137,6 +1144,9 @@ Status OCMetadataManager::CreateMeta(const CreateMetaReqPb &request, CreateMetaR
     bool redirect = request.redirect();
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(!objectKey.empty() && !request.address().empty(), K_INVALID,
                                          "CreateMeta: Cannot CreateMeta with empty objectKey or server address.");
+    if (request.meta().is_append()) {
+        return CreateAppendMeta(request, response);
+    }
     RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, objectKey, redirect));
     RETURN_OK_IF_TRUE(redirect);
     RETURN_IF_NOT_OK(CheckMetadataCapacity(1));
@@ -1148,6 +1158,46 @@ Status OCMetadataManager::CreateMeta(const CreateMetaReqPb &request, CreateMetaR
     }
     RETURN_IF_NOT_OK(status);
     response.set_version(version);
+    return Status::OK();
+}
+
+Status OCMetadataManager::CreateAppendMeta(const CreateMetaReqPb &request, CreateMetaRspPb &response)
+{
+    INJECT_POINT("master.create_meta_failure");
+    const auto &meta = request.meta();
+    const auto &key = meta.object_key();
+    auto &shard = metaShards_[GetShardIndex(key)];
+    ObjectMeta created;
+    {
+        bthread::RWLockRdGuard lock(shard.mutex);
+        TbbMetaTable::accessor entry;
+        const bool found = !shard.table.insert(entry, key);
+        Raii removePlaceholder([&] {
+            if (!found && !entry.empty()) {
+                (void)shard.table.erase(entry);
+            }
+        });
+        bool redirect = request.redirect();
+        RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, key, redirect, found));
+        RETURN_OK_IF_TRUE(redirect);
+        if (found) {
+            CHECK_FAIL_RETURN_STATUS(entry->second.multiSetState != PENDING, K_TRY_AGAIN, "Object is being created");
+            auto &current = entry->second.meta;
+            CHECK_FAIL_RETURN_STATUS(current.is_append(), K_INVALID, "Append cannot overwrite a Set object");
+            CHECK_FAIL_RETURN_STATUS(!current.primary_address().empty(), K_NO_AVAILABLE_WORKER,
+                                     "Append has no primary worker");
+            CHECK_FAIL_RETURN_STATUS(current.primary_address() == request.address(), K_NOT_OWNER,
+                                     "Append belongs to another primary worker");
+            RETURN_IF_NOT_OK(CheckAppendExpiry(key, current));
+            response.set_version(current.version());
+            return Status::OK();
+        }
+        CHECK_FAIL_RETURN_STATUS(!ItemIsMigrating(key) && AddHeavyOp(key), K_TRY_AGAIN, "Append metadata is busy");
+        Raii release([this, &key] { RemoveHeavyOp({ key }); });
+        RETURN_IF_NOT_OK(CreateMetaFirstTime(meta, request.address(), GetSystemClockTimeStampUs(), {}, entry, created));
+    }
+    response.set_version(created.meta.version());
+    UpdateSubscribeCache(key, created);
     return Status::OK();
 }
 
@@ -1393,7 +1443,7 @@ Status OCMetadataManager::QueryMetaFromMetaTable(const QueryMetaReqPb &req, cons
         if (metaShards_[shardIdx].table.find(accessor, objectKey) && accessor->second.multiSetState != PENDING) {
             getMetaInfo(accessor, info);
             // A metadata-only reader needs the provider's address, not an inline copy of its bytes.
-            if (!req.skip_add_location()) {
+            if (!req.skip_add_location() && !info.meta().is_append()) {
                 TryGetObjectData(objectKey, accessor, payloadSize, info, payloads);
                 // Existing ACK locations are ready, and existing UNACK locations already track an in-flight fetch.
                 if (accessor->second.locations.find(address) == accessor->second.locations.end()) {
@@ -1937,9 +1987,15 @@ Status OCMetadataManager::RemoveMetaLocation(const RemoveMetaReqPb &request, con
                 continue;
             }
             (void)accessor->second.locations.erase(address);
-            (void)objectStore_->RemoveObjectLocation(objectKey, address);
-            if (ShouldRemoveNoneL2Meta(accessor->second, request.cause(), accessor->second.locations.size())) {
-                (void)objectStore_->RemoveMeta(objectKey);
+            const bool removeMeta = ShouldRemoveNoneL2Meta(accessor->second, request.cause(),
+                                                           accessor->second.locations.size());
+            if (!accessor->second.meta.is_append()) {
+                (void)objectStore_->RemoveObjectLocation(objectKey, address);
+                if (removeMeta) {
+                    (void)objectStore_->RemoveMeta(objectKey);
+                }
+            }
+            if (removeMeta) {
                 (void)metaShards_[shardIdx].table.erase(accessor);
             }
         }
@@ -1966,6 +2022,7 @@ Status OCMetadataManager::RemoveMetaLocation(const std::string &objectKey, const
         return Status::OK();
     }
     (void)accessor->second.locations.erase(address);
+    RETURN_OK_IF_TRUE(accessor->second.meta.is_append());
     (void)objectStore_->RemoveObjectLocation(objectKey, address);
     return Status::OK();
 }
@@ -2167,7 +2224,7 @@ Status OCMetadataManager::DeleteAllCopyMetaImpl(
     if (request.async_delete() || (FLAGS_async_delete && request.need_forward_objs_without_meta())) {
         AsyncDeleteByExpired(deleteMediator);
     } else {
-        FindNeedDeleteIds(deleteMediator);
+        FindNeedDeleteIds(deleteMediator, request.ids_with_version().empty() ? nullptr : &response);
         std::unordered_set<std::string> hashObjsWithoutMeta = deleteMediator.GetHashObjsWithoutMeta();
         if (!hashObjsWithoutMeta.empty()) {
             *response.mutable_objs_without_meta() = { hashObjsWithoutMeta.begin(), hashObjsWithoutMeta.end() };
@@ -2207,7 +2264,7 @@ Status OCMetadataManager::DeleteAllCopyMetaWithServerApi(
     return DeleteAllCopyMetaImpl(request, response, serverApi, true);
 }
 
-void OCMetadataManager::FindNeedDeleteIds(DeleteObjectMediator &delMediator)
+void OCMetadataManager::FindNeedDeleteIds(DeleteObjectMediator &delMediator, DeleteAllCopyMetaRspPb *versionedResponse)
 {
     std::vector<std::string> objectKeys;
     for (const auto &kv : delMediator.GetReqIdsMap()) {
@@ -2222,6 +2279,11 @@ void OCMetadataManager::FindNeedDeleteIds(DeleteObjectMediator &delMediator)
         auto &objectKey = objectKeys[index];
         if ((refCounts[index] != 0) || !nestedRefManager_->CheckIsNoneNestedRefById(objectKey)) {
             delMediator.AddFailedDelId(objectKey);
+            if (versionedResponse != nullptr && delMediator.GetObjectVersionInRequest(objectKey) > 0) {
+                auto *result = versionedResponse->add_delete_result();
+                result->set_object_key(objectKey);
+                result->set_status(DeleteAllCopyMetaInfoPb::GREF_COUNT);
+            }
             LOG(ERROR) << FormatString("[ObjKey %s] Object reference count not 0", objectKey);
             Status rc = { K_RUNTIME_ERROR, "Object global reference count not 0" };
             delMediator.SetStatus(rc);
@@ -2366,6 +2428,13 @@ Status OCMetadataManager::ClearMetaInfo(const std::unordered_map<std::string, De
             continue;
         }
 
+        // A deferred notification does not confirm that the only writable Append primary was removed.
+        if (isExpired && accessor->second.meta.is_append() && !accessor->second.locations.empty()) {
+            failedObjects.insert(objectKey);
+            lastErr = Status(K_TRY_AGAIN, "Waiting for Append primary expiry acknowledgment");
+            continue;
+        }
+
         // 2. delete meta info
         Status rc = ClearOneMetaInfo(accessor);
         if (rc.IsError()) {
@@ -2383,6 +2452,7 @@ Status OCMetadataManager::ClearMetaInfo(const std::unordered_map<std::string, De
 
 Status OCMetadataManager::ClearOneMetaInfo(const TbbMetaTable::const_accessor &accessor)
 {
+    RETURN_OK_IF_TRUE(accessor->second.meta.is_append());
     const auto &objectKey = accessor->first;
     // remove object location.
     for (const auto &address : accessor->second.locations) {
@@ -2639,6 +2709,9 @@ Status OCMetadataManager::UpdateMeta(const UpdateMetaReqPb &request, UpdateMetaR
     const std::string &address = request.address();
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(!objectKey.empty() && !address.empty(), K_INVALID,
                                          "UpdateMeta: Cannot UpdateMeta with empty objectKey or server address.");
+    if (request.append_version() != 0) {
+        return UpdateAppendTtl(request, response);
+    }
     bool redirect = request.redirect();
     RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, objectKey, redirect));
     RETURN_OK_IF_TRUE(redirect);
@@ -2663,6 +2736,41 @@ Status OCMetadataManager::UpdateMeta(const UpdateMetaReqPb &request, UpdateMetaR
     const std::set<ImmutableString> nestedObjectKeys = { request.nested_keys().begin(), request.nested_keys().end() };
 
     return UpdateMetaByState(request, objectMeta, response);
+}
+
+Status OCMetadataManager::UpdateAppendTtl(const UpdateMetaReqPb &request, UpdateMetaRspPb &response)
+{
+    const auto &key = request.object_key();
+    auto &shard = metaShards_[GetShardIndex(key)];
+    bthread::RWLockRdGuard lock(shard.mutex);
+    TbbMetaTable::accessor entry;
+    const bool found = shard.table.find(entry, key);
+    bool redirect = request.redirect();
+    RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, key, redirect, found));
+    RETURN_OK_IF_TRUE(redirect);
+    CHECK_FAIL_RETURN_STATUS(found, K_NOT_FOUND, "Append directory does not exist");
+    auto &meta = entry->second.meta;
+    CHECK_FAIL_RETURN_STATUS(meta.is_append() && meta.version() == request.append_version(), K_NOT_FOUND,
+                             "Append generation no longer exists");
+    CHECK_FAIL_RETURN_STATUS(meta.primary_address() == request.address(), K_NOT_OWNER, "Append primary changed");
+    RETURN_IF_NOT_OK(CheckAppendExpiry(key, meta, request.ttl_second()));
+    response.set_version(meta.version());
+    return Status::OK();
+}
+
+Status OCMetadataManager::CheckAppendExpiry(const std::string &key, ObjectMetaPb &meta,
+                                            std::optional<uint32_t> ttlSecond)
+{
+    CHECK_FAIL_RETURN_STATUS(!ItemIsMigrating(key), K_TRY_AGAIN, "Append directory is moving");
+    {
+        std::shared_lock<std::shared_mutex> lock(isDeletingObjMutex_);
+        CHECK_FAIL_RETURN_STATUS(isDeletingObjs_.count(key) == 0, K_NOT_FOUND, "Append object is being deleted");
+    }
+    RETURN_IF_NOT_OK(expiredObjectManager_->CheckAppendExpiry(key, meta.ttl_second() != 0, ttlSecond));
+    if (ttlSecond.has_value()) {
+        meta.set_ttl_second(*ttlSecond);
+    }
+    return Status::OK();
 }
 
 Status OCMetadataManager::GetValidTopologyWorkers(std::set<std::string> &workers) const
@@ -3487,17 +3595,22 @@ Status OCMetadataManager::RedirectObjRefs(std::string &objectKey, bool &needRedi
     return Status::OK();
 }
 
-Status OCMetadataManager::ApplyObjectMetadataAvailability(const std::string &objectKey, MetaRedirectDecision &decision)
+Status OCMetadataManager::ApplyObjectMetadataAvailability(const std::string &objectKey, MetaRedirectDecision &decision,
+                                                          std::optional<bool> metadataFound)
 {
+    // The ordinary route also treats a locally registered Get subscription as metadata.
+    if (metadataFound == false && (decision.redirect || decision.scaleOutWait)) {
+        metadataFound = HasObjectSubscription(objectKey);
+    }
     if (!decision.scaleOutWait) {
-        return ApplyMetadataAvailability(objectKey, decision);
+        return ApplyMetadataAvailability(objectKey, decision, metadataFound);
     }
     if (ItemIsMigrating(objectKey)) {
         decision.redirect = false;
         decision.moving = true;
         return Status::OK();
     }
-    if (MetaIsFound(objectKey)) {
+    if (metadataFound.has_value() ? *metadataFound : MetaIsFound(objectKey)) {
         decision.redirect = false;
         decision.moving = false;
         return Status::OK();
@@ -4207,6 +4320,7 @@ Status OCMetadataManager::RecoveryMetaFromWorker(const std::string &workerAddr, 
             RETURN_IF_NOT_OK(expiredObjectManager_->InsertObject(objectKey, meta.version(), meta.ttl_second()));
         }
     }
+    RETURN_OK_IF_TRUE(meta.is_append() || accessor->second.meta.is_append());
     std::string serializedStr;
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
         objectStore_->CreateSerializedStringForMeta(objectKey, accessor->second.meta, serializedStr),
@@ -4649,14 +4763,14 @@ bool OCMetadataManager::MetaIsFound(const std::string &objectKey)
             return true;
         }
     }
-    {
-        bthread::RWLockRdGuard lck(subTableMutex_);
-        TbbReqIdTable::const_accessor accessor;
-        if (objKey2ReqId_.find(accessor, objectKey)) {
-            return true;
-        }
-    }
-    return false;
+    return HasObjectSubscription(objectKey);
+}
+
+bool OCMetadataManager::HasObjectSubscription(const std::string &objectKey)
+{
+    bthread::RWLockRdGuard lck(subTableMutex_);
+    TbbReqIdTable::const_accessor accessor;
+    return objKey2ReqId_.find(accessor, objectKey);
 }
 
 Status OCMetadataManager::CleanupTopologyFailedMember(
@@ -5117,6 +5231,14 @@ Status OCMetadataManager::Expire(const ExpireReqPb &req, ExpireRspPb &rsp)
             if (!metaShards_[shardIdx].table.find(accessor, objectKey)) {
                 LOG(INFO) << "The object " << objectKey << " was not found in metaTable_.";
                 notExistObjectKeys.emplace_back(objectKey);
+                continue;
+            }
+            if (accessor->second.meta.is_append()) {
+                const auto rc = CheckAppendExpiry(objectKey, accessor->second.meta, req.ttl_second());
+                if (rc.IsError()) {
+                    rsp.add_failed_object_keys(objectKey);
+                    lastRc = rc;
+                }
                 continue;
             }
             accessor->second.meta.set_ttl_second(req.ttl_second());

@@ -19,12 +19,14 @@
 #define DATASYSTEM_CLIENT_TRANSPORT_SET_REQUEST_BUILDER_H
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/object_cache/object_base.h"
+#include "datasystem/common/object_cache/object_bitmap.h"
 #include "datasystem/kv_client.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/utils/status.h"
@@ -63,6 +65,29 @@ struct TransportSetResult {
     bool writeTargetQuarantined = false;
     PublishRspPb rsp;
 };
+
+/** Synchronous suffix write to a single worker. SHM uses the client ID of the acquired session. */
+struct DataAppendRequest {
+    const std::string &key;
+    const StringView &suffix;
+    const AppendParam &param;
+    TransportRequestContext context;
+    // Scope UB sender admission and failure reporting to reservation and upload, before Publish.
+    std::function<Status(ObjectBufferInfo &, const std::function<Status()> &)> runUbWrite;
+};
+
+struct DataAppendResult {
+    // Once Create or inline Publish starts, the caller cannot replay the suffix on a different transport.
+    bool requestStarted = false;
+    std::string allocationId;
+    Status createStatus;
+};
+
+/** @brief Build a suffix reservation request with a new allocation ID and the remaining API budget. */
+Status BuildAppendCreateRequest(const DataAppendRequest &write, CreateReqPb &request);
+
+/** @brief Build a Publish request for the reserved interval, or an inline suffix when createRsp is null. */
+void BuildAppendPublishRequest(const DataAppendRequest &write, const CreateRspPb *createRsp, PublishReqPb &request);
 
 Status ValidateCreateRequest(const std::string &key, uint64_t size, const TransportCreateParam &param);
 Status BuildCreateRequest(const std::string &key, uint64_t size, const TransportCreateParam &param,

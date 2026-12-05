@@ -26,6 +26,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <new>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,10 +34,14 @@
 #include <vector>
 
 #include "datasystem/common/iam/tenant_auth_manager.h"
+#include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
+#ifdef USE_URMA
+#include "datasystem/common/rdma/rdma_util.h"
+#endif
 #include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/rpc/bthread_utils.h"
 #include "datasystem/common/string_intern/string_ref.h"
@@ -185,6 +190,77 @@ void AsyncPersistenceDelManager::ProcessDelPersistenceOldVerSion()
                          FormatString("worker delete object's old version failed, objectKey:%s", obj.first));
         }
     }
+}
+
+static bool IsHexDigit(char value)
+{
+    return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
+        (value >= 'A' && value <= 'F');
+}
+
+static bool IsAllocationIdValid(const std::string &allocationId)
+{
+    if (allocationId.size() != UUID_STRING_SIZE) {
+        return false;
+    }
+    for (size_t index = 0; index < allocationId.size(); ++index) {
+        const char value = allocationId[index];
+        const bool hyphenPosition = index == 8 || index == 13 || index == 18 || index == 23;
+        if (hyphenPosition ? value != '-' : !IsHexDigit(value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Status WorkerOcServiceCrudCommonApi::ReserveAllocationId(TbbCreatingAllocationTable &creating,
+                                                         const std::string &allocationId, ShmKey &shmId)
+{
+    CHECK_FAIL_RETURN_STATUS(IsAllocationIdValid(allocationId), K_INVALID, "Invalid allocation ID");
+    bool reservationInserted = false;
+    try {
+        shmId = ShmKey::Intern(allocationId);
+        TbbCreatingAllocationTable::accessor accessor;
+        if (!creating.insert(accessor, shmId)) {
+            RETURN_STATUS(K_TRY_AGAIN, "The allocation ID is being created");
+        }
+        reservationInserted = true;
+        accessor.release();
+
+        const bool allocationExists = memoryRefTable_->ContainsShmUnit(shmId);
+        INJECT_POINT_NO_RETURN("WorkerOcServiceCreateImpl.ReserveAllocationId.afterShmLookup");
+        if (allocationExists) {
+            (void)creating.erase(shmId);
+            reservationInserted = false;
+            RETURN_STATUS(K_DUPLICATED, "The allocation ID already has shared memory");
+        }
+    } catch (const std::bad_alloc &error) {
+        if (reservationInserted) {
+            (void)creating.erase(shmId);
+        }
+        return Status(K_OUT_OF_MEMORY, error.what());
+    }
+    return Status::OK();
+}
+
+Status WorkerOcServiceCrudCommonApi::FillCreateResponse(const HostPort &localAddress, const ClientKey &clientId,
+                                                        const std::shared_ptr<ShmUnit> &shmUnit, size_t metadataSize,
+                                                        CreateRspPb &resp)
+{
+    (void)localAddress;
+    (void)clientId;
+    resp.set_store_fd(shmUnit->GetFd());
+    resp.set_mmap_size(shmUnit->GetMmapSize());
+    resp.set_offset(shmUnit->GetOffset());
+    resp.set_shm_id(shmUnit->GetId());
+    resp.set_metadata_size(metadataSize);
+#ifdef USE_URMA
+    if (!ClientShmEnabled(clientId) && IsUrmaEnabled()) {
+        RETURN_IF_NOT_OK(FillRequestUrmaInfo(localAddress, shmUnit->GetPointer(), shmUnit->GetOffset(), metadataSize,
+                                             resp, shmUnit->GetNumaId()));
+    }
+#endif
+    return Status::OK();
 }
 
 WorkerOcServiceCrudCommonApi::WorkerOcServiceCrudCommonApi(WorkerOcServiceCrudParam &initParam)

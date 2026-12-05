@@ -703,6 +703,10 @@ void WorkerOCServiceImpl::InitServiceImpl()
     publishProc_ =
         std::make_shared<WorkerOcServicePublishImpl>(param, memCpyThreadPool_, requestAuthenticator_, localAddress_);
 
+    appendProc_ = std::make_unique<WorkerOcServiceAppendImpl>(param, localAddress_);
+    createProc_->SetAppendService(*appendProc_);
+    publishProc_->SetAppendService(*appendProc_);
+
     multiPublishProc_ = std::make_shared<WorkerOcServiceMultiPublishImpl>(param, memCpyThreadPool_, threadPool_,
                                                                           requestAuthenticator_, localAddress_);
 

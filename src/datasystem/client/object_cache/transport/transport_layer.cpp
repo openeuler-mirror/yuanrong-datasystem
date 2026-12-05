@@ -74,6 +74,13 @@ constexpr int AMBIGUOUS_CREATE_CLEANUP_RPC_TIMEOUT_MS = 500;
 constexpr size_t AMBIGUOUS_CREATE_CLEANUP_THREAD_NUM = 4;
 constexpr int64_t MCREATE_RESERVATION_RETRY_BACKOFF_MS = 1;
 
+bool IsWriteSetupFailure(const Status &rc)
+{
+    const auto code = rc.GetCode();
+    return IsRetryableRpcError(code) || code == K_NOT_SUPPORTED || code == K_URMA_CONNECT_FAILED ||
+           code == K_URMA_NEED_CONNECT || code == K_URMA_DATA_WORKER_UNAVAILABLE || code == K_OUT_OF_MEMORY;
+}
+
 Status GenerateAllocationId(TransportCreateParam &param)
 {
     try {
@@ -820,6 +827,65 @@ bool TransportLayer::HasBoundShmChannel(const HostPort &workerAddr) const
 void TransportLayer::UpdateBoundWorkerShmCapability(bool enabled)
 {
     boundWorkerShmEnabled_.store(enabled, std::memory_order_release);
+}
+
+Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key, const StringView &suffix,
+                              const AppendParam &param, const TransportRequestContext &context)
+{
+    RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
+    const auto runUbWrite = [this, &workerAddr](ObjectBufferInfo &info, const std::function<Status()> &upload) {
+        return RunClientLocalUbWrite(workerAddr, info, upload);
+    };
+    DataAppendRequest request{ key, suffix, param, context, runUbWrite };
+    DataAppendResult result;
+    // Cleanup must run after releasing the data-plane lease and any UB sender admission.
+    Raii cleanup([&] {
+        if (result.createStatus.IsError()) {
+            CleanupUnknownCreate(result.createStatus, workerAddr, result.allocationId, request.context);
+        }
+    });
+    const auto attempt = [&](TransportHint hint) {
+        RETURN_IF_NOT_OK(CheckLocalNodeAdmission());
+        RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
+        return manager_->WithDataPlaneLease(workerAddr, hint, [&](const auto &transporter, const auto &) {
+            return transporter->Append(request, result);
+        });
+    };
+    auto hint = manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr));
+    auto rc = attempt(hint);
+    const auto canFallback = [&] {
+        return !result.requestStarted && IsWriteSetupFailure(rc) &&
+               (hint != TransportHint::UB_CANDIDATE || FLAGS_enable_transport_fallback);
+    };
+    if (!canFallback()) {
+        return rc;
+    }
+    if (hint == TransportHint::UB_CANDIDATE) {
+        RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
+        return attempt(TransportHint::TCP_ONLY);
+    }
+    for (const auto candidate : advisor_->GetFallbackHints(hint)) {
+        RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
+        hint = candidate;
+        rc = attempt(hint);
+        if (!canFallback()) {
+            break;
+        }
+    }
+    return rc;
+}
+
+void TransportLayer::CleanupUnknownCreate(const Status &rc, const HostPort &worker, const std::string &allocationId,
+                                          const TransportRequestContext &context)
+{
+    if (!IsAmbiguousCreateFailure(rc)) {
+        return;
+    }
+    try {
+        ScheduleAmbiguousCreateCleanup(worker, { ShmKey::Intern(allocationId) }, context);
+    } catch (const std::bad_alloc &error) {
+        LOG(WARNING) << "Unable to queue Create allocation cleanup for " << worker << ": " << error.what();
+    }
 }
 
 Status TransportLayer::Create(const HostPort &workerAddr, const std::string &objectKey, uint64_t dataSize,

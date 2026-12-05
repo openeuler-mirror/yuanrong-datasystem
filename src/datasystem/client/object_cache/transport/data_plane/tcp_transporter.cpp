@@ -24,6 +24,7 @@
 #include "datasystem/client/object_cache/transport/object_buffer_internal.h"
 #include "datasystem/client/object_cache/transport/rpc/mset_request_builder.h"
 #include "datasystem/client/object_cache/transport/rpc/set_request_builder.h"
+#include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/object_cache/object_base.h"
 #include "datasystem/common/rpc/brpc_status_util.h"
@@ -144,6 +145,18 @@ Status TcpTransporter::CreateBuffer(const HostPort &workerAddr, const std::strin
     info->pointer = nullptr;
 
     return ObjectBufferInternal::Create(info, buffer);
+}
+
+Status TcpTransporter::Append(DataAppendRequest &write, DataAppendResult &result)
+{
+    result.requestStarted = true;
+    AccessTransportTracker::Record(AccessTransportKind::TCP);
+    PublishReqPb request;
+    BuildAppendPublishRequest(write, nullptr, request);
+    const MemView payload(write.suffix.data(), write.suffix.size());
+    PublishRspPb response;
+    uint32_t workerVersion = 0;
+    return rpcClient_->InvokeSet(0, request, { payload }, response, workerVersion);
 }
 
 Status TcpTransporter::Set(ObjectBuffer &buffer, const TransportSetParam &param, TransportSetResult *result)

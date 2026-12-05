@@ -1,0 +1,19 @@
+--- tbb-src/src/tbbmalloc/TypeDefinitions.h
++++ tbb-src_back/src/tbbmalloc/TypeDefinitions.h
+@@ -17,6 +17,16 @@
+ #ifndef _itt_shared_malloc_TypeDefinitions_H_
+ #define _itt_shared_malloc_TypeDefinitions_H_
+
++// tbbmalloc's per-thread state (TLSData free lists, Block ownership,
++// FreeBlockPool) is accessed without locks under the one-OS-thread-per-TLSData
++// invariant. A cooperative M:N yield (see the bthread-aware-yield patch,
++// include/tbb/machine/linux_common.h) may resume the bthread on another
++// pthread and corrupt that state (worker SIGSEGV in
++// rml::internal::FreeBlockPool::returnBlock, 2026-11-18). Defined before any
++// TBB machine header so __TBB_Yield() stays plain sched_yield() everywhere
++// in tbbmalloc.
++#define __TBB_NO_BTHREAD_YIELD 1
++
+ // Define preprocessor symbols used to determine architecture
+ #if _WIN32||_WIN64
+ #   if defined(_M_X64)||defined(__x86_64__)  // the latter for MinGW support

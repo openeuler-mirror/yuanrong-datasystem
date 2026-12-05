@@ -25,13 +25,12 @@
 #include <string>
 #include <vector>
 
-#include <tbb/concurrent_hash_map.h>
-
 #include "datasystem/common/string_intern/string_ref.h"
 #include "datasystem/object/object_enum.h"
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/authenticate.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -59,22 +58,27 @@ public:
      */
     Status MultiCreate(const MultiCreateReqPb &req, MultiCreateRspPb &resp);
 
+    // Bind the shared Append service to this handler at worker initialization.
+    void SetAppendService(WorkerOcServiceAppendImpl &service)
+    {
+        appendService_ = &service;
+    }
+
 private:
-    // This table is a short-lived concurrent set. The interned UUID carries a precomputed hash, and
-    // the accessor is released before shared-memory allocation to keep the hot critical section small.
-    using TbbCreatingAllocationTable = tbb::concurrent_hash_map<ShmKey, std::nullptr_t>;
+    WorkerOcServiceAppendImpl *appendService_ = nullptr;
+
+    // Claim an ID in this handler's shared table for a single or batch Create.
+    Status ReserveAllocationId(const std::string &allocationId, ShmKey &shmId)
+    {
+        return WorkerOcServiceCrudCommonApi::ReserveAllocationId(creatingAllocations_, allocationId, shmId);
+    }
 
     Status ResolveCreateShmId(const std::string &allocationId, ShmKey &shmId, bool &reserved);
-
-    Status ReserveAllocationId(const std::string &allocationId, ShmKey &shmId);
 
     Status ReserveMultiAllocationIds(const MultiCreateReqPb &req, std::vector<ShmKey> &shmIds,
                                      std::vector<ShmKey> &reservations);
 
     void ReleaseReservations(const std::vector<ShmKey> &reservations);
-
-    Status FillCreateResponse(const ClientKey &clientId, const std::shared_ptr<ShmUnit> &shmUnit,
-                              size_t metadataSize, CreateRspPb &resp);
 
     Status AuthenticateCreateRequest(const CreateReqPb &req, std::string &tenantId);
 

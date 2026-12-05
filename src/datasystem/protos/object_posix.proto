@@ -54,6 +54,9 @@ message CreateReqPb {
   int64 request_timeout = 7;
   // Routed SDK requests are authenticated by signature and do not require registration on every target worker.
   bool is_routed = 8;
+  bool is_append = 9;
+  uint32 initial_capacity_bytes = 10;
+  uint64 max_append_total_bytes = 11;
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
@@ -61,7 +64,7 @@ message CreateReqPb {
   string access_key = 102;
   // Client-generated UUID for this allocation. New workers use it as shm_id so the client can release an
   // allocation even when CreateRsp is lost. Empty keeps the legacy worker-generated shm_id behavior.
-  // Compatibility invariant: future signed request fields must use numbers greater than 103 so old workers
+  // Fields used with older workers must use numbers greater than 103 so those workers
   // preserve the canonical AK/SK serialization order when they ignore unknown fields.
   string allocation_id = 103;
 }
@@ -93,6 +96,7 @@ message CreateRspPb {
   UrmaRemoteAddrPb urma_info = 6;
   HixlRegionPb hixl_region = 8;
   oneof target { uint32 hixl_endpoint_index = 9; } // Index into both target arrays in MultiCreateRspPb.
+  uint64 append_offset = 10; // Reserved byte offset relative to the object's payload.
   repeated uint32 latency_phase_us = 20;
   uint32 latency_tick_dropped_count = 21; // Stores total dropped tick+phase count. See FormatLatencySummary for breakdown.
   UbHealthSummaryPb ub_health_summary = 22;
@@ -135,6 +139,11 @@ enum ExistenceOptPb {
   NX = 1;
 }
 
+message AppendRecordPb {
+  uint64 offset = 1; // Relative to the payload, preserving holes left by failed reservations.
+  uint64 data_size = 2;
+}
+
 message PublishReqPb {
   string client_id = 1;
   string object_key = 2;
@@ -154,6 +163,13 @@ message PublishReqPb {
   reserved 15;
   // Routed SDK requests are authenticated by signature and do not require registration on every target worker.
   bool is_routed = 16;
+  bool is_append = 17;
+  oneof append_position {
+    uint64 append_offset = 18; // Present for SHM/UB, including the first reservation at offset zero.
+  }
+  bool is_update_ttl = 19;
+  uint32 initial_capacity_bytes = 20;
+  uint64 max_append_total_bytes = 21;
 
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;

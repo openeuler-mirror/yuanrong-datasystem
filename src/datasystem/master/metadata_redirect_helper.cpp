@@ -67,7 +67,8 @@ Status MetadataRedirectHelper::EvaluateMetadataRedirectBatch(
     return Status::OK();
 }
 
-Status MetadataRedirectHelper::ApplyMetadataAvailability(const std::string &id, MetaRedirectDecision &decision)
+Status MetadataRedirectHelper::ApplyMetadataAvailability(const std::string &id, MetaRedirectDecision &decision,
+                                                         std::optional<bool> metadataFound)
 {
     if (decision.moving) {
         const auto *placement = placement_.load(std::memory_order_acquire);
@@ -81,7 +82,8 @@ Status MetadataRedirectHelper::ApplyMetadataAvailability(const std::string &id, 
         decision.moving = false;
         return Status::OK();
     }
-    if (!MetaIsFound(id)) {
+    const bool found = metadataFound.has_value() ? *metadataFound : MetaIsFound(id);
+    if (!found) {
         return Status::OK();
     }
     decision.redirect = ItemIsMigrating(id);

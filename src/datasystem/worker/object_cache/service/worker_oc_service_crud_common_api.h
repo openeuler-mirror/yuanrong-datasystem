@@ -25,11 +25,14 @@
 #include <brpc/controller.h>
 
 #include <atomic>
+#include <cstddef>
 #include <algorithm>
 #include <future>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include <tbb/concurrent_hash_map.h>
 
 #include "datasystem/common/string_intern/string_ref.h"
 #include "datasystem/utils/status.h"
@@ -115,6 +118,10 @@ struct WorkerOcServiceCrudParam {
 
 class WorkerOcServiceCrudCommonApi {
 public:
+
+    // This table is a short-lived concurrent set. The interned UUID carries a precomputed hash, and
+    // the accessor is released before shared-memory allocation to keep the hot critical section small.
+    using TbbCreatingAllocationTable = tbb::concurrent_hash_map<ShmKey, std::nullptr_t>;
 
     /**
      * @brief Construct WorkerOcServiceCrudCommonApi.
@@ -430,6 +437,12 @@ public:
                             const std::string &topologyOperationId = "");
 
 protected:
+    // Claim a creation ID across ordinary and Append reservations on this Worker.
+    Status ReserveAllocationId(TbbCreatingAllocationTable &creating, const std::string &allocationId, ShmKey &shmId);
+
+    // Describe the reserved block for a local SHM or remote UB writer.
+    static Status FillCreateResponse(const HostPort &localAddress, const ClientKey &clientId,
+                                     const std::shared_ptr<ShmUnit> &shmUnit, size_t metadataSize, CreateRspPb &resp);
 
     /**
      * #brief Check if CheckIfNeedRetry

@@ -341,6 +341,9 @@ public:
      */
     Status Set(const std::string &key, const StringView &val, const SetParam &setParam);
 
+    /** @brief Reserve and publish one binary suffix on the routed primary Worker. */
+    Status Append(const std::string &key, const StringView &suffix, const AppendParam &param);
+
     /**
      * @brief Update token for yr iam
      * @param[in] Token message for auth certification

@@ -66,6 +66,20 @@ void DelayHixlWriteRelease(const std::shared_ptr<ShmUnit> &unit)
 {
     DelayedReleaseShmManager::Instance().Add(unit, std::chrono::milliseconds(DEFAULT_SHM_DELAY_RELEASE_MS));
 }
+
+// Return the count before decrementing so the caller can identify the 1 -> 0 transition.
+int32_t DecrementShmRefCount(ShmUnit &unit, const ShmKey &referenceId)
+{
+    auto count = unit.GetRefCount();
+    for (auto expected = count; count > 0; count = expected) {
+        if (unit.refCount.compare_exchange_weak(expected, count - 1)) {
+            return count;
+        }
+    }
+    LOG(WARNING) << "Cannot decrease SHM reference count " << count << ", referenceId: " << referenceId
+                 << ", shmId: " << unit.GetId();
+    return 0;
+}
 }  // namespace
 
 SharedMemoryRefTable::SharedMemoryRefTable()
@@ -101,7 +115,8 @@ Status SharedMemoryRefTable::GetShmUnit(const ShmKey &shmId, std::shared_ptr<Shm
 {
     TbbMemoryObjectRefTable::const_accessor shmAccessor;
     auto found = shmRefTable_.find(shmAccessor, shmId);
-    if (!found) {
+    // A reservation release ID is not a physical allocation for ordinary Publish.
+    if (!found || shmAccessor->second.first->GetId() != shmId) {
         RETURN_STATUS(K_NOT_FOUND, FormatString("Get a not found shm: %s ", shmId));
     }
     shmUnit = shmAccessor->second.first;
@@ -151,7 +166,15 @@ void SharedMemoryRefTable::AddShmUnit(const ClientKey &clientId, std::shared_ptr
 {
     TbbMemoryClientRefTable::const_accessor clientAccessor;
     ClientTableGetOrInsert(clientId, clientAccessor);
-    AddShmUnit(clientAccessor, shmUnit, requestTimeoutMs, reclaimable);
+    AddShmUnit(clientAccessor, shmUnit->GetId(), shmUnit, requestTimeoutMs, reclaimable);
+}
+
+void SharedMemoryRefTable::AddWriteReference(const ClientKey &clientId, const ShmKey &referenceId,
+                                             std::shared_ptr<ShmUnit> &unit, int64_t requestTimeoutMs, bool reclaimable)
+{
+    TbbMemoryClientRefTable::const_accessor client;
+    ClientTableGetOrInsert(clientId, client, true);
+    AddShmUnit(client, referenceId, unit, requestTimeoutMs, reclaimable);
 }
 
 Status SharedMemoryRefTable::PinHixlWrites(const TbbMemoryClientRefTable::const_accessor &writer,
@@ -238,26 +261,24 @@ Status SharedMemoryRefTable::AddReadReference(const ClientKey &clientId, std::sh
     ClientTableGetOrInsert(clientId, client, true);
     CHECK_FAIL_RETURN_STATUS(client->second->CountsEachReference(), K_NOT_SUPPORTED,
                              "Counted read references required");
-    AddShmUnit(client, unit, requestTimeoutMs, false);
+    AddShmUnit(client, unit->GetId(), unit, requestTimeoutMs, false);
     return Status::OK();
 }
 
 void SharedMemoryRefTable::AddShmUnit(const TbbMemoryClientRefTable::const_accessor &clientAccessor,
-                                      std::shared_ptr<ShmUnit> &shmUnit, int64_t requestTimeoutMs, bool reclaimable)
+                                      const ShmKey &shmId, std::shared_ptr<ShmUnit> &shmUnit, int64_t requestTimeoutMs,
+                                      bool reclaimable)
 {
     const auto &clientId = clientAccessor->first;
-    const auto &shmId = shmUnit->GetId();
     TbbMemoryObjectRefTable::accessor objectAccessor;
-    if (clientAccessor->second->AddRef(shmId)) {
-        shmUnit->IncrementRefCount();
-    }
+    const bool firstRef = clientAccessor->second->AddRef(shmId) && ++shmUnit->refCount == 1;
     if (!shmRefTable_.find(objectAccessor, shmId)) {
         shmRefTable_.emplace(objectAccessor, shmId, std::make_pair(shmUnit, std::unordered_set<ClientKey>()));
     }
 
     objectAccessor->second.second.emplace(clientId);
 
-    if (shmUnit->GetRefCount() == 1) {
+    if (firstRef) {
         datasystem::memory::Allocator::Instance()->ChangeNoRefPageCount(-1);
         datasystem::memory::Allocator::Instance()->ChangeRefPageCount(1);
         metrics::GetGauge(static_cast<uint16_t>(metrics::KvMetricId::WORKER_SHM_REF_TABLE_BYTES))
@@ -283,9 +304,7 @@ void SharedMemoryRefTable::AddShmUnits(TbbMemoryClientRefTable::const_accessor &
             continue;
         }
         const auto &shmId = shmUnit->GetId();
-        if (clientAccessor->second->AddRef(shmId)) {
-            shmUnit->IncrementRefCount();
-        }
+        const bool firstRef = clientAccessor->second->AddRef(shmId) && ++shmUnit->refCount == 1;
         if (!shmRefTable_.find(objectAccessor, shmId)) {
             shmRefTable_.emplace(objectAccessor, shmId,
                                  std::make_pair(shmUnit, std::unordered_set<ClientKey>{ clientId }));
@@ -294,7 +313,7 @@ void SharedMemoryRefTable::AddShmUnits(TbbMemoryClientRefTable::const_accessor &
         }
         objectAccessor.release();
 
-        if (shmUnit->GetRefCount() == 1) {
+        if (firstRef) {
             datasystem::memory::Allocator::Instance()->ChangeNoRefPageCount(-1);
             datasystem::memory::Allocator::Instance()->ChangeRefPageCount(1);
             firstRefBytes += shmUnit->size;
@@ -361,20 +380,11 @@ void SharedMemoryRefTable::RemoveShmUnitDetail(const ClientKey &clientId, bool f
                                                TbbMemoryClientRefTable::accessor &clientAccessor)
 {
     const auto &shmUnit = shmAccessor->second.first;
-    const auto shmId = shmUnit->GetId();
+    const auto &shmId = shmAccessor->first;
     // Step 1: Update Client Table.
     uint32_t refCount = 0;
-    if (clientAccessor->second->RemoveAndGetRefCnt(shmId, refCount)) {
-        if (shmUnit->GetRefCount() > 0) {
-            shmUnit->DecrementRefCount();
-        } else {
-            LOG(WARNING) << "RemoveShmUnit: The value of refCount is 0 and cannot be decreased. id:"
-                         << BytesUuidToString(shmId.ToString());
-        }
-    }
-
-    // Step 2: Update Object Table.
-    if (shmUnit->GetRefCount() == 0) {
+    if (clientAccessor->second->RemoveAndGetRefCnt(shmId, refCount) &&
+        DecrementShmRefCount(*shmUnit, shmId) == 1) {
         datasystem::memory::Allocator::Instance()->ChangeNoRefPageCount(1);
         datasystem::memory::Allocator::Instance()->ChangeRefPageCount(-1);
         metrics::GetGauge(static_cast<uint16_t>(metrics::KvMetricId::WORKER_SHM_REF_TABLE_BYTES))
