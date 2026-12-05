@@ -491,6 +491,7 @@ bool MetaDataRecoveryManager::FillRecoveredMeta(const std::string &objectKey, Ob
     metadata.set_life_state(static_cast<uint32_t>((*currSafeObj)->GetLifeState()));
     metadata.set_version((*currSafeObj)->GetCreateTime());
     metadata.set_ttl_second((*currSafeObj)->GetTtlSecond());
+    metadata.set_is_append((*currSafeObj)->IsAppend());
     metadata.set_is_recovered(true);
 
     ConfigPb *configPb = metadata.mutable_config();

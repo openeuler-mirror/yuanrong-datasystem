@@ -26,6 +26,7 @@
 #include "datasystem/common/rpc/timeout_duration.h"
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/status_helper.h"
+#include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/common/util/validator.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/utils/status.h"
@@ -36,7 +37,65 @@ namespace {
 
 static constexpr uint64_t MAX_PUB_SIZE = 256 * 1024 * 1024 * 1024uL;
 
+template <typename Request>
+void InitRoutedWriteRequest(const std::string &key, uint64_t size, const TransportRequestContext &context,
+                            Request &request)
+{
+    request.Clear();
+    request.set_client_id(context.clientId);
+    request.set_object_key(key);
+    request.set_data_size(size);
+    request.set_token(context.token);
+    request.set_tenant_id(context.tenantId);
+    request.set_is_routed(true);
+}
+
+void FillCreateRequest(const std::string &key, uint64_t size, const TransportRequestContext &context,
+                       const std::string &allocationId, int64_t remainingUs, CreateReqPb &request)
+{
+    InitRoutedWriteRequest(key, size, context, request);
+    request.set_request_timeout(TimeoutDuration::CeilUsToMs(remainingUs));
+    request.set_allocation_id(allocationId);
+}
+
+void FillPublishRequest(const std::string &key, uint64_t size, const TransportRequestContext &context,
+                        const ModeInfo &mode, uint32_t ttlSecond, PublishReqPb &request)
+{
+    InitRoutedWriteRequest(key, size, context, request);
+    request.set_write_mode(static_cast<uint32_t>(mode.GetWriteMode()));
+    request.set_consistency_type(static_cast<uint32_t>(mode.GetConsistencyType()));
+    request.set_ttl_second(ttlSecond);
+}
+
 }  // namespace
+
+Status BuildAppendCreateRequest(const DataAppendRequest &write, CreateReqPb &request)
+{
+    const int64_t remainingUs = ApiDeadline::Instance().ApiRemainingUs();
+    CHECK_FAIL_RETURN_STATUS(remainingUs > 0, K_RPC_DEADLINE_EXCEEDED, "Append reservation deadline exceeded");
+    const auto allocationId = GetStringUuid();
+    CHECK_FAIL_RETURN_STATUS(!allocationId.empty(), K_RUNTIME_ERROR, "Generate Append allocation ID failed");
+    FillCreateRequest(write.key, write.suffix.size(), write.context, allocationId, remainingUs, request);
+    request.set_is_append(true);
+    request.set_initial_capacity_bytes(write.param.initialCapacityBytes);
+    request.set_max_append_total_bytes(write.param.maxTotalSizeBytes);
+    return Status::OK();
+}
+
+void BuildAppendPublishRequest(const DataAppendRequest &write, const CreateRspPb *createRsp, PublishReqPb &request)
+{
+    const ModeInfo mode(ConsistencyType::CAUSAL, write.param.writeMode);
+    FillPublishRequest(write.key, write.suffix.size(), write.context, mode, write.param.ttlSecond, request);
+    request.set_is_update_ttl(write.param.isUpdateTtl);
+    request.set_is_append(true);
+    if (createRsp != nullptr) {
+        request.set_shm_id(createRsp->shm_id());
+        request.set_append_offset(createRsp->append_offset());
+    } else {
+        request.set_initial_capacity_bytes(write.param.initialCapacityBytes);
+        request.set_max_append_total_bytes(write.param.maxTotalSizeBytes);
+    }
+}
 
 Status BuildCreateRequest(const std::string &key, uint64_t size, const TransportCreateParam &param,
                           CreateReqPb &request)
@@ -44,15 +103,8 @@ Status BuildCreateRequest(const std::string &key, uint64_t size, const Transport
     RETURN_IF_NOT_OK(ValidateCreateRequest(key, size, param));
     CHECK_FAIL_RETURN_STATUS(param.allocationIds.empty(), K_INVALID,
                              "Create accepts only one allocation ID");
-    request.Clear();
-    request.set_client_id(param.requestContext.clientId);
-    request.set_object_key(key);
-    request.set_data_size(size);
-    request.set_token(param.requestContext.token);
-    request.set_tenant_id(param.requestContext.tenantId);
-    request.set_request_timeout(TimeoutDuration::CeilUsToMs(ApiDeadline::Instance().ApiRemainingUs()));
-    request.set_is_routed(true);
-    request.set_allocation_id(param.allocationId);
+    FillCreateRequest(key, size, param.requestContext, param.allocationId, ApiDeadline::Instance().ApiRemainingUs(),
+                      request);
     return Status::OK();
 }
 
@@ -76,23 +128,12 @@ Status ValidateSetRequest(const ObjectBufferInfo &info, const TransportSetParam 
 Status BuildSetRequest(const ObjectBufferInfo &info, const TransportSetParam &param, PublishReqPb &request)
 {
     RETURN_IF_NOT_OK(ValidateSetRequest(info, param));
-    request.Clear();
+    FillPublishRequest(info.objectKey, info.dataSize, param.requestContext, info.objectMode, param.ttlSecond, request);
     *request.mutable_nested_keys() = { param.nestedKeys.begin(), param.nestedKeys.end() };
-    request.set_client_id(param.requestContext.clientId);
-    request.set_object_key(info.objectKey);
-    request.set_token(param.requestContext.token);
-    request.set_tenant_id(param.requestContext.tenantId);
-    // WorkerRpcClient adds the AK/SK signature after all request fields are finalized.
-    request.set_ttl_second(param.ttlSecond);
     request.set_existence(static_cast<::datasystem::ExistenceOptPb>(param.existence));
-
-    request.set_data_size(info.dataSize);
-    request.set_write_mode(static_cast<uint32_t>(info.objectMode.GetWriteMode()));
-    request.set_consistency_type(static_cast<uint32_t>(info.objectMode.GetConsistencyType()));
     request.set_shm_id(info.shmId);
     request.set_keep(param.keep);
     request.set_is_retry(param.isRetry);
-    request.set_is_routed(true);
     return Status::OK();
 }
 

@@ -30,6 +30,7 @@
 
 #include "datasystem/client/mmap_manager/immap_table_entry.h"
 #include "datasystem/common/constants.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/object_cache/object_bitmap.h"
 #include "datasystem/common/object_cache/ireceive_buffer_owner.h"
 #include "datasystem/common/rdma/fast_transport_base.h"
@@ -70,6 +71,19 @@ struct ObjectInterface {
     virtual bool IsPublished() const
     {
         return false;
+    }
+
+    /// The Append layout owned by this entry, or nullptr for an ordinary object.
+    /// The caller holds the entry read lock or write lock.
+    virtual object_cache::ObjectAppendState *GetAppendState() const
+    {
+        return nullptr;
+    }
+
+    /// Whether this entry holds Append data. The type is fixed when the entry is created.
+    bool IsAppend() const
+    {
+        return GetAppendState() != nullptr;
     }
 
     /**

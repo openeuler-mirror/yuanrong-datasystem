@@ -251,12 +251,20 @@ Status WorkerOcServiceMultiPublishImpl::MultiPublishObjectNtx(const MultiPublish
     PerfPoint point(PerfKey::WORKER_MULTI_PUBLISH_NTX_SAVE_ENTRY);
     // Save shmId to the entry, it also need to copy data to share memory if it's the small data.
     const auto &clientId = ClientKey::Intern(req.client_id());
+    bool hasAppendConflict = false;
     for (size_t i = 0; i < entries.size(); i++) {
         PerfPoint pointIn(PerfKey::WORKER_MULTI_PUBLISH_NTX_SET_ENTRY);
         if (failedKeys.find(objectKeys[i]) != failedKeys.end() || entries[i] == nullptr) {
             continue;
         }
         if (entries[i]->Get() != nullptr) {
+            if ((*entries[i])->IsAppend()) {
+                entries[i]->WUnlock();
+                entries[i].reset();
+                failedKeys.emplace(objectKeys[i]);
+                hasAppendConflict = true;
+                continue;
+            }
             if (!(*entries[i])->IsBinary()) {
                 LOG(ERROR) << "The objectKey: " << objectKeys[i] << " exists with a non-BINARY format.";
                 lastRc = Status(K_INVALID, "The existing object is not BINARY.");
@@ -306,6 +314,9 @@ Status WorkerOcServiceMultiPublishImpl::MultiPublishObjectNtx(const MultiPublish
     }
     point.RecordAndReset(PerfKey::WORKER_MULTI_PUBLISH_NTX_SEND_TO_MASTER);
     RETURN_IF_NOT_OK(SendToMasterAndUpdateObject(req, objectKeys, failedKeys, entries, lastRc, rollbackOnlyKeys));
+    if (hasAppendConflict && lastRc.IsOk()) {
+        lastRc = Status(K_INVALID, "MSet cannot overwrite an Append object");
+    }
     return Status::OK();
 }
 

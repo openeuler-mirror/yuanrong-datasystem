@@ -89,6 +89,7 @@
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/object_endpoint_policy.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_create_impl.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_publish_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_multi_publish_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_delete_impl.h"
@@ -1520,6 +1521,7 @@ private:
 
     std::shared_ptr<KvEventPublisher> kvEventPublisher_{ nullptr };
 
+    std::unique_ptr<WorkerOcServiceAppendImpl> appendProc_;
     std::shared_ptr<WorkerOcServiceCreateImpl> createProc_{ nullptr };
 
     std::shared_ptr<WorkerOcServicePublishImpl> publishProc_{ nullptr };

@@ -15,7 +15,8 @@
  * Description: Defines the worker service processing create buffer process.
  */
 #include <algorithm>
-#include <new>
+
+#include "datasystem/common/rpc/timeout_duration.h"
 
 #include "datasystem/common/util/validator.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_create_impl.h"
@@ -46,25 +47,21 @@ namespace object_cache {
 
 static constexpr double US_PER_MS = 1000.0;
 
-static bool IsHexDigit(char value)
+static Status CheckCreateDeadline(const Timer &timer, const LatencyTraceConfig &config, bool traceEnabled,
+                                  CreateRspPb &resp)
 {
-    return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
-        (value >= 'A' && value <= 'F');
-}
-
-static bool IsAllocationIdValid(const std::string &allocationId)
-{
-    if (allocationId.size() != UUID_STRING_SIZE) {
-        return false;
+    int64_t remainingTimeMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();
+    INJECT_POINT_NO_RETURN("WorkerOcServiceCreateImpl.Create.timeoutMs",
+                           [&remainingTimeMs]() { remainingTimeMs = -1; });
+    if (remainingTimeMs <= 0) {
+        const auto totalUs = static_cast<uint64_t>(timer.ElapsedMicroSecond());
+        FinalizeWorkerLatencyTrace(LatencyTickKey::WORKER_CREATE_END, config, traceEnabled, totalUs, false, resp);
+        return Status(
+            StatusCode::K_RPC_DEADLINE_EXCEEDED,
+            FormatString("The create request process time has exceeded the request timeout time (remaining: %lld ms)",
+                         remainingTimeMs));
     }
-    for (size_t index = 0; index < allocationId.size(); ++index) {
-        const char value = allocationId[index];
-        const bool hyphenPosition = index == 8 || index == 13 || index == 18 || index == 23;
-        if (hyphenPosition ? value != '-' : !IsHexDigit(value)) {
-            return false;
-        }
-    }
-    return true;
+    return Status::OK();
 }
 
 WorkerOcServiceCreateImpl::WorkerOcServiceCreateImpl(
@@ -74,35 +71,6 @@ WorkerOcServiceCreateImpl::WorkerOcServiceCreateImpl(
       requestAuthenticator_(std::move(requestAuthenticator)),
       localAddress_(localAddress)
 {
-}
-
-Status WorkerOcServiceCreateImpl::ReserveAllocationId(const std::string &allocationId, ShmKey &shmId)
-{
-    CHECK_FAIL_RETURN_STATUS(IsAllocationIdValid(allocationId), K_INVALID, "Invalid allocation ID");
-    bool reservationInserted = false;
-    try {
-        shmId = ShmKey::Intern(allocationId);
-        TbbCreatingAllocationTable::accessor accessor;
-        if (!creatingAllocations_.insert(accessor, shmId)) {
-            RETURN_STATUS(K_TRY_AGAIN, "The allocation ID is being created");
-        }
-        reservationInserted = true;
-        accessor.release();
-
-        const bool allocationExists = memoryRefTable_->ContainsShmUnit(shmId);
-        INJECT_POINT_NO_RETURN("WorkerOcServiceCreateImpl.ReserveAllocationId.afterShmLookup");
-        if (allocationExists) {
-            (void)creatingAllocations_.erase(shmId);
-            reservationInserted = false;
-            RETURN_STATUS(K_DUPLICATED, "The allocation ID already has shared memory");
-        }
-    } catch (const std::bad_alloc &error) {
-        if (reservationInserted) {
-            (void)creatingAllocations_.erase(shmId);
-        }
-        return Status(K_OUT_OF_MEMORY, error.what());
-    }
-    return Status::OK();
 }
 
 Status WorkerOcServiceCreateImpl::ResolveCreateShmId(const std::string &allocationId, ShmKey &shmId, bool &reserved)
@@ -146,25 +114,6 @@ void WorkerOcServiceCreateImpl::ReleaseReservations(const std::vector<ShmKey> &r
     }
 }
 
-Status WorkerOcServiceCreateImpl::FillCreateResponse(const ClientKey &clientId,
-                                                     const std::shared_ptr<ShmUnit> &shmUnit,
-                                                     size_t metadataSize, CreateRspPb &resp)
-{
-    (void)clientId;
-    resp.set_store_fd(shmUnit->GetFd());
-    resp.set_mmap_size(shmUnit->GetMmapSize());
-    resp.set_offset(shmUnit->GetOffset());
-    resp.set_shm_id(shmUnit->GetId());
-    resp.set_metadata_size(metadataSize);
-#ifdef USE_URMA
-    if (!ClientShmEnabled(clientId) && IsUrmaEnabled()) {
-        RETURN_IF_NOT_OK(FillRequestUrmaInfo(localAddress_, shmUnit->GetPointer(), shmUnit->GetOffset(), metadataSize,
-                                             resp, shmUnit->GetNumaId()));
-    }
-#endif
-    return Status::OK();
-}
-
 Status WorkerOcServiceCreateImpl::AuthenticateCreateRequest(const CreateReqPb &req, std::string &tenantId)
 {
     INJECT_POINT("worker.Create.auth");
@@ -191,17 +140,10 @@ Status WorkerOcServiceCreateImpl::Create(const CreateReqPb &req, CreateRspPb &re
     access.ObjectKeyProvider([&req]() -> std::string { return req.object_key(); }).DataSize(req.data_size());
     VLOG(1) << FormatString("Receive create meta request, clientId: %s, objectKey: %s, size: %zu", req.client_id(),
                             req.object_key(), req.data_size());
-    int64_t remainingTimeMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();
-    INJECT_POINT_NO_RETURN("WorkerOcServiceCreateImpl.Create.timeoutMs",
-                           [&remainingTimeMs]() { remainingTimeMs = -1; });
-    if (remainingTimeMs <= 0) {
-        const auto totalUs = static_cast<uint64_t>(timer.ElapsedMicroSecond());
-        FinalizeWorkerLatencyTrace(LatencyTickKey::WORKER_CREATE_END, config, traceEnabled, totalUs, false, resp);
-        Status rc = Status(StatusCode::K_RPC_DEADLINE_EXCEEDED,
-            FormatString("The create request process time has exceeded the request timeout time (remaining: %lld ms)",
-                         remainingTimeMs));
-        access.Result(rc).Record();
-        return rc;
+    auto timeoutRc = CheckCreateDeadline(timer, config, traceEnabled, resp);
+    if (timeoutRc.IsError()) {
+        access.Result(timeoutRc).Record();
+        return timeoutRc;
     }
     std::string tenantId;
     Status authRc = AuthenticateCreateRequest(req, tenantId);
@@ -211,8 +153,14 @@ Status WorkerOcServiceCreateImpl::Create(const CreateReqPb &req, CreateRspPb &re
     }
     CHECK_FAIL_RETURN_STATUS(transfer::WorkerAscendType() != transfer::AscendTransferType::HCCS_FABRIC_MEM,
                              K_NOT_SUPPORTED, "FabricMem allocations require an HIXL MultiCreate request");
-    Status rc = CreateImpl(tenantId, ClientKey::Intern(req.client_id()), req.object_key(), req.data_size(),
-                           req.request_timeout(), req.allocation_id(), resp);
+    Status rc;
+    if (req.is_append()) {
+        access.AppendRequest();
+        rc = appendService_->Create(req, tenantId, creatingAllocations_, resp);
+    } else {
+        rc = CreateImpl(tenantId, ClientKey::Intern(req.client_id()), req.object_key(), req.data_size(),
+                        req.request_timeout(), req.allocation_id(), resp);
+    }
     const auto totalUs = static_cast<uint64_t>(timer.ElapsedMicroSecond());
     FinalizeWorkerLatencyTrace(LatencyTickKey::WORKER_CREATE_END, config, traceEnabled, totalUs, true, resp);
     access.Result(rc).Record();
@@ -247,7 +195,7 @@ Status WorkerOcServiceCreateImpl::CreateImpl(const std::string &tenantId, const 
         "worker allocate memory failed");
 
     shmUnit->id = shmId;
-    RETURN_IF_NOT_OK(FillCreateResponse(clientId, shmUnit, metadataSize, resp));
+    RETURN_IF_NOT_OK(FillCreateResponse(localAddress_, clientId, shmUnit, metadataSize, resp));
     bool reclaimable = !ClientShmEnabled(clientId);
     INJECT_POINT_NO_RETURN("worker.Create.reclaimable", [&reclaimable](bool value) { reclaimable = value; });
 #ifdef WITH_TESTS
@@ -368,7 +316,7 @@ Status WorkerOcServiceCreateImpl::FillMultiCreateShmUnits(
             subRsp[index].set_hixl_endpoint_index(targetIndex);
             subRsp[index].set_shm_id(unit.GetId());
         } else {
-            results[index] = FillCreateResponse(clientId, shmUnits[index], metadataSize, subRsp[index]);
+            results[index] = FillCreateResponse(localAddress_, clientId, shmUnits[index], metadataSize, subRsp[index]);
         }
         if (results[index].IsError()) {
             shmUnits[index].reset();

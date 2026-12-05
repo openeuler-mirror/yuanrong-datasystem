@@ -414,6 +414,7 @@ private:
         Timer timer;
         std::string taskId;
         uint64_t objectSize;
+        uint64_t shmBytes = 0;  // Allocation or slice size captured under the object lock.
         std::unordered_map<std::string, uint64_t> objectKeySizeMap;
         Action action;
         std::string info;
@@ -622,14 +623,13 @@ private:
         EvictionRoundState round;
         EvictDeletedObjects *deletedObjects = nullptr;
         Timer *deletedObjectsFlushTimer = nullptr;
-        size_t pendingSpillSize = 0;
+        size_t pendingSpillSize = 0;  // Logical bytes scheduled for disk.
+        uint64_t pendingSpillShmBytes = 0;
         uint64_t needSize = 0;
         bool forceEvict = false;
-        Action lastAction = Action::UNKNOWN;
-        // Force-mode budget counts only confirmed reclaims: synchronous DELETE/FREE_MEMORY plus spill
-        // futures observed successful. END_LIFE acceptance is exempted from the primary-end-life
-        // water-mark gate instead of being counted here, so a queued promise never passes for freed
-        // memory; a spill failure resolves its future without contributing to the budget.
+        // Completed reclaim actions and newly queued END_LIFE work, in SHM bytes.
+        uint64_t forceReclaimShmBytes = 0;
+        // Logical byte counts reported in the force eviction summary.
         uint64_t forceEvictedSize = 0;
         uint64_t forceSyncFreedSize = 0;
         uint64_t forceEndLifeAcceptedSize = 0;
@@ -762,26 +762,23 @@ private:
      * @brief Execute the selected eviction action for a locked object.
      * @param[in] objectKV The object entry that need to evict and its corresponding objectKey.
      * @param[in] nextAction The next action.
+     * @param[out] forceEndLifeAccepted In a force round, reports whether END_LIFE was newly queued. Null otherwise.
      * @return Status of the call.
      */
     Status EvictObject(ObjectKV &objectKV, Action nextAction, EvictDeletedObjects *deletedObjects = nullptr,
                        uint64_t needSize = 0,
-                       const EvictionCandidate *candidate = nullptr, bool forceEvict = false);
+                       const EvictionCandidate *candidate = nullptr, bool *forceEndLifeAccepted = nullptr);
 
     /**
      * @brief Run eviction for one locked object and update async spill bookkeeping.
      * @param[in] entry The object entry that need to spill.
      * @param[in] trace The evict trace object.
-     * @param[out] pendingSpillSize The size of data to be spill.
-     * @param[out] spillTasks The spill task list.
+     * @param[in,out] st Current eviction round and pending spill tasks.
      * @param[out] locked Still locked or not.
      * @return Status
      */
     Status TryEvictObject(std::shared_ptr<SafeObjType> &entry, std::unique_ptr<EvictionTrace> trace,
-                          size_t &pendingSpillSize, std::unordered_map<std::string, SpillTask> &spillTasks,
-                          bool &locked, const EvictionCandidate &candidate,
-                          EvictDeletedObjects *deletedObjects = nullptr, uint64_t needSize = 0,
-                          bool forceEvict = false);
+                          EvictionLoopState &st, bool &locked, const EvictionCandidate &candidate);
 
     /**
      * @brief Eviction task, asynchronous.
@@ -812,11 +809,6 @@ private:
     void MergePendingForceIntoTask(EvictionLoopState &st);
 
     /**
-     * @brief Fold one successfully evicted candidate into the force-mode reclamation ledgers.
-     */
-    void AccountForceEviction(EvictionLoopState &st, uint64_t candidateSize);
-
-    /**
      * @brief Log the per-action breakdown of a force eviction round.
      */
     void LogForceEvictionSummary(const EvictionLoopState &st);
@@ -824,10 +816,9 @@ private:
     /**
      * @brief Select, lock, validate and evict a single eviction candidate.
      * @param[in,out] st Per-task loop state.
-     * @param[out] candidateSize Size of the evicted object (only valid for EVICTED).
      * @return EVICTED on success, FAILED when evict was attempted but failed, SKIPPED otherwise.
      */
-    EvictOneResult EvictOneObject(EvictionLoopState &st, uint64_t &candidateSize);
+    EvictOneResult EvictOneObject(EvictionLoopState &st);
 
     /**
      * @brief Take the object write lock for an eviction candidate and create its trace.
@@ -847,20 +838,18 @@ private:
      * @param[in] entry Locked object entry.
      * @param[in] objectKV Object key/entry pair of the candidate.
      * @param[out] trace Trace owned by this eviction attempt.
-     * @param[out] candidateSize Size of the candidate object.
      * @return True when the entry is still evictable.
      */
     bool ValidateLockedCandidate(EvictionLoopState &st, const EvictionCandidate &candidate, SafeObjType &entry,
-                                 const ObjectKV &objectKV, std::unique_ptr<EvictionTrace> &trace,
-                                 uint64_t &candidateSize);
+                                 const ObjectKV &objectKV, std::unique_ptr<EvictionTrace> &trace);
 
     /**
      * @brief Indicate if now is above low water mark.
      * @param[in] needSize The need size in bytes.
-     * @param[in] pendingSpillSize The pending spill size in bytes.
+     * @param[in] pendingSpillShmBytes SHM bytes expected from in-flight spills.
      * @return True if now is above low water mark.
      */
-    bool IsAboveLowWaterMark(uint64_t needSize, size_t pendingSpillSize);
+    bool IsAboveLowWaterMark(uint64_t needSize, uint64_t pendingSpillShmBytes);
 
     /**
      * @brief Get the next action in eviction task for an object.
@@ -1256,11 +1245,11 @@ private:
                                          std::unordered_set<std::string> &failedKeys);
 
     /**
-     * @brief Get the memory release size for a locked primary end-life candidate.
+     * @brief Estimate reclaimable SHM bytes for a locked eviction candidate.
      * @param[in] entry The object entry to inspect.
-     * @return Data plus metadata size in bytes, saturated on overflow.
+     * @return Allocation or slice size, or zero when there is no SHM block.
      */
-    static uint64_t GetPrimaryEndLifeReleaseSize(const SafeObjType &entry);
+    static uint64_t GetShmReclaimSize(const SafeObjType &entry);
 
     /**
      * @brief Unlock all object entries held by primary end-life candidates.
@@ -1310,6 +1299,8 @@ private:
     struct SpillReclaim {
         size_t resolvedSize = 0;
         size_t freedSize = 0;
+        uint64_t resolvedShmBytes = 0;
+        uint64_t freedShmBytes = 0;
     };
 
     SpillReclaim ReleaseSpillFutures(std::unordered_map<std::string, SpillTask> &spillTasks,

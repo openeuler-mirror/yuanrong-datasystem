@@ -40,6 +40,7 @@ set(WORKER_OC_SRCS
         data_migrator/data_migrator.cpp
         limiter/data_limiter.cpp
         service/worker_oc_service_crud_common_api.cpp
+        service/worker_oc_service_append_impl.cpp
         service/worker_oc_service_create_impl.cpp
         service/worker_oc_service_publish_impl.cpp
         service/worker_oc_service_multi_publish_impl.cpp

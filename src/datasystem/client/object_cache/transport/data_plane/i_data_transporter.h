@@ -115,6 +115,9 @@ public:
     virtual Status Create(const HostPort &workerAddr, const std::string &key, uint64_t size,
                           const TransportCreateParam &param, std::shared_ptr<ObjectBuffer> &buffer) = 0;
 
+    /** @brief Reserve, upload and publish a suffix on this endpoint within the active request deadline. */
+    virtual Status Append(DataAppendRequest &request, DataAppendResult &result) = 0;
+
     /**
      * @brief Commit an ObjectBuffer via transport (URMA write + Publish RPC / TCP payload).
      * @param[in] buffer ObjectBuffer created by this transporter's Create.

@@ -11,6 +11,7 @@ set(COMMON_BUFFER_SRCS
         ub_health_summary_codec.cpp
         device_buffer.cpp
         buffer_composer.cpp
+        object_append_state.cpp
         object_buffer.cpp)
 
 set(COMMON_BUFFER_DEPEND_LIBS
@@ -42,3 +43,4 @@ add_dependencies(common_buffer posix_protos)
 
 add_library(common_ref STATIC ${COMMON_REF_SRCS})
 target_link_libraries(common_ref PRIVATE ${COMMON_REF_DEPEND_LIBS})
+add_dependencies(common_ref posix_protos)

@@ -229,6 +229,19 @@ Status KVClient::Get(const std::vector<std::string> &keys, std::vector<Optional<
     return rc;
 }
 
+Status KVClient::Append(const std::string &key, const StringView &suffix, const AppendParam &param)
+{
+    ScopedClientRequestContext requestContext;
+    TraceGuard traceGuard = Trace::Instance().SetRequestTraceUUID();
+    auto access = AccessRecorder::Object(AccessRecorderKey::DS_KV_CLIENT_APPEND);
+    AccessTransportTracker::Record(AccessTransportKind::UNKNOWN);
+    Status rc = impl_->Append(key, suffix, param);
+    access.ObjectKeyRef(key).WriteMode(static_cast<int>(param.writeMode)).TtlSecond(param.ttlSecond)
+        .AppendOptions(param.isUpdateTtl, param.initialCapacityBytes, param.maxTotalSizeBytes)
+        .TrackedTransportType().DataSize(suffix.size()).Result(rc).Record();
+    return rc;
+}
+
 Status KVClient::Set(const std::string &key, const StringView &val, const SetParam &setParam)
 {
     ScopedClientRequestContext requestContext;

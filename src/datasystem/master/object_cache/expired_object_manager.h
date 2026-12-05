@@ -25,6 +25,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <sstream>
@@ -133,6 +134,9 @@ public:
      * @param[in] accpetZero Whether insert object if ttlSecond is 0.
      */
     Status InsertObject(const std::string &objectKey, uint64_t version, uint32_t ttlSecond, bool acceptZero = false);
+
+    /** @brief Check the live expiry task and replace its deadline when a new TTL is supplied. */
+    Status CheckAppendExpiry(const std::string &key, bool hasTtl, std::optional<uint32_t> ttlSecond);
 
     /**
      * @brief Remove the expiry task and report its absolute deadline.

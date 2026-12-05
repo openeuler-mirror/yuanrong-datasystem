@@ -87,6 +87,15 @@ public:
     static const char *KindToName(AccessTransportKind kind);
 };
 
+struct AppendAccessFields {
+    uint64_t maxTotalSizeBytes = 0;
+    uint32_t initialCapacityBytes = 0;
+    bool isAppend = false;
+    bool hasCapacity = false;
+    Optional<bool> isUpdateTtl{};
+    Optional<uint64_t> appendOffset{};
+};
+
 struct RequestParam {
     std::string ToString() const;
     std::string objectKey;
@@ -105,6 +114,7 @@ struct RequestParam {
     std::string remoteClientId;
     std::string transportType;
     std::string latencySummary;
+    AppendAccessFields appendFields;
 };
 
 struct StreamRequestParam {
@@ -236,6 +246,7 @@ struct ObjectAccessState {
     DataSizeState dataSize;
     uint64_t asyncElapsedUs = 0;
     std::string latencySummary;
+    AppendAccessFields appendFields;
 };
 
 struct StreamAccessState {
@@ -394,6 +405,10 @@ public:
         return *this;
     }
     ObjectAccessRecorder &Existence(int existence);
+    /// Mark a Worker Append request and record any options carried by a reserved Publish.
+    ObjectAccessRecorder &AppendRequest(Optional<bool> isUpdateTtl = {}, Optional<uint64_t> appendOffset = {});
+    /// Capture the caller's Append options, including zero-valued defaults.
+    ObjectAccessRecorder &AppendOptions(bool isUpdateTtl, uint32_t initialCapacityBytes, uint64_t maxTotalSizeBytes);
     ObjectAccessRecorder &SubTimeoutMs(uint64_t timeoutMs);
     ObjectAccessRecorder &TimeoutMs(uint64_t timeoutMs);
     ObjectAccessRecorder &RemoteClientId(std::string_view remoteClientId);

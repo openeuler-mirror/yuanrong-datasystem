@@ -16,12 +16,11 @@
  */
 #include "datasystem/worker/object_cache/service/worker_oc_service_delete_impl.h"
 
-#include <chrono>
-
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/util/container_util.h"
 #include "datasystem/common/log/access_recorder.h"
+#include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/validator.h"
@@ -29,6 +28,8 @@
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/protos/master_object.pb.h"
 #include "datasystem/worker/authenticate.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
+#include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/object_cache/service/service_execution_policy.h"
 
@@ -114,39 +115,29 @@ Status WorkerOcServiceDeleteImpl::DeleteObjectFromNotification(const std::string
         Raii innerUnlock([&entry]() { entry->WUnlock(); });
         (void)objectTable_->Erase(objectKey, *entry);
         RETURN_STATUS(StatusCode::K_NOT_FOUND, "Object not found");
-    } else if (async) {
-        ObjectKV objectKV(objectKey, *entry);
-        if (entry->IsWLockedByCurrentThread()) {
-            if ((*entry)->GetCreateTime() > version) {
-                LOG(INFO) << FormatString("[ObjectKey %s] Version %d is large than the request version %d, skip.",
-                                          objectKey, (*entry)->GetCreateTime(), version);
-                return Status::OK();
-            }
-            RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-                ClearObject(objectKV), FormatString("[ObjectKey %s] ClearObjectAndDelL2cache failed.", objectKey));
-        } else {
-            RETURN_IF_NOT_OK(entry->WLock());
-            Raii unlock([&entry]() { entry->WUnlock(); });
-            if ((*entry)->GetCreateTime() > version) {
-                LOG(INFO) << FormatString("[ObjectKey %s] Version %d is large than the request version %d, skip.",
-                                          objectKey, (*entry)->GetCreateTime(), version);
-                return Status::OK();
-            }
-            RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-                ClearObject(objectKV), FormatString("[ObjectKey %s] ClearObjectAndDelL2cache failed.", objectKey));
-        }
-    } else {
-        RETURN_IF_NOT_OK(TryLockWithRetry(objectKey, entry));
-        ObjectKV objectKV(objectKey, *entry);
-        Raii innerUnlock([&entry]() { entry->WUnlock(); });
-        if ((*entry)->GetCreateTime() > version) {
-            LOG(INFO) << FormatString("[ObjectKey %s] Version %d is large than the request version %d, skip.",
-                                      objectKey, (*entry)->GetCreateTime(), version);
-            return Status::OK();
-        }
-        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(ClearObject(objectKV),
-                                         FormatString("[ObjectKey %s] ClearObjectAndDelL2cache failed.", objectKey));
     }
+    const bool callerLocked = async && entry->IsWLockedByCurrentThread();
+    if (!callerLocked) {
+        RETURN_IF_NOT_OK(async ? entry->WLock() : TryLockWithRetry(objectKey, entry));
+    }
+    bool ownsLock = !callerLocked;
+    Raii unlock([&] {
+        if (ownsLock) {
+            entry->WUnlock();
+        }
+    });
+    const auto generation = (*entry)->GetCreateTime();
+    if (generation > version) {
+        LOG(INFO) << FormatString("[ObjectKey %s] Version %d is large than the request version %d, skip.",
+                                  objectKey, generation, version);
+        return Status::OK();
+    }
+    if (auto *append = (*entry)->GetAppendState(); append != nullptr) {
+        RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::DrainNotifiedAppend(*entry, *append, ownsLock));
+    }
+    ObjectKV objectKV(objectKey, *entry);
+    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(ClearObject(objectKV),
+                                     FormatString("[ObjectKey %s] ClearObjectAndDelL2cache failed.", objectKey));
     return Status::OK();
 }
 

@@ -115,6 +115,7 @@ ds_cc_library(
         "//src/datasystem/common/rpc:rpc_options",
         "//src/datasystem/common/rpc:timeout_duration",
         "//src/datasystem/common/rpc:unix_sock_fd",
+        "//src/datasystem/common/shared_memory:common_shared_memory",
         "//src/datasystem/common/shared_memory:common_shm_unit_info",
         "//src/datasystem/common/util:common_util",
         "//src/datasystem/common/util:numa_util",

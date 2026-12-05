@@ -19,6 +19,7 @@
 #include "datasystem/client/object_cache/transport/data_plane/ub_transporter.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -36,6 +37,7 @@
 #include "datasystem/client/object_cache/transport/rpc/set_request_builder.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/log/latency_phase.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/metrics/kv_metrics.h"
@@ -48,7 +50,9 @@
 #include "datasystem/common/rpc/mem_view.h"
 #include "datasystem/common/rpc/timeout_duration.h"
 #include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
+#include "datasystem/common/util/memory.h"
 #include "datasystem/common/util/numa_util.h"
+#include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/object/object_buffer.h"
 
@@ -895,6 +899,11 @@ Status UbTransporter::MCreate(const HostPort &workerAddr, const std::vector<std:
 Status UbTransporter::WritePayload(ObjectBufferInfo &info)
 {
     std::vector<uint64_t> eventKeys;
+    return WritePayload(info, eventKeys);
+}
+
+Status UbTransporter::WritePayload(ObjectBufferInfo &info, std::vector<uint64_t> &eventKeys)
+{
     UrmaWriteFailure failure;
     auto rc = SubmitPayload(info, true, eventKeys, &failure);
     info.ubProviderStatus = failure.providerStatus;
@@ -902,7 +911,77 @@ Status UbTransporter::WritePayload(ObjectBufferInfo &info)
     return rc;
 }
 
+#ifdef USE_URMA
 namespace {
+Status RefreshAppendRemoteSegment(WorkerRpcClient &rpc, uint64_t segmentAddress)
+{
+    UrmaHandshakeRspPb response;
+    RETURN_IF_NOT_OK(rpc.ExchangeUrmaConnectInfo(response));
+    const auto &handshake = response.hand_shake();
+    const HostPort worker(handshake.address().host(), handshake.address().port());
+    CHECK_FAIL_RETURN_STATUS(worker == rpc.WorkerAddress() && handshake.client_id().empty() &&
+                                 !handshake.urma_instance_id().empty(),
+                             K_URMA_NEED_CONNECT, "UB handshake returned a different worker");
+    const auto &segments = handshake.seg_infos();
+    CHECK_FAIL_RETURN_STATUS(std::any_of(segments.begin(), segments.end(), [segmentAddress](const auto &segment) {
+                                 return segment.seg().va() == segmentAddress;
+                             }),
+                             K_NOT_FOUND, "UB worker did not advertise the reserved segment");
+    return UrmaManager::Instance().ImportRemoteInfo(handshake);
+}
+}  // namespace
+#endif
+
+Status UbTransporter::UploadReservedRegion(ObjectBufferInfo &info, bool &delayRelease)
+{
+    delayRelease = false;
+    std::shared_lock<std::shared_mutex> lock(lifecycleMutex_);
+    CHECK_FAIL_RETURN_STATUS(conn_ != nullptr && conn_->IsAlive(), K_URMA_NEED_CONNECT, "UB connection is not alive");
+    std::vector<uint64_t> eventKeys;
+    auto rc = WritePayload(info, eventKeys);
+#ifdef USE_URMA
+    if (rc.GetCode() == K_NOT_FOUND && eventKeys.empty() && info.ubUrmaDataInfo != nullptr) {
+        // The first Create can register a new arena after the connection handshake.
+        RETURN_IF_NOT_OK(RefreshAppendRemoteSegment(*rpcClient_, info.ubUrmaDataInfo->seg_va()));
+        rc = WritePayload(info, eventKeys);
+    }
+#endif
+    delayRelease = rc.IsError() && (!eventKeys.empty() || NeedDelayReleaseShmUnit(rc));
+    return rc;
+}
+
+namespace {
+#ifdef USE_URMA
+Status PrepareAppendSource(const StringView &suffix, std::shared_ptr<UrmaManager::BufferHandle> &handle,
+                           ObjectBufferInfo &info)
+{
+    RETURN_IF_NOT_OK(UrmaManager::Instance().GetMemoryBufferHandle(handle, suffix.size()));
+    info.pointer = static_cast<uint8_t *>(handle->GetPointer());
+    info.dataSize = suffix.size();
+    info.ubGetBufferHandle = handle;
+    return HugeMemoryCopy(info.pointer, info.dataSize, reinterpret_cast<const uint8_t *>(suffix.data()), suffix.size());
+}
+
+Status SetAppendUbAddress(const HostPort &worker, const CreateRspPb &createRsp, ObjectBufferInfo &info)
+{
+    CHECK_FAIL_RETURN_STATUS(createRsp.has_urma_info(), K_NOT_SUPPORTED, "Append reservation has no UB address");
+    auto remote = std::make_shared<UrmaRemoteAddrPb>(createRsp.urma_info());
+    const auto &peer = remote->request_address();
+    CHECK_FAIL_RETURN_STATUS(peer.host() == worker.Host() && peer.port() == worker.Port(), K_RUNTIME_ERROR,
+                             "Append UB reservation returned a different write target");
+    CHECK_FAIL_RETURN_STATUS(remote->client_id().empty(), K_RUNTIME_ERROR,
+                             "Append UB reservation returned an unexpected client ID");
+    const auto remaining = std::numeric_limits<uint64_t>::max() - remote->seg_va();
+    CHECK_FAIL_RETURN_STATUS(remote->seg_data_offset() <= remaining &&
+                                 createRsp.append_offset() <= remaining - remote->seg_data_offset() &&
+                                 info.dataSize <= remaining - remote->seg_data_offset() - createRsp.append_offset(),
+                             K_RUNTIME_ERROR, "Append UB reservation address overflows");
+    remote->set_seg_data_offset(remote->seg_data_offset() + createRsp.append_offset());
+    info.ubUrmaDataInfo = std::move(remote);
+    return Status::OK();
+}
+#endif
+
 void MarkDelayReleaseForAmbiguousWrite(ObjectBufferInfo &info, const Status &status)
 {
     if (!NeedDelayReleaseShmUnit(status)) {
@@ -989,6 +1068,56 @@ Status UbTransporter::WritePayloads(const std::vector<ObjectBufferInfo *> &infos
         }
     }
     return Status::OK();
+}
+
+Status UbTransporter::Append(DataAppendRequest &write, DataAppendResult &result)
+{
+#ifdef USE_URMA
+    std::shared_ptr<UrmaManager::BufferHandle> handle;
+    auto info = ObjectBufferInfo();
+    RETURN_IF_NOT_OK(PrepareAppendSource(write.suffix, handle, info));
+    CreateRspPb createRsp;
+    bool reserved = false;
+    uint32_t workerVersion = 0;
+    Raii release([&] {
+        if (reserved && info.receiveBufferOwner == nullptr) {
+            ShmSendBufferOwner::ReleaseReferenceAsync(rpcClient_, result.allocationId, write.context, releasePool_);
+        }
+    });
+    RETURN_IF_NOT_OK(write.runUbWrite(info, [&]() {
+        result.requestStarted = true;
+        CreateReqPb createReq;
+        RETURN_IF_NOT_OK(BuildAppendCreateRequest(write, createReq));
+        result.allocationId = createReq.allocation_id();
+        result.createStatus = rpcClient_->InvokeCreate(0, createReq, createRsp, workerVersion);
+        RETURN_IF_NOT_OK(result.createStatus);
+        reserved = !createRsp.shm_id().empty();
+        CHECK_FAIL_RETURN_STATUS(reserved, K_RUNTIME_ERROR, "Append reservation has no SHM block ID");
+        auto owner = std::make_shared<ShmSendBufferOwner>(
+            rpcClient_, ShmKey::Intern(result.allocationId), write.context, releasePool_, handle, nullptr, true);
+        info.receiveBufferOwner = owner;
+        RETURN_IF_NOT_OK(SetAppendUbAddress(rpcClient_->WorkerAddress(), createRsp, info));
+        RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
+        AccessTransportTracker::Record(AccessTransportKind::UB);
+        bool delayRelease = false;
+        auto rc = UploadReservedRegion(info, delayRelease);
+        if (delayRelease) {
+            owner->MarkDelayRelease();
+            // A late DMA read must finish before the local source is reused.
+            DelayedReleaseShmManager::Instance().Add(handle->GetShmUnit(),
+                                                     std::chrono::milliseconds(DEFAULT_SHM_DELAY_RELEASE_MS));
+        }
+        return rc;
+    }));
+    PublishReqPb publishReq;
+    BuildAppendPublishRequest(write, &createRsp, publishReq);
+    PublishRspPb response;
+    return rpcClient_->InvokeSet(0, publishReq, {}, response, workerVersion);
+#else
+    (void)write;
+    (void)result;
+    RETURN_STATUS(K_NOT_SUPPORTED, "Append UB transport is unavailable");
+#endif
 }
 
 Status UbTransporter::Set(ObjectBuffer &buffer, const TransportSetParam &param, TransportSetResult *result)

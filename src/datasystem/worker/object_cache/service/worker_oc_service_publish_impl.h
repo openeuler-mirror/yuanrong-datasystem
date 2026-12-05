@@ -35,6 +35,7 @@
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/object_cache/async_send_manager.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -61,7 +62,15 @@ public:
      */
     Status Publish(const PublishReqPb &req, PublishRspPb &resp, std::vector<RpcMessage> &payloads);
 
+    // Bind the shared Append service to this handler at worker initialization.
+    void SetAppendService(WorkerOcServiceAppendImpl &service)
+    {
+        appendService_ = &service;
+    }
+
 private:
+    WorkerOcServiceAppendImpl *appendService_ = nullptr;
+
     struct MetadataOwnerProbe {
         HostPort owner;
         std::string objectKey;

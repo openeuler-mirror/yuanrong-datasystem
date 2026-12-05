@@ -22,6 +22,7 @@
 #define DATASYSTEM_CLIENT_TRANSPORT_SHM_TRANSPORTER_H
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <vector>
 
@@ -32,9 +33,13 @@
 #include "datasystem/client/object_cache/transport/rpc/worker_rpc_client.h"
 #include "datasystem/client/object_cache/transport/object_buffer_internal.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/object_cache/object_base.h"
+#include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/rpc/brpc_status_util.h"
+#include "datasystem/common/util/memory.h"
+#include "datasystem/common/util/raii.h"
 
 namespace datasystem {
 namespace client {
@@ -242,6 +247,47 @@ public:
                               "Create allocation after write-region mmap failure");
         }
         return rc;
+    }
+
+    /** @copydoc IDataTransporter::Append */
+    Status Append(DataAppendRequest &write, DataAppendResult &result) override
+    {
+        std::shared_ptr<ShmSession> session;
+        RETURN_IF_NOT_OK(AcquireSession(write.context, session));
+        write.context.clientId = session->ClientId();
+        CreateRspPb createRsp;
+        auto info = ObjectBufferInfo();
+        bool reserved = false;
+        Raii release([&] {
+            if (reserved && info.shmId.Empty()) {
+                ReleaseAllocation(result.allocationId, write.context, "Release unmapped Append reservation reference");
+            }
+        });
+        result.requestStarted = true;
+        CreateReqPb createReq;
+        RETURN_IF_NOT_OK(BuildAppendCreateRequest(write, createReq));
+        result.allocationId = createReq.allocation_id();
+        uint32_t workerVersion = 0;
+        result.createStatus = rpcClient_->InvokeCreate(0, createReq, createRsp, workerVersion);
+        RETURN_IF_NOT_OK(result.createStatus);
+        reserved = !createRsp.shm_id().empty();
+        CHECK_FAIL_RETURN_STATUS(reserved, K_RUNTIME_ERROR, "Append reservation has no SHM block ID");
+        const uint64_t offset = createRsp.append_offset();
+        CHECK_FAIL_RETURN_STATUS(write.suffix.size() <= std::numeric_limits<uint64_t>::max() - offset, K_RUNTIME_ERROR,
+                                 "Append SHM reservation overflows");
+        // Only the mapped buffer owner uses the allocation ID. Publish identifies the physical block and offset.
+        auto mapping = createRsp;
+        mapping.set_shm_id(result.allocationId);
+        RETURN_IF_NOT_OK(session->MmapWriteRegion(mapping, write.context, offset + write.suffix.size(), info));
+        RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
+        AccessTransportTracker::Record(AccessTransportKind::SHM);
+        RETURN_IF_NOT_OK(HugeMemoryCopy(info.pointer + info.metadataSize + offset, write.suffix.size(),
+                                        reinterpret_cast<const uint8_t *>(write.suffix.data()), write.suffix.size()));
+        CHECK_FAIL_RETURN_STATUS(session->IsAlive(), K_RPC_UNAVAILABLE, "Append shared-memory session closed");
+        PublishReqPb publishReq;
+        BuildAppendPublishRequest(write, &createRsp, publishReq);
+        PublishRspPb response;
+        return rpcClient_->InvokeSet(0, publishReq, {}, response, workerVersion);
     }
 
     Status Set(ObjectBuffer &buffer, const TransportSetParam &param, TransportSetResult *result = nullptr) override

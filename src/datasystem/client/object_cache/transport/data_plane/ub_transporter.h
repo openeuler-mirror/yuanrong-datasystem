@@ -90,6 +90,10 @@ public:
 
     Status Create(const HostPort &workerAddr, const std::string &key, uint64_t size,
                   const TransportCreateParam &param, std::shared_ptr<ObjectBuffer> &buffer) override;
+
+    /** @copydoc IDataTransporter::Append */
+    Status Append(DataAppendRequest &request, DataAppendResult &result) override;
+
     Status Set(ObjectBuffer &buffer, const TransportSetParam &param, TransportSetResult *result = nullptr) override;
     Status MCreate(const HostPort &workerAddr, const std::vector<std::string> &keys,
                    const std::vector<uint64_t> &sizes, const TransportCreateParam &param,
@@ -120,6 +124,11 @@ protected:
                                       uint32_t workerVersion, std::shared_ptr<ObjectBuffer> &buffer);
 
 private:
+    /** @brief Upload a prepared registered buffer, reporting whether its owner must delay release. */
+    Status UploadReservedRegion(ObjectBufferInfo &info, bool &delayRelease);
+
+    /** @brief Submit a write and report outstanding completions to the caller managing the source lifetime. */
+    Status WritePayload(ObjectBufferInfo &info, std::vector<uint64_t> &eventKeys);
     Status PrepareMSetPayloads(const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
                                std::vector<std::shared_ptr<ObjectBuffer>> &publishBuffers,
                                std::vector<bool> &tcpPayload,

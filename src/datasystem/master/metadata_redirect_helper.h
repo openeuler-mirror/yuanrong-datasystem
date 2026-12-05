@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <string>
@@ -224,9 +225,11 @@ protected:
      * @brief Apply local metadata availability to one topology redirect decision.
      * @param[in] id Metadata key.
      * @param[in,out] decision Topology decision refined with local migration state.
+     * @param[in] metadataFound Lookup result supplied by a caller already holding the metadata entry.
      * @return K_OK or injected test status.
      */
-    Status ApplyMetadataAvailability(const std::string &id, MetaRedirectDecision &decision);
+    Status ApplyMetadataAvailability(const std::string &id, MetaRedirectDecision &decision,
+                                     std::optional<bool> metadataFound = std::nullopt);
 
     /**
      * @brief Resolve one metadata owner using topology placement.

@@ -158,6 +158,11 @@ private:
 
 class FakeTransporter : public IDataTransporter {
 public:
+    Status Append(DataAppendRequest &, DataAppendResult &) override
+    {
+        return Status(K_NOT_SUPPORTED, "Append is not implemented by this test double");
+    }
+
     Status Get(const DataGetRequest &, DataGetResult &output) override
     {
         ++getCount;

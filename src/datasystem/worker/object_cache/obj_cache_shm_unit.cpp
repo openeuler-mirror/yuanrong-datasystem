@@ -30,6 +30,7 @@
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/strings_util.h"
 #include "datasystem/common/util/uuid_generator.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/worker/object_cache/worker_oc_constants.h"
 #include "datasystem/worker/object_cache/worker_oc_spill.h"
 
@@ -54,6 +55,8 @@ ObjCacheShmUnit::ObjCacheShmUnit()
     }
 }
 
+ObjCacheShmUnit::~ObjCacheShmUnit() = default;
+
 Status ObjCacheShmUnit::FreeResources()
 {
     // Call super class to release our memory resources.
@@ -69,6 +72,11 @@ bool ObjCacheShmUnit::IsInvalid() const
 bool ObjCacheShmUnit::IsPublished() const
 {
     return (lifeState_ == ObjectLifeState::OBJECT_PUBLISHED);
+}
+
+void ObjCacheShmUnit::SetAppend()
+{
+    appendState_ = std::make_unique<ObjectAppendState>(dataSize_);
 }
 
 ObjectLifeState ObjCacheShmUnit::GetLifeState() const
@@ -103,12 +111,12 @@ void ObjCacheShmUnit::SetTtlSecond(uint32_t ttlSecond)
 
 uint64_t ObjCacheShmUnit::GetDataSize() const
 {
-    return dataSize_;
+    return dataSize_.load(std::memory_order_relaxed);
 }
 
 void ObjCacheShmUnit::SetDataSize(const uint64_t size)
 {
-    dataSize_ = size;
+    dataSize_.store(size, std::memory_order_relaxed);
 }
 
 uint64_t ObjCacheShmUnit::GetMetadataSize() const
@@ -346,7 +354,8 @@ Status AggregateAllocate(
 }
 
 Status AllocateNewShmUnit(const std::string &objectKey, uint64_t dataSize, uint64_t metadataSize, bool populate,
-                          std::shared_ptr<WorkerOcEvictionManager> evictionManager, std::shared_ptr<ShmUnit> &shmUnit)
+                          std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                          std::shared_ptr<ShmUnit> &shmUnit)
 {
     shmUnit = std::make_shared<ShmUnit>();
     RETURN_IF_NOT_OK(

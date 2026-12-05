@@ -45,6 +45,7 @@
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/common/util/thread.h"
 #include "datasystem/common/util/thread_pool.h"
+#include "datasystem/kv_client.h"
 #include "datasystem/object/object_buffer.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/utils/status.h"
@@ -124,6 +125,10 @@ public:
 
     Status AcquireDirectUbEndpointLease(const HostPort &workerAddr,
                                         std::unique_ptr<DataPlaneManager::DataPlaneLease> &lease);
+
+    /** @brief Append on the selected worker. Transport fallback is allowed only before the first write RPC. */
+    Status Append(const HostPort &workerAddr, const std::string &key, const StringView &suffix,
+                  const AppendParam &param, const TransportRequestContext &context);
 
     /** @return Dispatcher sharing this transport runtime's endpoint connections. */
     std::shared_ptr<WorkerRpcDispatcher> GetRpcDispatcher() const
@@ -211,6 +216,10 @@ protected:
     Status CheckUbReadSource(const HostPort &workerAddr, AccessTransportKind &deniedKind) const;
 
 private:
+    /** @brief Release a requested allocation ID when Create may have succeeded without delivering its response. */
+    void CleanupUnknownCreate(const Status &rc, const HostPort &worker, const std::string &allocationId,
+                              const TransportRequestContext &context);
+
     Status ConfigureLocalPortHealth();
 
     struct LocalUbSenderState;

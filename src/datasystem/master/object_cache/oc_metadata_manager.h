@@ -25,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
@@ -599,22 +600,26 @@ public:
      * @brief Apply Object-only progressive ScaleOut availability to one routing decision.
      * @param[in] objectKey Object metadata key.
      * @param[in,out] decision Placement decision from one Snapshot.
+     * @param[in] metadataFound Optional lookup result from the caller's locked metadata entry.
      * @return K_OK or placement availability status.
      */
-    Status ApplyObjectMetadataAvailability(const std::string &objectKey, MetaRedirectDecision &decision);
+    Status ApplyObjectMetadataAvailability(const std::string &objectKey, MetaRedirectDecision &decision,
+                                           std::optional<bool> metadataFound = std::nullopt);
 
     /**
      * @brief Fill one Object response using progressive ScaleOut routing.
+     * @param[in] metadataFound Optional lookup result from the caller's locked metadata entry.
      */
     template <typename Rsp>
-    Status FillObjectRedirectResponse(Rsp &response, const std::string &objectKey, bool &redirect)
+    Status FillObjectRedirectResponse(Rsp &response, const std::string &objectKey, bool &redirect,
+                                      std::optional<bool> metadataFound = std::nullopt)
     {
         if (!redirect) {
             return Status::OK();
         }
         MetaRedirectDecision decision;
         RETURN_IF_NOT_OK(EvaluateMetadataRedirect(objectKey, decision));
-        RETURN_IF_NOT_OK(ApplyObjectMetadataAvailability(objectKey, decision));
+        RETURN_IF_NOT_OK(ApplyObjectMetadataAvailability(objectKey, decision, metadataFound));
         INJECT_POINT("redirect.create.update.copy.meta", [&decision](std::string addr) {
             decision.targetAddress = std::move(addr);
             decision.redirect = true;
@@ -1307,8 +1312,9 @@ public:
     /**
      * @brief Find all object keys need to deleted including the nested object, set to delete mediator.
      * @param[in/out] delMediator The object delete mediator to record delete state.
+     * @param[out] versionedResponse Receives per-key reference rejections for synchronous versioned deletes.
      */
-    void FindNeedDeleteIds(DeleteObjectMediator &delMediator);
+    void FindNeedDeleteIds(DeleteObjectMediator &delMediator, DeleteAllCopyMetaRspPb *versionedResponse = nullptr);
 
     /**
      * @brief Notify worker delete if need, and clear all meta info if delete successfully.
@@ -1466,6 +1472,19 @@ private:
     Status CreateMetaForBinaryFormat(const ObjectMetaPb &newMeta, const std::string &address,
                                      const std::set<ImmutableString> &nestedObjectKeys, int64_t &version,
                                      bool &firstOne);
+
+    /** @brief Register the primary or confirm a first-Publish retry under the key accessor. */
+    Status CreateAppendMeta(const CreateMetaReqPb &request, CreateMetaRspPb &response);
+
+    /** @brief Check local Get subscriptions for keys whose object directory has not been created. */
+    bool HasObjectSubscription(const std::string &objectKey);
+
+    /** @brief Refresh the TTL of the requested primary and generation while preserving the object version. */
+    Status UpdateAppendTtl(const UpdateMetaReqPb &request, UpdateMetaRspPb &response);
+
+    /** @brief Confirm the Append lifecycle and optionally refresh TTL with the key accessor held. */
+    Status CheckAppendExpiry(const std::string &key, ObjectMetaPb &meta,
+                             std::optional<uint32_t> ttlSecond = std::nullopt);
 
     /**
      * @brief Overwrite an existing binary-format meta transactionally: arbitrate the in-flight async

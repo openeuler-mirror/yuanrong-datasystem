@@ -56,6 +56,20 @@ void AppendRequestParam(std::string &output, const char *name, const std::string
     }
 }
 
+void AppendLogFields(std::string &output, const AppendAccessFields &fields)
+{
+    // The SDK records Append via AppendOptions, which sets hasCapacity.
+    if (!fields.isAppend && !fields.hasCapacity) {
+        return;
+    }
+    const bool updateTtl = fields.isUpdateTtl && *fields.isUpdateTtl;
+    const uint64_t offset = fields.appendOffset ? *fields.appendOffset : 0;
+    output.append("is_append:1,is_update_ttl:").append(updateTtl ? "1," : "0,");
+    output.append("initial_bytes:").append(std::to_string(fields.initialCapacityBytes)).append(",");
+    output.append("max_bytes:").append(std::to_string(fields.maxTotalSizeBytes)).append(",");
+    output.append("append_offset:").append(std::to_string(offset)).append(",");
+}
+
 #define ACCESS_RECORDER_KEY_DEF(keyEnum, keyType) #keyEnum,
 static const char *g_keyNames[] = {
 #include "datasystem/common/log/access_point.def"
@@ -467,6 +481,32 @@ ObjectAccessRecorder &ObjectAccessRecorder::TtlSecond(uint32_t ttlSecond)
     return *this;
 }
 
+ObjectAccessRecorder &ObjectAccessRecorder::AppendRequest(Optional<bool> isUpdateTtl, Optional<uint64_t> appendOffset)
+{
+    if (!core_.ShouldRecordInternal()) {
+        return *this;
+    }
+    state_.appendFields.isAppend = true;
+    if (isUpdateTtl) {
+        state_.appendFields.isUpdateTtl = isUpdateTtl;
+    }
+    state_.appendFields.appendOffset = appendOffset;
+    return *this;
+}
+
+ObjectAccessRecorder &ObjectAccessRecorder::AppendOptions(bool isUpdateTtl, uint32_t initialCapacityBytes,
+                                                          uint64_t maxTotalSizeBytes)
+{
+    if (!core_.ShouldRecordInternal()) {
+        return *this;
+    }
+    state_.appendFields.isUpdateTtl = Optional<bool>(isUpdateTtl);
+    state_.appendFields.initialCapacityBytes = initialCapacityBytes;
+    state_.appendFields.maxTotalSizeBytes = maxTotalSizeBytes;
+    state_.appendFields.hasCapacity = true;
+    return *this;
+}
+
 ObjectAccessRecorder &ObjectAccessRecorder::Existence(int existence)
 {
     if (!core_.ShouldRecordInternal()) {
@@ -620,6 +660,7 @@ void ObjectAccessRecorder::Record()
     state_.subTimeout.Fill(req.subTimeout);
     state_.timeout.Fill(req.timeout);
     req.latencySummary = state_.latencySummary;
+    req.appendFields = state_.appendFields;
     core_.WriteObject(state_.code, state_.dataSize.Resolve(), elapsed, req, state_.respMsg, state_.asyncElapsedUs);
     core_.MarkRecorded();
 }
@@ -1179,6 +1220,7 @@ std::string RequestParam::ToString() const
     AppendRequestParam(ret, "consistency_type:", consistencyType);
     AppendRequestParam(ret, "is_retry:", isRetry);
     AppendRequestParam(ret, "ttl_second:", ttlSecond);
+    AppendLogFields(ret, appendFields);
     AppendRequestParam(ret, "sub_timeout:", subTimeout);
     AppendRequestParam(ret, "timeout:", timeout);
     AppendRequestParam(ret, "transportType:", transportType);

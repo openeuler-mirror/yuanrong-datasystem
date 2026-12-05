@@ -136,6 +136,24 @@ void FillReadLoadFeedback(const Status &rc, PublishRspPb &resp)
         resp.set_read_load_sample_version(bw.latencyVersion);
     }
 }
+
+void RecordPublishParameters(const PublishReqPb &req, ObjectAccessRecorder &access)
+{
+    access.ObjectKeyProvider([&req]() -> std::string { return req.object_key(); }).DataSize(req.data_size());
+    if (req.nested_keys_size() > 0) {
+        access.NestedKeyProvider([&req] { return objectKeysToString(req.nested_keys()); });
+    }
+    access.Keep(req.keep())
+        .WriteMode(req.write_mode())
+        .ConsistencyType(req.consistency_type())
+        .IsRetry(req.is_retry())
+        .TtlSecond(req.ttl_second())
+        .Existence(req.existence());
+    if (req.is_append()) {
+        access.AppendRequest({}, Optional<uint64_t>(req.append_offset()))
+            .AppendOptions(req.is_update_ttl(), req.initial_capacity_bytes(), req.max_append_total_bytes());
+    }
+}
 }  // namespace
 
 WorkerOcServicePublishImpl::WorkerOcServicePublishImpl(
@@ -168,6 +186,7 @@ Status WorkerOcServicePublishImpl::PrepareForPublish(const PublishReqPb &req, co
     // Update or create entry state, set object cache invalid here
     if (safeObj.Get() != nullptr) {  // Case 1: Get.
         CHECK_FAIL_RETURN_STATUS(safeObj->IsBinary(), K_INVALID, "The existing object is not BINARY.");
+        CHECK_FAIL_RETURN_STATUS(!safeObj->IsAppend(), K_INVALID, "Set cannot overwrite an Append object");
         RETURN_IF_NOT_OK(VertifyObjectReleaseValidity(req, safeObj));
         UpdateObjectEntry(ConsistencyType(req.consistency_type()), WriteMode(req.write_mode()),
                           GetMetadataSize(), safeObj);
@@ -632,10 +651,14 @@ Status WorkerOcServicePublishImpl::PublishImpl(const PublishReqPb &req, PublishR
     Status authRc = req.is_routed() ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
                                     : worker::Authenticate(requestAuthenticator_, req, tenantId);
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(authRc, "Authenticate failed.");
+    const std::string namespaceUri = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_key());
+    if (req.is_append()) {
+        // Resolve the physical block from the authenticated tenant's object and match its reserved interval.
+        return appendService_->Publish(namespaceUri, req, payloads, resp);
+    }
     std::vector<ShmKey> shmUnits = std::vector<ShmKey>{ ShmKey::Intern(req.shm_id()) };
     RETURN_IF_NOT_OK(WorkerOcServiceCrudCommonApi::CheckShmUnitByTenantId(tenantId, ClientKey::Intern(req.client_id()),
                                                                           shmUnits, memoryRefTable_));
-    std::string namespaceUri = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_key());
     PerfPoint point(PerfKey::WORKER_PUBLISH_OBJECT);
     auto nestedObjectKeys = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.nested_keys());
 
@@ -683,17 +706,13 @@ Status WorkerOcServicePublishImpl::Publish(const PublishReqPb &req, PublishRspPb
         Trace::Instance().AddLatencyTick(LatencyTickKey::WORKER_PUBLISH_START);
     }
     auto access = AccessRecorder::Object(AccessRecorderKey::DS_POSIX_PUBLISH);
-    access.ObjectKeyProvider([&req]() -> std::string { return req.object_key(); }).DataSize(req.data_size());
-    if (req.nested_keys_size() > 0) {
-        access.NestedKeyProvider([&req] { return objectKeysToString(req.nested_keys()); });
-    }
-    access.Keep(req.keep())
-        .WriteMode(req.write_mode())
-        .ConsistencyType(req.consistency_type())
-        .IsRetry(req.is_retry())
-        .TtlSecond(req.ttl_second())
-        .Existence(req.existence());
+    RecordPublishParameters(req, access);
     Status rc = PublishImpl(req, resp, payloads);
+#ifdef WITH_TESTS
+    if (req.is_append() && rc.IsOk() && !resp.worker_redirect().request_not_executed()) {
+        INJECT_POINT("worker.after_publish");
+    }
+#endif
     FillReadLoadFeedback(rc, resp);
     if (traceEnabled) {
         Trace::Instance().AddLatencyTick(LatencyTickKey::WORKER_PUBLISH_END);

@@ -164,6 +164,26 @@ Status ExpiredObjectManager::InsertObject(const std::string &objectKey, const ui
     return InsertObjectUnlock(shard, objectKey, version, ttlSecond);
 }
 
+Status ExpiredObjectManager::CheckAppendExpiry(const std::string &key, bool hasTtl, std::optional<uint32_t> ttlSecond)
+{
+    auto &shard = shards_[GetShardIndex(key)];
+    std::lock_guard<bthread::Mutex> lock(shard.mutex);
+    RETURN_IF_NOT_OK(CheckObjectInAsyncDelete(shard, key, K_NOT_FOUND));
+    CHECK_FAIL_RETURN_STATUS(shard.failedObjects.count(key) == 0, K_NOT_FOUND, "Append expiry cleanup is pending");
+    const auto task = shard.obj2Timed.find(key);
+    CHECK_FAIL_RETURN_STATUS(!hasTtl || task != shard.obj2Timed.end(), K_TRY_AGAIN, "Append TTL task is pending");
+    const auto now = static_cast<uint64_t>(GetSystemClockTimeStampUs());
+    CHECK_FAIL_RETURN_STATUS(task == shard.obj2Timed.end() || now < task->second->first, K_NOT_FOUND,
+                             "Append object has expired");
+    if (ttlSecond.has_value()) {
+        RemoveObjectIfExistUnlock(shard, key);
+        if (*ttlSecond != 0) {
+            return InsertObjectUnlock(shard, key, now, *ttlSecond);
+        }
+    }
+    return Status::OK();
+}
+
 Status ExpiredObjectManager::InsertObjectUnlock(ExpiredShard &shard, const std::string &objectKey,
                                                 const uint64_t version, const uint32_t ttlSecond)
 {

@@ -2668,6 +2668,43 @@ bool ParseWorkerRedirectCandidates(const Status &status, std::vector<HostPort> &
 }
 }  // namespace
 
+Status ObjectClientImpl::Append(const std::string &key, const StringView &suffix, const AppendParam &param)
+{
+    std::shared_lock<std::shared_timed_mutex> shutdownLock(shutdownMux_);
+    CHECK_FAIL_RETURN_STATUS(!enableLocalCache_, K_NOT_SUPPORTED, "Append requires routed mode");
+    RETURN_IF_NOT_OK(CheckValidObjectKey(key));
+    CHECK_FAIL_RETURN_STATUS(suffix.data() != nullptr && !suffix.empty(), K_INVALID, "Append suffix is empty");
+    CHECK_FAIL_RETURN_STATUS(param.writeMode == WriteMode::NONE_L2_CACHE ||
+                                 param.writeMode == WriteMode::NONE_L2_CACHE_EVICT,
+                             K_NOT_SUPPORTED, "Append requires NONE_L2_CACHE or NONE_L2_CACHE_EVICT");
+    CHECK_FAIL_RETURN_STATUS(param.maxTotalSizeBytes == 0 || param.initialCapacityBytes <= param.maxTotalSizeBytes,
+                             K_INVALID, "Append initialCapacityBytes must not exceed maxTotalSizeBytes");
+    RETURN_IF_NOT_OK(IsClientReady());
+    RETURN_IF_NOT_OK(CheckLocalUbNodeAdmission());
+
+    ApiDeadlineGuard deadlineGuard(requestTimeoutMs_);
+    GetRequestContext()->reqTimeoutDuration.InitUs(ApiDeadline::Instance().ApiRemainingUs());
+    SetRouteContext route;
+    RETURN_IF_NOT_OK(SelectSetRoute(key, {}, route));
+    const auto context = BuildTransportRequestContext();
+    Status rc;
+    for (size_t attempt = 0; attempt < SET_ROUTE_MAX_ATTEMPTS; ++attempt) {
+        rc = transportLayer_->Append(route.worker, key, suffix, param, context);
+        if (rc.IsOk() || attempt + 1 == SET_ROUTE_MAX_ATTEMPTS) {
+            break;
+        }
+        WorkerRedirectPb redirect;
+        HostPort candidate;
+        if (rc.GetCode() != K_SCALE_DOWN || !rc.HasExtra() || !redirect.ParseFromString(rc.GetExtra()) ||
+            !redirect.request_not_executed() || redirect.candidate_addresses_size() != 1 ||
+            candidate.ParseString(redirect.candidate_addresses(0)).IsError()) {
+            break;
+        }
+        RETURN_IF_NOT_OK(BuildSetRouteContext(candidate, route));
+    }
+    return rc;
+}
+
 Status ObjectClientImpl::ExpandWriteRedirectBudget(
     const std::vector<HostPort> &excludedWorkers, size_t &maxAttempts, bool &initialized)
 {
