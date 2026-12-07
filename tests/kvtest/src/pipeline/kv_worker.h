@@ -39,6 +39,10 @@ public:
     uint64_t NotifyDroppedCount() { return notifyPool_.DroppedCount(); }
     uint64_t NotifySuppressedCount() const { return notifySuppressed_.load(std::memory_order_relaxed); }
     PeerNotifySkipCounts NotifyPeerSkipCounts() const { return peerClient_->GetNotifySkipCounts(); }
+    // Peers currently inside a notify-cooldown window (see PeerControlClient::
+    // CoolingPeers). For the periodic metrics line — a non-zero value means
+    // the append relay is sampling around dead/flapping peers.
+    size_t NotifyCoolingPeerCount() const { return peerClient_->CoolingPeers().size(); }
     uint64_t CurrentPoolSize() { return currentPoolSize_.load(); }
 
     // Adjust pool size based on current hit rate vs target.
@@ -73,6 +77,15 @@ private:
     void PipelineLoop(int threadId);
     void NotifyPeers(const std::vector<std::string> &keys, uint64_t size, uint64_t version);
     void NotifyWarmupDone(const std::vector<std::string> &warmupKeys);
+    // Append relay readiness gate (docs/append-flow-design.md §8): before
+    // the first set fan-out, ping every notify target (peers — the round's
+    // judge is picked from those same peers) until all answer or the 120s
+    // gate deadline expires; a timeout lists the unreachable addresses and
+    // starts anyway.
+    // Startup-staggered or misconfigured deployments then log a clear gate
+    // timeout instead of silently degrading to set-only load while peers
+    // sit in notify cooldown. No-op without append_done.
+    void WaitForPeersReady();
     int ResampleRandomQps();
     std::string RandomKey(std::mt19937 &rng);
     // Warmup Set producer: Set the given keys, spread across the TTL window

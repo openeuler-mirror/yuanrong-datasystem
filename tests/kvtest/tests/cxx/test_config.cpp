@@ -1146,3 +1146,171 @@ TEST(LoadConfig_Verify_ZeroSampleBytesRejected) {
     ASSERT_FALSE(LoadConfig(path, cfg));
     std::remove(path.c_str());
 }
+
+// --- Hybrid homogeneous role mode (docs/append-flow-design.md §2) ---
+// Mirrors gen-config --role-mode hybrid output: every node role=hybrid,
+// notify_pipeline carries append, append_done present.
+
+static std::string HybridRoleNodesJson(int count, const std::string &role) {
+    std::string nodes;
+    for (int i = 0; i < count; i++) {
+        nodes += (i ? "," : "") + "{\"host\":\"10.0.0." + std::to_string(i + 1)
+                + "\",\"port\":9000,\"instance_id\":" + std::to_string(i)
+                + ",\"role\":\"" + role + "\"}";
+    }
+    return nodes;
+}
+
+// "end":0 absorbs the helper's trailing comma so every optional field can
+// simply be omitted without recomma-ing the whole template.
+static std::string HybridRoleConfig(int nodeCount, int notifyCount,
+                                    const std::string &localRole = "hybrid",
+                                    const std::string &notifyPipeline = "\"getBuffer\",\"append\"",
+                                    const std::string &nodeRole = "hybrid",
+                                    const std::string &appendDone =
+                                        "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}")
+{
+    std::string json = "{";
+    auto add = [&json](const std::string &kv) { json += "\n        " + kv + ","; };
+    add("\"etcd_address\":\"x:1\"");
+    add("\"listen_port\":9000");
+    add("\"mode\":\"pipeline\"");
+    add("\"instance_id\":0");
+    add("\"pipeline\":[\"setStringView\"]");
+    add("\"role\":\"" + localRole + "\"");
+    add("\"notify_pipeline\":[" + notifyPipeline + "]");
+    add("\"connect_options\":{\"enable_local_cache\":false}");
+    add("\"data_sizes\":[\"1MB\"]");
+    add("\"notify_count\":" + std::to_string(notifyCount));
+    add("\"nodes\":[" + HybridRoleNodesJson(nodeCount, nodeRole) + "]");
+    if (!appendDone.empty()) {
+        add(appendDone);
+    }
+    json += "\n        \"end\":0\n    }";
+    return json;
+}
+
+TEST(HybridRole_AcceptsAllHybridDeployment) {
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_EQ(cfg.role, std::string("hybrid"));
+    ASSERT_TRUE(cfg.appendFlowEnabled);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsMixedStaticLocalRole) {
+    // nodes carry hybrid roles but the local role stays writer: mixed
+    // deployment, routing would be ambiguous.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "writer"));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsPipelineWithoutAppend) {
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid", "\"getBuffer\""));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsNonHybridNodeRole) {
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid",
+                                                 "\"getBuffer\",\"append\"", "reader"));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsTooFewNodes) {
+    // 3 nodes cannot seat 1 writer + >= 2 readers + 1 judge.
+    auto path = WriteTempConfig(HybridRoleConfig(3, 1));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsNotifyCountWithoutJudgeSlot) {
+    // 11 nodes: notify_count must stay <= 9 so one peer is left to judge.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 10));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsMissingAppendDone) {
+    // Rule 7: a hybrid instance takes judge turns, so it must carry the
+    // barrier block even without a dedicated aggregator node.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid",
+                                                 "\"getBuffer\",\"append\"", "hybrid", ""));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_ImplicitPromotion_AllWriterWithAppendDone) {
+    // The webui/hand-written homogeneous shape: every node role=writer plus
+    // an append_done block means the full relay is wanted — the loader
+    // promotes the whole deployment to hybrid (docs §2.2).
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "writer",
+                                                 "\"getBuffer\",\"append\"", "writer",
+                                                 "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}"));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_EQ(cfg.role, std::string("hybrid"));            // promoted
+    ASSERT_EQ(cfg.nodes[3].role, std::string("hybrid"));   // nodes normalized too
+    ASSERT_TRUE(cfg.appendFlowEnabled);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_ImplicitPureAppend_AllWriterWithoutAppendDone) {
+    // Same shape without append_done: pure append load test — no barrier,
+    // no aggregate read. Stays role=writer and must not be rejected for a
+    // missing reader pool.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "writer",
+                                                 "\"getBuffer\",\"append\"", "writer", ""));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_EQ(cfg.role, std::string("writer"));
+    ASSERT_EQ(cfg.nodes[3].role, std::string("writer"));
+    ASSERT_TRUE(cfg.appendFlowEnabled);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_ImplicitPromotion_StillAppliesHybridChecks) {
+    // Promotion happens BEFORE validation, so the hybrid rules (nodes >= 4,
+    // notify_count <= n-2) reject broken shapes at startup.
+    auto path = WriteTempConfig(HybridRoleConfig(3, 1, "writer",
+                                                 "\"getBuffer\",\"append\"", "writer",
+                                                 "\"append_done\":{\"timeout_ms\":5000,\"fanout\":2}"));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+
+    path = WriteTempConfig(HybridRoleConfig(11, 10, "writer",
+                                            "\"getBuffer\",\"append\"", "writer",
+                                            "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}"));
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_FanoutBoundedByReaderPool) {
+    // Reader pool = every OTHER instance (10 of 11): fanout 10 passes, 11 fails.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid",
+                                                 "\"getBuffer\",\"append\"", "hybrid",
+                                                 "\"append_done\":{\"timeout_ms\":5000,\"fanout\":10}"));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+
+    path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid",
+                                            "\"getBuffer\",\"append\"", "hybrid",
+                                            "\"append_done\":{\"timeout_ms\":5000,\"fanout\":11}"));
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}

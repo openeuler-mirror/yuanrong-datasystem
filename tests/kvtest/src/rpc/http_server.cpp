@@ -73,7 +73,29 @@ void HttpServer::HandleNotify(const std::string &body) {
         uint64_t size = j.value("size", 0ULL);
         uint64_t version = j.value("version", 0ULL);
 
-        dispatcher_.DispatchNotify(action, sender, keys, size, version);
+        // Append-relay fields (docs/append-flow-design.md §4): absent or
+        // type-mismatched keys keep their defaults, so a legacy body decodes
+        // to an all-empty NotifyFields.
+        NotifyFields extra;
+        if (j.contains("append_key") && j["append_key"].is_string()) {
+            extra.appendKey = j["append_key"].get<std::string>();
+        }
+        if (j.contains("suffix_size") && j["suffix_size"].is_number()) {
+            extra.suffixSize = j["suffix_size"].get<uint64_t>();
+        }
+        if (j.contains("participants") && j["participants"].is_number()) {
+            extra.participants = j["participants"].get<uint32_t>();
+        }
+        if (j.contains("aggregator_instance_id") && j["aggregator_instance_id"].is_number()) {
+            extra.hasAggregatorId = true;  // id 0 is a legal judge assignment
+            extra.aggregatorId = j["aggregator_instance_id"].get<uint32_t>();
+        }
+        if (j.contains("ok") && j["ok"].is_boolean()) {
+            extra.hasOk = true;
+            extra.ok = j["ok"].get<bool>();
+        }
+
+        dispatcher_.DispatchNotify(action, sender, keys, size, version, extra);
     } catch (const std::exception &e) {
         SLOG_WARN("Parse notify body failed: " << e.what());
     }

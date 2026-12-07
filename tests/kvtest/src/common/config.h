@@ -11,8 +11,21 @@ struct NodeInfo {
     std::string host;
     int port = 9000;
     int instanceId = 0;
-    std::string role;  // "writer" or "reader", empty = same as local role
+    std::string role;  // "writer", "reader" or "hybrid", empty = same as local role
 };
+
+// Look up a node's instance_id by its control address (host + listen port).
+// Returns -1 when the nodes list has no such entry (e.g. a hand-written peers
+// URL that is not in nodes); callers treat that as "cannot assign".
+inline int FindInstanceId(const std::vector<NodeInfo> &nodes, const std::string &host, int port)
+{
+    for (const auto &n : nodes) {
+        if (n.port == port && n.host == host) {
+            return n.instanceId;
+        }
+    }
+    return -1;
+}
 
 enum class TestMode {
     NONE = 0,
@@ -115,9 +128,37 @@ struct Config {
     std::vector<NodeInfo> nodes;
     std::vector<std::string> peers;  // from config or auto-generated from nodes
     // Pipeline fields
+    // writer | reader | hybrid. hybrid = homogeneous append deployment: every
+    // instance runs KVWorker (writer), the notify pipeline (reader) and the
+    // rotating judge assigned per round by the writer's set-notify
+    // (docs/append-flow-design.md §2).
     std::string role = "writer";
     std::vector<std::string> pipeline = { "setStringView" };
     std::vector<std::string> notifyPipeline = { "getBuffer" };
+    // ---- Append relay flow (docs/append-flow-design.md §5.1) ----
+    // Reader-side Append parameters; writer only reads suffix_size to fill the
+    // set-notify. present=false (block absent) keeps the flow fully disabled.
+    struct AppendParamCfg {
+        uint64_t suffixSize = 0;         // 0 = use the notify size (keyA size)
+        uint32_t ttlSecond = 0;          // 0 = inherit set_param.ttl_second
+        bool isUpdateTtl = false;
+        // NONE_L2_CACHE | NONE_L2_CACHE_EVICT. Defaults to EVICT to match the
+        // writer-side Set paths (WarmupSet/notify pipelines hard-code it);
+        // configure "NONE_L2_CACHE" for the non-evictable legacy behavior.
+        std::string writeMode = "NONE_L2_CACHE_EVICT";
+        uint32_t initialCapacityBytes = 0;
+        uint64_t maxTotalSizeBytes = 0;  // 0 = SDK built-in default
+        bool present = false;
+    } appendParam;
+    // Aggregator-side barrier settings. fanout=0 (unset) means participants =
+    // the number of notified readers, i.e. the strict barrier.
+    struct AppendDoneCfg {
+        uint32_t fanout = 0;
+        uint32_t timeoutMs = 2000;
+        bool present = false;
+    } appendDone;
+    // notify_pipeline contains the "append" op → the relay flow is engaged.
+    bool appendFlowEnabled = false;
     std::string cpuAffinity;  // optional, e.g. "0-7" or "0,2,4,6", empty = auto-detect
     int numaNode = -1;        // NUMA node to bind, -1 = disabled, non-negative = bind to that node
     bool randomNumaNode =

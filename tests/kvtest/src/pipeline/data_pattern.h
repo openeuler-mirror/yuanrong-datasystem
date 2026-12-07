@@ -25,6 +25,23 @@ inline std::string GenerateVersionedData(uint64_t size, uint64_t version) {
     return data;
 }
 
+// Append-relay suffix: the appending instance's deterministic pattern with its
+// own instance id stamped into the first 8 bytes (little-endian), same
+// stamping trick as GenerateVersionedData. The judge reads the stamp back
+// per S-sized segment (ReadVersion) to attribute and verify each segment
+// independently of the echo message's sender field (docs/append-flow-design.md
+// §3.3/§3.5). Segments shorter than 8 bytes get a partial stamp, which
+// ReadVersion reads back as 0 (unstamped); config validation keeps S >= 9 so
+// this never happens in practice.
+inline std::string GenerateSuffixData(uint64_t size, int instanceId) {
+    std::string data = GeneratePatternData(size, instanceId);
+    const uint64_t stamp = static_cast<uint64_t>(instanceId);
+    for (int i = 0; i < 8 && i < static_cast<int>(size); i++) {
+        data[static_cast<size_t>(i)] = static_cast<char>((stamp >> (i * 8)) & 0xFF);
+    }
+    return data;
+}
+
 // Current wall-clock time in nanoseconds since epoch. Globally comparable
 // across machines under NTP; used as the cache-update version stamp so read/
 // write instances can order updates to the same key. Resolution is typically

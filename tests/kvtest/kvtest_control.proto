@@ -21,6 +21,21 @@ message NotifyReq {
   // Optional version stamp (wall-clock nanos) carried by cache update
   // broadcasts; 0 means "no version" (plain backfill/warmup sync).
   uint64 version = 5;
+  // Append relay flow (docs/append-flow-design.md §4). set-notify carries the
+  // relay parameters; readers answer with action="append_done" echoes. All
+  // optional — unset keeps the legacy notify semantics byte-identical.
+  optional string append_key = 6;    // relay target keyB; empty -> keyA + "_apd"
+  optional uint64 suffix_size = 7;   // per-reader suffix bytes S; unset -> size
+  optional uint32 participants = 8;  // readers notified this round
+  // Echo result: unset = success (default), false = failed echo. Only the
+  // append_done echo fills it; the aggregator treats "absent" as success so a
+  // lost/degraded peer cannot stall the barrier.
+  optional bool ok = 9;
+  // Rotating judge assignment (hybrid homogeneous mode,
+  // docs/append-flow-design.md §2/§3.2): the writer names the ONE instance
+  // that acts as this round's aggregator. Only that instance builds the
+  // barrier entry; readers echo to it. Unset = static role deployment.
+  optional uint32 aggregator_instance_id = 10;
 }
 
 message NotifyResp {

@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <unordered_set>
 #include <unistd.h>
 
 using namespace datasystem;
@@ -103,6 +104,130 @@ static Status OpExist(PipelineContext &ctx, double &latencyMs) {
     if (exists.empty() || !exists[0]) {
         SLOG_WARN("exist: key not found: " << ctx.key);
         if (ctx.verifyFailCount) (*ctx.verifyFailCount)++;
+    }
+    return Status::OK();
+}
+
+// append: client->Append(keyB, StringView(suffix), appendParam)
+// Relay op run by readers inside notify_pipeline. The suffix is S bytes of the
+// local instance's deterministic pattern with its instance id stamped into the
+// first 8 bytes (GenerateSuffixData), so the judge can attribute and
+// verify each S-sized segment independently of the echo message's sender field
+// (docs/append-flow-design.md §3.3). keyB comes from the notify
+// (ctx.appendKey, fallback key + "_apd"); S = ctx.appendSuffixSize (fallback
+// ctx.size, which still describes keyA so getBuffer verification is untouched).
+static Status OpAppend(PipelineContext &ctx, double &latencyMs) {
+    const std::string key = ctx.appendKey.empty() ? ctx.key + "_apd" : ctx.appendKey;
+    const uint64_t suffixSize = ctx.appendSuffixSize > 0 ? ctx.appendSuffixSize : ctx.size;
+    if (suffixSize == 0) {
+        return Status(K_INVALID, "append: suffix size is 0");
+    }
+    // Stamp with the LOCAL instance id; ctx.senderId on the notify path is the
+    // writer's id and must stay untouched for getBuffer verification. A real
+    // instance_id=0 is valid, so the "was it set" flag (not a !=0 sentinel)
+    // decides between the local id and the sender fallback.
+    const int stampId = ctx.appendInstanceIdSet ? ctx.appendInstanceId : ctx.senderId;
+    std::string suffix = GenerateSuffixData(suffixSize, stampId);
+    return Measure([&]() {
+        return ctx.client->Append(key, StringView(suffix), ctx.appendParam);
+    }, latencyMs);
+}
+
+// getAppendValue: judge-side read + verification of the accumulated keyB.
+// Driven exclusively by the barrier state machine (NotifyDispatcher), never
+// part of a user pipeline list. Semantics follow getBuffer (warn +
+// verifyFailCount + fail_op), but per S-sized segment with the identity read
+// from the segment head: the stamp must be a known reader instance, appear at
+// most once per round (one segment per reader), and the segment body must
+// match the stamped instance's pattern. The segment count must land in the
+// barrier snapshot window [appendSuccess, appendParticipants]
+// (docs/append-flow-design.md §3.5).
+static Status OpGetAppendValue(PipelineContext &ctx, double &latencyMs) {
+    Optional<Buffer> optBuf;
+    Status rc = Measure([&]() {
+        return ctx.client->Get(ctx.key, optBuf);
+    }, latencyMs);
+    // K_NOT_FOUND is a legitimate outcome (nobody appended successfully this
+    // round, e.g. a timeout-only trigger); the status propagates so callers
+    // can count it in the result distribution.
+    if (!rc.IsOk()) return rc;
+    if (!optBuf) return Status(K_RUNTIME_ERROR, "getAppendValue: Get returned OK but buffer is empty");
+
+    const uint64_t S = ctx.appendSuffixSize > 0 ? ctx.appendSuffixSize : ctx.size;
+    if (S == 0) return Status(K_INVALID, "getAppendValue: suffix size is 0");
+    const uint64_t total = static_cast<uint64_t>(optBuf->GetSize());
+    if (ctx.metrics) ctx.metrics->Record("append_segments", 0, 0, total / S);
+
+    bool verifyFailed = false;
+    if (total % S != 0) {
+        SLOG_WARN("getAppendValue total size not segment-aligned: key=" << ctx.key
+                  << " total=" << total << " S=" << S
+                  << " traceId=" << ctx.traceId);
+        if (ctx.verifyFailCount) (*ctx.verifyFailCount)++;
+        verifyFailed = true;
+    } else {
+        const uint64_t n = total / S;
+        if (n > 0 && ctx.appendParticipants > 0 && n > ctx.appendParticipants) {
+            SLOG_WARN("getAppendValue segment count above participants: key=" << ctx.key
+                      << " segments=" << n << " success=" << ctx.appendSuccess
+                      << " participants=" << ctx.appendParticipants
+                      << " traceId=" << ctx.traceId);
+            if (ctx.verifyFailCount) (*ctx.verifyFailCount)++;
+            verifyFailed = true;
+        }
+        if (n < ctx.appendSuccess) {
+            SLOG_WARN("getAppendValue segment count below success echoes: key=" << ctx.key
+                      << " segments=" << n << " success=" << ctx.appendSuccess
+                      << " traceId=" << ctx.traceId);
+            if (ctx.verifyFailCount) (*ctx.verifyFailCount)++;
+            verifyFailed = true;
+        }
+        const char *base = static_cast<const char *>(optBuf->ImmutableData());
+        // Per-segment verify config: skip the 8-byte instance stamp head.
+        VerifyConfig segCfg = ctx.verifyCfg;
+        segCfg.versionPrefixBytes = 8;
+        std::unordered_set<int> seenStamps;
+        for (uint64_t k = 0; k < n; k++) {
+            const char *seg = base + k * S;
+            const uint64_t stamp = ReadVersion(seg, S);
+            const int stampId = static_cast<int>(stamp);
+            // Identity is data-embedded: known reader, at most one segment per
+            // reader per round. Unconditional (cheap 8-byte read) at every
+            // verify level, unlike the content check below.
+            const bool member = ctx.appendReaderIds.empty()
+                || std::find(ctx.appendReaderIds.begin(), ctx.appendReaderIds.end(), stampId)
+                       != ctx.appendReaderIds.end();
+            if (!member || !seenStamps.insert(stampId).second) {
+                SLOG_WARN("getAppendValue bad segment identity: key=" << ctx.key
+                          << " segment=" << k << " stamp=" << stampId
+                          << " reason=" << (member ? "duplicate" : "not_a_reader")
+                          << " traceId=" << ctx.traceId);
+                if (ctx.verifyFailCount) (*ctx.verifyFailCount)++;
+                verifyFailed = true;
+                continue;
+            }
+            VerifyFailReason reason = VerifyFailReason::NONE;
+            std::optional<uint64_t> mismatchPos;
+            bool vok = VerifyBuffer(seg, S, S, stampId, segCfg, &reason, &mismatchPos);
+            if (!vok) {
+                if (reason == VerifyFailReason::SIZE) {
+                    SLOG_WARN("getAppendValue segment size mismatch: key=" << ctx.key
+                              << " segment=" << k << " stamp=" << stampId
+                              << " traceId=" << ctx.traceId);
+                } else {
+                    SLOG_WARN("getAppendValue segment content mismatch: key=" << ctx.key
+                              << " segment=" << k << " stamp=" << stampId
+                              << " level=" << static_cast<int>(segCfg.level)
+                              << " traceId=" << ctx.traceId
+                              << " mismatchPos=" << (mismatchPos ? std::to_string(*mismatchPos) : "unknown"));
+                }
+                if (ctx.verifyFailCount) (*ctx.verifyFailCount)++;
+                verifyFailed = true;
+            }
+        }
+    }
+    if (verifyFailed && ctx.verifyCfg.failOp) {
+        return Status(K_INVALID, "getAppendValue: verify failed");
     }
     return Status::OK();
 }
@@ -525,6 +650,12 @@ static const std::vector<std::pair<std::string, OpFunc>> kOpRegistry = {
     {kOpMSet, OpMSet},
     {kOpMGet, OpMGet},
     {kOpCacheGetOrCreate, OpCacheGetOrCreate},
+    // Append relay ops. Registered for GetOpFunc lookup (notify_pipeline lists
+    // "append" directly; the dispatcher resolves "getAppendValue") but
+    // intentionally NOT in GetAllOpNames: legacy configs must not see
+    // zero-rate metrics rows for ops they never run.
+    {kOpAppend, OpAppend},
+    {kOpGetAppendValue, OpGetAppendValue},
     {"d2h", [](PipelineContext &ctx, double &ms) { return OpCudaCopy(ctx, ms, false, false); }},
     {"h2d", [](PipelineContext &ctx, double &ms) { return OpCudaCopy(ctx, ms, true, false); }},
     {"mD2h", [](PipelineContext &ctx, double &ms) { return OpCudaCopy(ctx, ms, false, true); }},
@@ -621,7 +752,8 @@ bool ExecutePipeline(
     }
     bool allOk = true;
     for (auto &[name, fn] : ops) {
-        const bool isGetOperation = name == kOpGetBuffer || name == kOpMGet || name == kOpCacheGetOrCreate;
+        const bool isGetOperation = name == kOpGetBuffer || name == kOpMGet || name == kOpCacheGetOrCreate
+            || name == kOpGetAppendValue;
         if (isGetOperation && !IsKvtestClientInitialized()) {
             continue;
         }
@@ -634,7 +766,13 @@ bool ExecutePipeline(
         double latencyMs = 0;
         Status rc = fn(ctx, latencyMs);
         const bool batch = name == "mCreate" || name == "mSet" || name == "mGet" || name == "mD2h" || name == "mH2d";
-        metrics.Record(name, latencyMs, rc.GetCode(), ctx.size * (batch ? ctx.batchKeys.size() : 1));
+        // The append op's payload is the S-byte suffix; ctx.size still carries
+        // the notified keyA size (used by getBuffer verification), so bill the
+        // actual suffix bytes instead.
+        const uint64_t opBytes = (name == kOpAppend && ctx.appendSuffixSize > 0)
+                                     ? ctx.appendSuffixSize
+                                     : ctx.size;
+        metrics.Record(name, latencyMs, rc.GetCode(), opBytes * (batch ? ctx.batchKeys.size() : 1));
         if (!rc.IsOk()) {
             SLOG_WARN("Pipeline op failed: " << name
                       << " key=" << ctx.key

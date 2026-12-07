@@ -70,6 +70,25 @@ struct PipelineContext {
     std::vector<uint64_t> batchHitVersions;
     std::vector<std::string> batchUpdatedKeys;
     std::vector<uint64_t> batchUpdatedVersions;
+    // ---- Append relay flow state (docs/append-flow-design.md §3) ----
+    // Reader side: relay target and SDK params for the append op. ctx.key /
+    // ctx.size still describe the notified keyA so getBuffer verification is
+    // untouched; the suffix is S = appendSuffixSize (0 -> ctx.size) bytes
+    // stamped with appendInstanceId (the LOCAL reader id, not ctx.senderId
+    // which on the notify path is the writer's id).
+    datasystem::AppendParam appendParam;
+    std::string appendKey;          // keyB; empty -> key + "_apd"
+    uint64_t appendSuffixSize = 0;  // S; 0 -> ctx.size
+    int appendInstanceId = 0;       // LOCAL reader id stamped into the suffix
+    // Distinguishes a real instance id 0 from "unset" (the default). OpAppend
+    // uses senderId as a fallback only when this is false; the dispatcher and
+    // the test helper always set it, so instance_id=0 stamps correctly.
+    bool appendInstanceIdSet = false;
+    // Aggregator side (getAppendValue): barrier snapshot at trigger time for
+    // segment-count and identity verification.
+    uint32_t appendParticipants = 0;  // expected readers this round
+    uint32_t appendSuccess = 0;       // success echoes seen at trigger
+    std::vector<int> appendReaderIds; // expected reader instance ids
 };
 
 // Build a traceId that is unique across worker instances running on the same
@@ -91,6 +110,27 @@ inline constexpr const char *kOpMCreate = "mCreate";
 inline constexpr const char *kOpMSet = "mSet";
 inline constexpr const char *kOpMGet = "mGet";
 inline constexpr const char *kOpCacheGetOrCreate = "cacheGetOrCreate";
+// Append relay ops: "append" runs on readers inside notify_pipeline; it is
+// NOT registered in the user-facing base op list (GetAllOpNames) so legacy
+// configs see no zero-rate metrics for it. "getAppendValue" is judge-only
+// and driven exclusively by the barrier state machine.
+inline constexpr const char *kOpAppend = "append";
+inline constexpr const char *kOpGetAppendValue = "getAppendValue";
+
+// Map the append_param config block onto the SDK AppendParam. ttlSecond
+// inherits set_param.ttl_second when append_param.ttl_second is unset (0)
+// (design §5.1); everything else passes through as configured.
+inline datasystem::AppendParam BuildAppendParam(const Config &cfg) {
+    datasystem::AppendParam p;
+    p.writeMode = (cfg.appendParam.writeMode == "NONE_L2_CACHE_EVICT")
+                      ? datasystem::WriteMode::NONE_L2_CACHE_EVICT
+                      : datasystem::WriteMode::NONE_L2_CACHE;
+    p.ttlSecond = (cfg.appendParam.ttlSecond > 0) ? cfg.appendParam.ttlSecond : cfg.ttlSeconds;
+    p.isUpdateTtl = cfg.appendParam.isUpdateTtl;
+    p.initialCapacityBytes = cfg.appendParam.initialCapacityBytes;
+    p.maxTotalSizeBytes = cfg.appendParam.maxTotalSizeBytes;
+    return p;
+}
 
 // Sample the next mGet target batch size per the configured probability
 // distribution. Returns 1 with probability singleProb; otherwise a uniform

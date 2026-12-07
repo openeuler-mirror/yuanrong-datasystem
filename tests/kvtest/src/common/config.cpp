@@ -1,5 +1,6 @@
 #include "config.h"
 #include "vendor/nlohmann_json.hpp"
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <cstring>
@@ -378,6 +379,12 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
             }
         }
 
+        // Append relay flow derivation (docs/append-flow-design.md §2/§5).
+        // "append" literal matches the kOpAppend op name registered in
+        // pipeline.h (config.cpp does not include pipeline.h).
+        cfg.appendFlowEnabled = std::find(cfg.notifyPipeline.begin(), cfg.notifyPipeline.end(),
+                                          "append") != cfg.notifyPipeline.end();
+
         if (j.contains("cuda")) {
             const auto &cuda = j.at("cuda");
             cfg.cuda.transferEnabled = cuda.value("transfer_enabled", false);
@@ -436,6 +443,44 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
             const auto &sp = j["set_param"];
             if (sp.contains("ttl_second")) {
                 cfg.ttlSeconds = sp["ttl_second"];
+            }
+        }
+        if (j.contains("append_param") && j["append_param"].is_object()) {
+            const auto &ap = j["append_param"];
+            cfg.appendParam.present = true;
+            if (ap.contains("suffix_size")) {
+                const auto &ss = ap["suffix_size"];
+                cfg.appendParam.suffixSize = ss.is_string() ? ParseSize(ss.get<std::string>())
+                                                            : ss.get<uint64_t>();
+            }
+            if (ap.contains("ttl_second")) {
+                cfg.appendParam.ttlSecond = ap["ttl_second"];
+            }
+            if (ap.contains("is_update_ttl")) {
+                cfg.appendParam.isUpdateTtl = ap["is_update_ttl"].get<bool>();
+            }
+            if (ap.contains("write_mode")) {
+                cfg.appendParam.writeMode = ap["write_mode"].get<std::string>();
+            }
+            if (ap.contains("initial_capacity_bytes")) {
+                const auto &ic = ap["initial_capacity_bytes"];
+                cfg.appendParam.initialCapacityBytes = ic.is_string()
+                    ? ParseSize(ic.get<std::string>()) : static_cast<uint32_t>(ic.get<uint64_t>());
+            }
+            if (ap.contains("max_total_size_bytes")) {
+                const auto &mt = ap["max_total_size_bytes"];
+                cfg.appendParam.maxTotalSizeBytes = mt.is_string() ? ParseSize(mt.get<std::string>())
+                                                                   : mt.get<uint64_t>();
+            }
+        }
+        if (j.contains("append_done") && j["append_done"].is_object()) {
+            const auto &ad = j["append_done"];
+            cfg.appendDone.present = true;
+            if (ad.contains("fanout")) {
+                cfg.appendDone.fanout = ad["fanout"];
+            }
+            if (ad.contains("timeout_ms")) {
+                cfg.appendDone.timeoutMs = ad["timeout_ms"];
             }
         }
         if (j.contains("verify") && j["verify"].is_object()) {
@@ -657,8 +702,9 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
 
     // Mode-specific validation
     if (cfg.runMode == RunMode::PIPELINE || cfg.runMode == RunMode::CACHE) {
-        if (cfg.role != "writer" && cfg.role != "reader") {
-            SLOG_ERROR("role must be 'writer' or 'reader', got '" << cfg.role << "'");
+        if (cfg.role != "writer" && cfg.role != "reader" && cfg.role != "hybrid") {
+            SLOG_ERROR("role must be 'writer', 'reader' or 'hybrid', got '"
+                       << cfg.role << "'");
             return false;
         }
         if (cfg.pipeline.empty()) {
@@ -688,6 +734,187 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
             && (cfg.hotKeyRatio > 1.0 || cfg.hotAccessProb < 0.0 || cfg.hotAccessProb > 1.0)) {
             SLOG_ERROR("hot_key_ratio must be in (0.0, 1.0] and hot_access_prob in [0.0, 1.0], got ratio="
                        << cfg.hotKeyRatio << ", prob=" << cfg.hotAccessProb);
+            return false;
+        }
+    }
+    // Implicit hybrid promotion (docs/append-flow-design.md §2.2): an
+    // all-writer homogeneous deployment (the classic webui / hand-written
+    // shape) that enables the append relay wants every instance to run all
+    // three roles. With an append_done block the barrier is wanted too —
+    // normalize the whole deployment to hybrid (local role + every node) so
+    // the dispatcher / worker / main assembly take the hybrid paths
+    // unchanged. Without append_done it is the pure append load-test shape:
+    // readers still run get+append, but echoes have no target and no
+    // aggregate read happens — the reader-pool check below is waived.
+    bool pureAppendAllWriter = false;
+    if (cfg.appendFlowEnabled && cfg.role == "writer" && !cfg.nodes.empty()
+        && cfg.runMode == RunMode::PIPELINE) {
+        bool allWriterNodes = true;
+        for (const auto &n : cfg.nodes) {
+            if (n.role != "writer") {
+                allWriterNodes = false;
+                break;
+            }
+        }
+        if (allWriterNodes) {
+            if (cfg.appendDone.present) {
+                cfg.role = "hybrid";
+                for (auto &n : cfg.nodes) {
+                    n.role = "hybrid";
+                }
+                SLOG_INFO("All-writer deployment with append_done: promoted to hybrid "
+                          "(writer + reader + rotating judge, docs §2.2); set role=hybrid "
+                          "explicitly to skip this promotion");
+            } else {
+                pureAppendAllWriter = true;
+                SLOG_INFO("All-writer deployment without append_done: pure append load "
+                          "test (no barrier, no aggregate read)");
+            }
+        }
+    }
+    // Append relay flow validation (docs/append-flow-design.md §5.2 rules 1-9).
+    // Hybrid homogeneous deployment (docs/append-flow-design.md §2): every
+    // instance is writer + reader + rotating judge; the writer names the
+    // round's judge in the set-notify (aggregator_instance_id). Deployment is
+    // all-hybrid or not at all — mixed routing would be ambiguous.
+    const bool hybridRole = (cfg.role == "hybrid");
+    bool hasHybridNode = false;
+    for (const auto &n : cfg.nodes) {
+        if (n.role == "hybrid") hasHybridNode = true;
+    }
+    if (hybridRole || hasHybridNode) {
+        if (!hybridRole) {
+            SLOG_ERROR("nodes with role=hybrid require this instance's role to be 'hybrid' too; "
+                       "mixed role deployment is not supported");
+            return false;
+        }
+        if (!cfg.appendFlowEnabled) {
+            SLOG_ERROR("role=hybrid requires notify_pipeline containing 'append' "
+                       "(the relay flow is the point of the homogeneous mode)");
+            return false;
+        }
+        for (const auto &n : cfg.nodes) {
+            if (!n.role.empty() && n.role != "hybrid") {
+                SLOG_ERROR("hybrid deployment requires every node role to be 'hybrid' (or empty), "
+                           "got '" << n.role << "'");
+                return false;
+            }
+        }
+        if (cfg.nodes.size() < 4) {
+            SLOG_ERROR("hybrid deployment needs at least 4 nodes "
+                       "(1 writer + >=2 readers + 1 judge), got " << cfg.nodes.size());
+            return false;
+        }
+        if (cfg.notifyCount > static_cast<int>(cfg.nodes.size()) - 2) {
+            SLOG_ERROR("hybrid notify_count (" << cfg.notifyCount
+                       << ") must keep 1 judge slot besides the writer: <= nodes-2 = "
+                       << (static_cast<int>(cfg.nodes.size()) - 2));
+            return false;
+        }
+    }
+    if (cfg.appendFlowEnabled || hybridRole) {
+        if (cfg.runMode != RunMode::PIPELINE) {
+            SLOG_ERROR("append relay flow is supported only in pipeline mode (mode=pipeline)");
+            return false;
+        }
+    }
+    // Append relay is homogeneous (hybrid — explicit or promoted — or the
+    // all-writer pure-append shape): the reader pool is every OTHER instance,
+    // since any peer can be picked as reader or judge.
+    const int readerPoolCount = static_cast<int>(cfg.nodes.size()) - 1;
+    if (cfg.appendFlowEnabled) {
+        if (cfg.enableLocalCache) {
+            SLOG_ERROR("append relay flow requires connect_options.enable_local_cache=false (routed mode)");
+            return false;
+        }
+        for (const auto &op : cfg.notifyPipeline) {
+            if (op == "setStringView" || op == "createBuffer" || op == "setBuffer"
+                || op == "mCreate" || op == "mSet") {
+                SLOG_ERROR("notify_pipeline must not contain '" << op
+                           << "' together with 'append': Set and Append key creation is mutually exclusive");
+                return false;
+            }
+        }
+        if (cfg.batchKeysCount != 1) {
+            SLOG_ERROR("append relay flow rotates one key per round, requires batch_keys_count=1, got "
+                       << cfg.batchKeysCount);
+            return false;
+        }
+        if (cfg.mgetSizeDist.enabled) {
+            SLOG_ERROR("mget_size_distribution is mutually exclusive with the append relay flow (single-key relay)");
+            return false;
+        }
+        if (cfg.nodes.empty()) {
+            SLOG_ERROR("append relay flow requires the nodes list");
+            return false;
+        }
+        if (readerPoolCount < 2) {
+            SLOG_ERROR("append relay flow requires at least 2 peer instances (readers), got "
+                       << readerPoolCount);
+            return false;
+        }
+        // Rule 8 (fallback S): when suffix_size is unset, S falls back to the
+        // notified keyA size — the writer picks a data_sizes element at random
+        // each round, so EVERY element must be >= 9 and non-zero, or ReadVersion
+        // returns 0 (< 8 bytes) and that round's segments all fail identity.
+        if (cfg.appendParam.suffixSize == 0) {
+            for (auto sz : cfg.dataSizes) {
+                if (sz < 9) {
+                    SLOG_ERROR("append relay fallback suffix size must be >= 9 when "
+                               << "append_param.suffix_size is unset (data_sizes value = "
+                               << sz << ")");
+                    return false;
+                }
+            }
+        }
+        if (cfg.appendParam.present) {
+            if (cfg.appendParam.suffixSize > 0 && cfg.appendParam.suffixSize < 9) {
+                SLOG_ERROR("append_param.suffix_size must be >= 9 (8-byte stamp + pattern), got "
+                           << cfg.appendParam.suffixSize);
+                return false;
+            }
+            if (cfg.appendParam.writeMode != "NONE_L2_CACHE"
+                && cfg.appendParam.writeMode != "NONE_L2_CACHE_EVICT") {
+                SLOG_ERROR("append_param.write_mode must be NONE_L2_CACHE or NONE_L2_CACHE_EVICT, got '"
+                           << cfg.appendParam.writeMode << "'");
+                return false;
+            }
+            if (cfg.appendParam.maxTotalSizeBytes > 0
+                && cfg.appendParam.initialCapacityBytes > cfg.appendParam.maxTotalSizeBytes) {
+                SLOG_ERROR("append_param.initial_capacity_bytes (" << cfg.appendParam.initialCapacityBytes
+                           << ") must be <= max_total_size_bytes (" << cfg.appendParam.maxTotalSizeBytes << ")");
+                return false;
+            }
+        }
+    }
+    if (hybridRole) {
+        // Rule 7 is role-scoped: hybrid instances (everyone takes a turn as the
+        // rotating judge) consume append_done. A minimal hand-written
+        // writer/reader shares the same nodes array and must not be forced to
+        // carry the block; a shared template (§5.1) still validates its
+        // contents everywhere.
+        if (!cfg.appendDone.present) {
+            SLOG_ERROR("role=hybrid instances require an append_done config block (fanout/timeout_ms)");
+            return false;
+        }
+        if (cfg.appendDone.timeoutMs == 0) {
+            SLOG_ERROR("append_done.timeout_ms must be > 0, got " << cfg.appendDone.timeoutMs);
+            return false;
+        }
+        if (cfg.appendDone.fanout > 0) {
+            if (cfg.appendDone.fanout < 2) {
+                SLOG_ERROR("append_done.fanout must be >= 2, got " << cfg.appendDone.fanout);
+                return false;
+            }
+            if (static_cast<int>(cfg.appendDone.fanout) > readerPoolCount) {
+                SLOG_ERROR("append_done.fanout (" << cfg.appendDone.fanout
+                           << ") must be <= the worker-reader count (" << readerPoolCount << ")");
+                return false;
+            }
+        } else if (readerPoolCount < 2) {
+            // fanout unset = participants (strict barrier), which needs >= 2 readers.
+            SLOG_ERROR("append_done.fanout unset (strict barrier = participants) requires at least 2 "
+                       "worker-readers, got " << readerPoolCount);
             return false;
         }
     }
@@ -841,6 +1068,13 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
         if (cfg.hotKeyRatio > 0.0) {
             log << ", hot_key_ratio=" << cfg.hotKeyRatio << ", hot_access_prob=" << cfg.hotAccessProb;
         }
+        if (cfg.appendFlowEnabled) {
+            log << ", append_flow=" << (cfg.appendFlowEnabled ? "on" : "off")
+                << ", append_fanout=" << (cfg.appendDone.fanout > 0
+                                            ? std::to_string(cfg.appendDone.fanout)
+                                            : "participants")
+                << ", append_timeout_ms=" << cfg.appendDone.timeoutMs;
+        }
     }
     if (cfg.urmaSendLaneCountPerPeer.has_value()) {
         log << ", client_urma_send_lane_count_per_peer=" << cfg.urmaSendLaneCountPerPeer.value();
@@ -875,6 +1109,9 @@ bool ValidateCudaPipeline(const std::vector<std::string> &ops, bool enabled, std
         else if ((op == "h2d" && fetched) || (op == "mH2d" && batchFetched)) continue;
         else if ((op == "setBuffer" && filled) || (op == "mSet" && batchFilled)) continue;
         else if (op == "setStringView" || op == "exist") continue;
+        // Append-relay ops never touch CUDA buffers; accept them so an append
+        // pipeline does not trip the CUDA-order validation.
+        else if (op == "append" || op == "getAppendValue") continue;
         else { error = "Invalid CUDA pipeline order or unsupported op: " + op; return false; }
     }
     return true;
