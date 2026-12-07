@@ -365,10 +365,12 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
   - `common/transfer/hixl/` owns the explicit FabricMem and BufferPool paths independently of the legacy RH2D manager.
     BufferPool uses local copies without creating a client engine only for objects accessible via the bound SHM channel.
     Only HIXL transfers use the engine's configured internal relay pool. Each Worker FabricMem
-    arena is registered on all configured engines by default. With `ascend_fabric_mem_register_owner_only`,
-    each arena registers only on its allocating device; standalone and aggregated `ShmUnit`s carry that logical
-    device ID. The client groups HIXL object descriptors by the
-    endpoint returned by the data Worker, not the Worker address. A client pool runs one synchronous plugin call per
+    arena registers only on its allocating device by default; standalone and aggregated `ShmUnit`s carry that logical
+    device ID. Set `ascend_fabric_mem_register_owner_only=false` to register on all configured engines instead.
+    FabricMem engines enable AICPU unfold by default: clients read `DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD`,
+    while workers use the `hixl_fabric_mem_enable_aicpu_unfold` startup flag.
+    The client groups HIXL object descriptors by the endpoint returned by the data Worker, not the Worker address.
+    A client pool runs one synchronous plugin call per
     target engine group. Owner-only FabricMem uses the arena owner, while shared registration and BufferPool
     select by the client's physical device ID. MultiCreate, Worker batch Get and bound SDK Get index ranges into
     per-response engine tables; MultiPublish follows confirmation from all write groups.

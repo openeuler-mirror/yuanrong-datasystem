@@ -21,6 +21,7 @@ struct HixlSession {
 
 inline bool WorkerHixlRequested() { return UsesHixl(WorkerAscendType()); }
 Status ReadClientAscendConfig(AscendTransferType &requested, std::optional<HixlOptions> &options);
+Status ReadWorkerHixlConfig(AscendTransferType type, const std::string &ip, uint64_t capacityMiB, HixlOptions &out);
 Status ResolveDeviceTransfer(AscendTransferType requested, AscendTransferType workerType, bool usesNpu,
                              int32_t device, AscendTransferType &active);
 Status ClientPhysicalDevice(int32_t logicalDevice, int32_t &physicalDevice);
