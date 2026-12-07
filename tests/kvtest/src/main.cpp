@@ -519,10 +519,36 @@ static int RunServerMode(const Config &cfg)
         SLOG_INFO("速率段(reader): cacheGetOrFill_hit=命中, cacheGetOrFill_miss=未命中, "
                   << "cacheExist=未命中Exist检查, cacheSetFill=未命中回填Set");
         SLOG_INFO("队列段: out_q/in_q=notify出/入队深度, dropped=队列满丢弃, "
-                  << "suppressed=生产者抑制, peer_cooldown_skipped/probe_skipped=peer冷却/探测跳过");
+                  << "suppressed=生产者抑制, peer_cooldown_skipped/probe_skipped=peer冷却/探测跳过, "
+                  << "cooling_peers=当前冷却窗口内的peer数(append流选reader/裁判时跳过它们)");
         SLOG_INFO("缓存段: pool=writer池大小, read_pool=reader池大小, "
                   << "max_seen=最大版本数(NX模式为0), hit_rate=窗口命中率, "
                   << "qps=当前目标QPS(动态QPS时)");
+    }
+
+    // Append relay flow (docs/append-flow-design.md §6): explain the periodic
+    // INFO line once at startup so the metrics are self-describing in run.log.
+    // Printed for writer, reader and hybrid — each emits a subset of these
+    // counters.
+    if (cfg.appendFlowEnabled) {
+        SLOG_INFO("==== append 接力流日志字段说明 ====");
+        SLOG_INFO("数据面(/s,有延迟分位): setStringView=本机writer写keyA(KVClient::Set), "
+                  << "getBuffer=本机reader收到set-notify后读keyA(GetBuffer), "
+                  << "append=reader读后向keyB追加suffix_size后缀(KVClient::Append, PR#2732), "
+                  << "getAppendValue=judge收齐回音后对keyB聚合读并校验段数/段身份/内容(GetAppendValue)");
+        SLOG_INFO("屏障级(/s,事件计数,延迟恒0): append_barrier_created=本机被指为裁判建屏障的轮数, "
+                  << "fanout_triggered/fail_triggered/timeout_triggered=屏障三类触发"
+                  << "(收齐fanout个成功回音/失败回音使fanout不可达/超时兜底), "
+                  << "append_echo_failed=reader的get或append失败后发出的失败回音, "
+                  << "append_echo_dropped=早于set-notify到达或屏障已消费的回音(丢弃不计), "
+                  << "append_segments=每轮聚合读校验出的append段数(CSV中value列=total/S)");
+        SLOG_INFO("节奏核对: 1个setStringView(一轮keyA) 对 notify_count个getBuffer+append(reader侧) "
+                  << "对 1个getAppendValue(judge侧聚合读); append_barrier_created应约等于本机"
+                  << "setStringView速率(裁判按轮均匀轮转), 明显偏高偏低=指派或回音链路异常; "
+                  << "timeout_triggered占比高=成败回音丢失, 从notify dropped/cooldown计数排查");
+        SLOG_INFO("队列段: out_q/in_q=notify出/入队深度, dropped=队列满丢弃, "
+                  << "suppressed=生产者抑制, peer_cooldown_skipped/probe_skipped=peer冷却/探测跳过, "
+                  << "cooling_peers=当前冷却窗口内的peer数(append流选reader/裁判时跳过它们)");
     }
 
     ControlServer server(cfg, client, metrics, gRunning);
@@ -541,7 +567,10 @@ static int RunServerMode(const Config &cfg)
     }
 
     std::unique_ptr<KVWorker> worker;
-    if (cfg.role == "writer") {
+    // Hybrid (docs/append-flow-design.md §2) runs the full KVWorker like a
+    // writer; the NotifyDispatcher's barrier is armed and judge duty is
+    // decided per set-notify (aggregator_instance_id), not here.
+    if (cfg.role == "writer" || cfg.role == "hybrid") {
         worker = std::make_unique<KVWorker>(cfg, client, metrics);
         // Set the worker before Start (warmup) so that notify broadcasts that
         // arrive during warmup route to worker_->OnUpdateVersion instead of
@@ -596,10 +625,12 @@ static int RunServerMode(const Config &cfg)
         // Queue depths and notify loss
         size_t notifyOutQ = 0, notifyInQ = 0;
         uint64_t notifySuppressed = 0, notifyDropped = 0;
+        size_t coolingPeers = 0;
         PeerNotifySkipCounts peerSkipped;
         if (worker) {
             notifyOutQ = worker->NotifyQueueSize();
             notifySuppressed = worker->NotifySuppressedCount();
+            coolingPeers = worker->NotifyCoolingPeerCount();
             peerSkipped = worker->NotifyPeerSkipCounts();
         }
         notifyInQ = server.NotifyQueueSize();
@@ -617,7 +648,8 @@ static int RunServerMode(const Config &cfg)
                       << " (producer skipped fan-out) dropped=" << notifyDropped
                       << " (queue bound hit) peer_cooldown_skipped=" << peerSkipped.cooldown
                       << " peer_probe_skipped=" << peerSkipped.recoveryProbe
-                      << " (per-target ordinary notify) — receivers see less load than configured");
+                      << " (per-target ordinary notify) now_cooling_peers=" << coolingPeers
+                      << " — receivers see less load than configured");
         }
 
         SLOG_INFO("[" << rates << "] "
@@ -625,7 +657,8 @@ static int RunServerMode(const Config &cfg)
                       << ", dropped=" << notifyDropped
                       << ", suppressed=" << notifySuppressed
                       << ", peer_cooldown_skipped=" << peerSkipped.cooldown
-                      << ", peer_probe_skipped=" << peerSkipped.recoveryProbe << "]"
+                      << ", peer_probe_skipped=" << peerSkipped.recoveryProbe
+                      << ", cooling_peers=" << coolingPeers << "]"
                       << (cacheMode ? (" [pool=" + std::to_string(worker ? worker->CurrentPoolSize() : 0)
                                        + ", read_pool=" + std::to_string(cacheReader ? cacheReader->KeyPoolSize()
                                                                                    : (worker ? worker->KeyPoolSize() : 0))

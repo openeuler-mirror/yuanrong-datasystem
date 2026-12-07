@@ -45,6 +45,17 @@ KVWorker::~KVWorker() { Stop(); }
 void KVWorker::Start() {
     running_ = true;
 
+    // Append relay readiness gate (docs/append-flow-design.md §8): hold the
+    // set fan-out until every notify target answers a ping. Without it a
+    // startup-staggered deployment fails its first notify round, and the
+    // per-peer cooldown then silently drops the whole fan-out — the relay
+    // degrades to set-only load (getBuffer=0) with nothing but skip
+    // counters to hint at it. Legacy configs without append_done keep the
+    // old immediate-start behavior.
+    if (cfg_.appendFlowEnabled) {
+        WaitForPeersReady();
+    }
+
     // Spawn the warmup Set producer first. Keys enter the local (and remote)
     // key pool only after their Set completes, so the pipeline (Get) never
     // samples a key the warmup has not set yet — no backfill race with the
@@ -89,6 +100,123 @@ void KVWorker::Start() {
     for (int i = 0; i < cfg_.numThreads; i++) {
         threads_.emplace_back(&KVWorker::PipelineLoop, this, i);
     }
+}
+
+// Append relay readiness gate (docs/append-flow-design.md §8). Blocking, runs
+// in the caller of Start() (main); the control server is already listening at
+// this point, so this instance is itself pingable while it waits. Exits early
+// on RequestStop/Stop (running_) — at most one round barrier (5s) plus one
+// retry delay after a stop request.
+void KVWorker::WaitForPeersReady() {
+    // Resolve the full notify-target set: hybrid pings cfg_.peers (every
+    // other instance) — the round's judge is picked from those same peers, so
+    // the gate already covers every possible notify target.
+    struct PeerAddr { std::string host; int port; };
+    std::vector<PeerAddr> targets;
+    auto addAddr = [&targets](const std::string &peerUrl) {
+        std::string hostPort = peerUrl;
+        if (hostPort.size() > 7 && hostPort.compare(0, 7, "http://") == 0) {
+            hostPort = hostPort.substr(7);
+        }
+        auto colonPos = hostPort.find(':');
+        if (colonPos == std::string::npos) return;
+        try {
+            PeerAddr addr{hostPort.substr(0, colonPos),
+                          std::stoi(hostPort.substr(colonPos + 1))};
+            for (const auto &t : targets) {
+                if (t.host == addr.host && t.port == addr.port) return;
+            }
+            targets.push_back(std::move(addr));
+        } catch (...) { return; }
+    };
+    for (const auto &peer : cfg_.peers) addAddr(peer);
+    if (targets.empty()) return;
+
+    constexpr auto kGateDeadline = std::chrono::seconds(120);
+    constexpr auto kGateRoundCap = std::chrono::seconds(5);
+    constexpr auto kGateRetryDelay = std::chrono::seconds(2);
+    constexpr auto kGatePollInterval = std::chrono::milliseconds(100);
+
+    const auto start = std::chrono::steady_clock::now();
+    SLOG_INFO("Readiness gate: pinging " << targets.size() << " peers (deadline "
+              << kGateDeadline.count() << "s) before the append relay flow starts");
+
+    // Shared pointers keep the task state alive for a probe that outlives
+    // its round (slow RPC, stopped pool): the gate reads snapshots between
+    // rounds only, so a late write is harmless.
+    auto reachable = std::make_shared<std::vector<char>>(targets.size(), 0);
+    const int sender = cfg_.instanceId;
+    size_t okCount = 0;
+    int rounds = 0;
+    while (running_.load()) {
+        std::vector<size_t> todo;
+        for (size_t i = 0; i < targets.size(); i++) {
+            if ((*reachable)[i] == 0) todo.push_back(i);
+        }
+        if (todo.empty()) break;
+
+        rounds++;
+        // Parallel round on the notify pool: the sync ping RPC (2s timeout)
+        // costs one round even for a fully unstarted cluster, not
+        // targets x 2s of serial timeouts.
+        auto pending = std::make_shared<std::atomic<size_t>>(todo.size());
+        for (size_t idx : todo) {
+            notifyPool_.Submit([this, reachable, pending, idx, sender,
+                                h = targets[idx].host, p = targets[idx].port]() {
+                if (peerClient_->Notify(h, p, /*action=*/"ping", sender,
+                                         /*keys=*/{}, /*size=*/0, /*version=*/0)) {
+                    (*reachable)[idx] = 1;
+                }
+                pending->fetch_sub(1, std::memory_order_relaxed);
+            });
+        }
+        // Round barrier, capped: a stopped pool (Submit dropped the task,
+        // pending never drains) or a shutdown must not hang the gate.
+        const auto roundDeadline = std::chrono::steady_clock::now() + kGateRoundCap;
+        while (pending->load(std::memory_order_relaxed) > 0) {
+            if (!running_.load()) break;
+            if (std::chrono::steady_clock::now() >= roundDeadline) break;
+            kvtest::sleep_for(kGatePollInterval);
+        }
+
+        okCount = 0;
+        for (const auto r : *reachable) okCount += r != 0;
+        if (okCount == targets.size()) {
+            const auto secs = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - start).count();
+            SLOG_INFO("Readiness gate passed: all " << targets.size()
+                      << " peers reachable (" << secs << "s, " << rounds << " rounds)");
+            return;
+        }
+        if (std::chrono::steady_clock::now() - start + kGateRetryDelay >= kGateDeadline) break;
+        SLOG_INFO("Readiness gate: " << okCount << "/" << targets.size()
+                  << " peers reachable after round " << rounds << ", retrying in "
+                  << kGateRetryDelay.count() << "s");
+        kvtest::sleep_for(kGateRetryDelay);
+    }
+
+    // Deadline (or shutdown) with targets still missing. Start anyway — the
+    // relay already tolerates missing readers via barrier timeout_ms; the
+    // gate's job is to make the gap visible, not to police it.
+    okCount = 0;
+    std::string failed;
+    for (size_t i = 0; i < targets.size(); i++) {
+        if ((*reachable)[i] != 0) {
+            okCount++;
+            continue;
+        }
+        if (!failed.empty()) failed += ", ";
+        failed += targets[i].host + ":" + std::to_string(targets[i].port);
+    }
+    if (!running_.load()) {
+        SLOG_WARN("Readiness gate aborted by shutdown: " << okCount << "/"
+                  << targets.size() << " peers reachable");
+        return;
+    }
+    SLOG_WARN("Readiness gate timed out after " << kGateDeadline.count() << "s: " << okCount
+              << "/" << targets.size() << " peers reachable; unreachable: [" << failed
+              << "]. Starting anyway — check those pods / config addresses; "
+              "fan-out to them is dropped and their relay rounds never fire");
 }
 
 void KVWorker::WarmupSet(const std::vector<std::string> &keys) {
@@ -421,30 +549,113 @@ void KVWorker::NotifyPeers(const std::vector<std::string> &keys, uint64_t size, 
     // notify_count.
     int count = (cfg_.keyPoolSize > 0) ? total : std::min(cfg_.notifyCount, total);
 
-    // Fisher-Yates partial shuffle (cache mode: count == total, full shuffle).
+    // Skip peers inside a notify-cooldown window when sampling the append
+    // relay's readers/judge (docs/append-flow-design.md §8): a notify to them
+    // is dropped at the sender anyway, and a still-counted but unreachable
+    // reader keeps the barrier from ever reaching participants — every key
+    // then waits out the full timeout (fanout_triggered drops to 0). Peers
+    // whose cooldown EXPIRED stay selectable: the notification to them is the
+    // recovery probe, so a recovered pod rejoins the rotation on its own.
+    // Cache mode (full broadcast) and legacy configs keep the old behavior.
+    std::set<std::string> coolingPeers;
+    if (cfg_.appendFlowEnabled && cfg_.keyPoolSize == 0) {
+        for (const auto &c : peerClient_->CoolingPeers()) coolingPeers.insert(c);
+    }
+    auto isCooling = [&coolingPeers](const std::string &hostPort) {
+        return !coolingPeers.empty() && coolingPeers.count(hostPort) > 0;
+    };
+
+    // Fisher-Yates full shuffle. The tail beyond `count` MUST be randomized
+    // as well: the round's judge is picked from the peers left after the
+    // reader scan (indices[scanned..total-1], first resolvable peer), and
+    // shuffling only the first `count` slots leaves that tail in original
+    // order — the judge duty then never rotates and concentrates on the fixed
+    // peers right after the sampled readers (observed live as
+    // append_barrier_created ≈ 6x the per-instance share).
+    // Reader sampling (indices[0..count-1]) keeps its uniform
+    // without-replacement distribution under a full shuffle; cache mode
+    // (count == total) is unchanged either way.
     std::vector<int> indices(total);
     std::iota(indices.begin(), indices.end(), 0);
     std::mt19937 rng(std::random_device{}());
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < total; i++) {
         std::uniform_int_distribution<int> dist(i, total - 1);
         std::swap(indices[i], indices[dist(rng)]);
     }
 
-    // Resolve peer addresses
+    // Resolve peer addresses. The scan continues past `count` entries so a
+    // skipped (cooling or malformed) peer is backfilled from the shuffle's
+    // tail — the round still notifies notify_count readers when enough
+    // healthy peers exist. `scanned` marks how far the reader scan got: every
+    // reader candidate lives in indices[0..scanned-1], so the judge scan below
+    // starts there and can never pick a reader that was already notified.
     struct PeerAddr { std::string host; int port; };
     std::vector<PeerAddr> targets;
     targets.reserve(count);
-    for (int i = 0; i < count; i++) {
-        std::string hostPort = cfg_.peers[indices[i]];
+    int scanned = 0;
+    for (; scanned < total && static_cast<int>(targets.size()) < count; scanned++) {
+        std::string hostPort = cfg_.peers[indices[scanned]];
         if (hostPort.size() > 7 && hostPort.compare(0, 7, "http://") == 0) {
             hostPort = hostPort.substr(7);
         }
+        if (isCooling(hostPort)) continue;
         auto colonPos = hostPort.find(':');
         if (colonPos == std::string::npos) continue;
         try {
             targets.push_back({hostPort.substr(0, colonPos),
                               std::stoi(hostPort.substr(colonPos + 1))});
         } catch (...) { continue; }
+    }
+
+    // Append relay (docs/append-flow-design.md §3.2): the relay fields ride on
+    // the set-notify. participants = the reader targets actually resolved
+    // this round (validated batch_keys_count=1, so keys[0] is the round's keyA)
+    // — with cooldown filtering this is the HEALTHY reader count, so the
+    // barrier matches what can actually echo. All-empty extra keeps the wire
+    // byte-identical for legacy deployments. Empty targets (every candidate
+    // cooling/unresolvable) skips the relay fields entirely: participants=0
+    // would make the judge's fallback pin the barrier to the wrong count.
+    NotifyFields extra;
+    if (cfg_.appendFlowEnabled && !targets.empty()) {
+        extra.appendKey = keys[0] + "_apd";
+        if (cfg_.appendParam.suffixSize > 0) {
+            extra.suffixSize = cfg_.appendParam.suffixSize;
+        }
+        extra.participants = static_cast<uint32_t>(targets.size());
+        if (cfg_.role == "hybrid") {
+            // Hybrid (§2): pick this round's judge from the peers NOT sampled
+            // as readers — indices[scanned..total-1] of the same shuffle, so
+            // the judge duty rotates uniformly-random across rounds. The
+            // judge joins the fan-out without a notify_count slot and is
+            // addressed by instance_id in the notify.
+            for (int i = scanned; i < total; i++) {
+                std::string hostPort = cfg_.peers[indices[i]];
+                if (hostPort.size() > 7 && hostPort.compare(0, 7, "http://") == 0) {
+                    hostPort = hostPort.substr(7);
+                }
+                if (isCooling(hostPort)) continue;
+                auto colonPos = hostPort.find(':');
+                if (colonPos == std::string::npos) continue;
+                PeerAddr addr;
+                try {
+                    addr = {hostPort.substr(0, colonPos),
+                            std::stoi(hostPort.substr(colonPos + 1))};
+                } catch (...) { continue; }
+                // Must resolve to a nodes entry — readers address the judge
+                // back by instance_id, an unlisted peer cannot be named.
+                // id 0 is a legal assignment (gen-config numbers from 0).
+                const int judgeId = FindInstanceId(cfg_.nodes, addr.host, addr.port);
+                if (judgeId < 0) continue;
+                extra.hasAggregatorId = true;
+                extra.aggregatorId = static_cast<uint32_t>(judgeId);
+                targets.push_back(addr);
+                break;
+            }
+            if (!extra.hasAggregatorId) {
+                SLOG_WARN("Hybrid round without a judge: no unselected non-cooling peer "
+                          "resolves to a nodes entry, keyB=" << extra.appendKey);
+            }
+        }
     }
 
     int sender = cfg_.instanceId;
@@ -455,20 +666,22 @@ void KVWorker::NotifyPeers(const std::vector<std::string> &keys, uint64_t size, 
         // In bazel mode the pool worker is a bthread — kvtest::sleep_for
         // yields it so the inter-notify gap doesn't hold a pthread worker.
         int intervalUs = cfg_.notifyIntervalUs;
-        notifyPool_.Submit([this, targets = std::move(targets), keys, sender, size, intervalUs, version]() {
+        notifyPool_.Submit([this, targets = std::move(targets), keys, sender, size, intervalUs,
+                            version, extra]() {
             for (size_t i = 0; i < targets.size(); i++) {
                 if (i > 0) {
                     kvtest::sleep_for(std::chrono::microseconds(intervalUs));
                 }
                 peerClient_->Notify(targets[i].host, targets[i].port,
-                                     /*action=*/"", sender, keys, size, version);
+                                     /*action=*/"", sender, keys, size, version, extra);
             }
         });
     } else {
         // Parallel: fire-and-forget via thread pool
         for (auto &t : targets) {
-            notifyPool_.Submit([this, h = t.host, p = t.port, keys, sender, size, version]() {
-                peerClient_->Notify(h, p, /*action=*/"", sender, keys, size, version);
+            notifyPool_.Submit([this, h = t.host, p = t.port, keys, sender, size, version,
+                                extra]() {
+                peerClient_->Notify(h, p, /*action=*/"", sender, keys, size, version, extra);
             });
         }
     }

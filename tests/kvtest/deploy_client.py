@@ -411,7 +411,13 @@ class Deployer:
                 for n in self.nodes if n['instance_id'] != my_id]
 
     def build_node_overrides(self, node):
-        override_keys = ('role', 'pipeline', 'notify_pipeline', 'listen_port', 'cuda', 'numa_node')
+        # notify_pipeline 不在覆盖列表：gen-config 生成的所有 node 的
+        # notify_pipeline 与 config 模板同源同值（都来自 --notify-pipeline），
+        # 覆盖没有意义；而 webui 链路用户在 client config 里显式配置的
+        # notify_pipeline（如 getBuffer+append 接力流）会被旧 deploy.json
+        # node 的固定值覆盖丢失。pipeline/role 保留：gen-config 为
+        # writer/reader 生成 per-node 差异值，覆盖是特性。
+        override_keys = ('role', 'pipeline', 'listen_port', 'cuda', 'numa_node')
         return {k: v for k, v in node.items() if k in override_keys}
 
     def generate_config(self, node):
@@ -1601,7 +1607,9 @@ def _build_config(mode, args):
         writer_pipeline = _parse_pipeline(args.pipeline)
         notify_pipeline = _parse_pipeline(args.notify_pipeline)
         cfg['listen_port'] = 9000
-        cfg['role'] = 'writer'
+        # Hybrid mode (docs/append-flow-design.md §2): the shared template
+        # says hybrid too; per-node role overrides land the same value anyway.
+        cfg['role'] = 'hybrid' if args.role_mode == 'hybrid' else 'writer'
         cfg['pipeline'] = writer_pipeline
         cfg['notify_pipeline'] = notify_pipeline
         cfg['notify_count'] = args.notify_count
@@ -1622,6 +1630,39 @@ def _build_config(mode, args):
             }
             if args.mget_pending_queue_max > 0:
                 cfg['mget_size_distribution']['pending_queue_max'] = args.mget_pending_queue_max
+        # Append relay flow (docs/append-flow-design.md §5.1/§5.4). Engaged
+        # only when an append option or --role-mode hybrid is set; all-default
+        # runs emit nothing, so generated configs stay byte-identical to the
+        # legacy output. Both blocks are shared-template fields: every
+        # instance parses them, each role takes what it needs.
+        append_engaged = (args.append_suffix_size
+                          or args.append_fanout > 0
+                          or args.append_initial_capacity_bytes > 0
+                          or args.append_max_total_size_bytes > 0
+                          or args.role_mode == 'hybrid')
+        if mode == 'pipeline' and append_engaged:
+            append_param = {}
+            if args.append_suffix_size:
+                append_param['suffix_size'] = args.append_suffix_size
+            if args.append_initial_capacity_bytes > 0:
+                append_param['initial_capacity_bytes'] = args.append_initial_capacity_bytes
+            if args.append_max_total_size_bytes > 0:
+                append_param['max_total_size_bytes'] = args.append_max_total_size_bytes
+            if append_param:
+                cfg['append_param'] = append_param
+            # append_done only when a barrier consumer exists. fanout unset
+            # (0) means the strict barrier: the binary resolves it to each
+            # round's actual participants. Hybrid always has barrier
+            # consumers (every instance takes judge turns). An all-writer
+            # deployment (writer count left at its all-nodes default) carrying
+            # append options is the implicit-hybrid shape (docs §2.2): the
+            # binary promotes it at load time, so the block must be generated
+            # for it too.
+            implicit_hybrid = (args.writer_count is None)
+            if args.role_mode == 'hybrid' or implicit_hybrid:
+                cfg['append_done'] = {'timeout_ms': args.append_timeout_ms}
+                if args.append_fanout > 0:
+                    cfg['append_done']['fanout'] = args.append_fanout
         if mode == 'cache':
             cfg['key_pool_size'] = args.key_pool_size
             cfg['set_param'] = {'ttl_second': args.ttl if args.ttl > 0 else 3600}
@@ -1654,6 +1695,25 @@ def cmd_gen_config(args):
         if args.key_pool_size <= 0:
             log_error('ERROR: --key-pool-size is required for cache mode')
             sys.exit(1)
+    # Append relay flow engagement (docs/append-flow-design.md §5.2/§5.4).
+    # Cross-field rules that need the node count run after discovery below.
+    append_engaged = (args.append_suffix_size
+                      or args.append_fanout > 0
+                      or args.append_initial_capacity_bytes > 0
+                      or args.append_max_total_size_bytes > 0
+                      or args.role_mode == 'hybrid')
+    if append_engaged and mode != 'pipeline':
+        log_error('ERROR: append relay flow options require -m pipeline')
+        sys.exit(1)
+    # Hybrid mode (docs/append-flow-design.md §2): every instance is
+    # writer + reader + rotating judge, so a partial --writer-count
+    # contradicts the layout. Mirrors the binary's startup checks so a broken
+    # invocation fails at gen time.
+    if args.role_mode == 'hybrid':
+        if args.writer_count is not None:
+            log_error('ERROR: --role-mode hybrid requires every instance to be a '
+                      'writer (omit --writer-count)')
+            sys.exit(1)
 
     # --- Node discovery ---
     if args.prefixes:
@@ -1680,7 +1740,8 @@ def cmd_gen_config(args):
         writer_indices = set()
         if mode != 'benchmark':
             sorted_nodes = sorted(node_pods.keys())
-            pod_queues = {n: list(node_pods[n]) for n in sorted_nodes}
+            pod_queues = {n: [i for i in node_pods[n]]
+                          for n in sorted_nodes}
             assigned = 0
             while assigned < writer_count:
                 for node in sorted_nodes:
@@ -1704,9 +1765,14 @@ def cmd_gen_config(args):
                 'host_ip': pod.get('host_ip', ''),  # node InternalIP for HOST_IP env
                 'instance_id': i,
                 'role': 'writer' if is_writer else 'reader',
-                'pipeline': writer_pipeline if is_writer else notify_pipeline,
-                'notify_pipeline': notify_pipeline,
             }
+            if args.role_mode == 'hybrid':
+                # Every pod: writer + reader + rotating judge. writer_count is
+                # the full node count here (validated above), so the pipeline
+                # assignment above already gave everyone the writer pipeline.
+                node['role'] = 'hybrid'
+            node['pipeline'] = writer_pipeline if is_writer else notify_pipeline
+            node['notify_pipeline'] = notify_pipeline
             if args.batch_keys_count > 1:
                 node['batch_keys_count'] = args.batch_keys_count
             nodes.append(node)
@@ -1731,6 +1797,8 @@ def cmd_gen_config(args):
 
             writer_pipeline = _parse_pipeline(args.pipeline)
             notify_pipeline = _parse_pipeline(args.notify_pipeline)
+            # Same role layout as the kubectl branch: first --writer-count
+            # writers, rest readers.
             for i, node in enumerate(nodes):
                 is_writer = i in writer_indices
                 node['role'] = 'writer' if is_writer else 'reader'
@@ -1738,6 +1806,76 @@ def cmd_gen_config(args):
                 node['notify_pipeline'] = notify_pipeline
                 if args.batch_keys_count > 1:
                     node['batch_keys_count'] = args.batch_keys_count
+                if args.role_mode == 'hybrid':
+                    # Every node: writer + reader + rotating judge (writer_count
+                    # is the full node count here, so everyone already carries
+                    # the writer pipeline from the branch above).
+                    node['role'] = 'hybrid'
+
+    # --- Append relay flow cross-field validation ---
+    # Needs the resolved node list and writer_count (both set above for
+    # pipeline mode); mirrors the binary's startup checks (docs §5.2) so a
+    # broken invocation fails at gen time instead of at first start.
+    # The binary derives appendFlowEnabled from notify_pipeline containing
+    # 'append', so that trigger is mirrored here too — not just the explicit
+    # --append-* options. Otherwise an all-writer deployment generated with
+    # --notify-pipeline getBuffer,append (no --writer-count, default = all
+    # writers, no --append-* options) would sail through gen-config and die
+    # at first start with "requires at least 2 worker-readers, got 0".
+    append_pipeline = (mode == 'pipeline' and 'append' in notify_pipeline)
+    if append_engaged or append_pipeline:
+        # Implicit hybrid (docs §2.2): an all-writer deployment with append
+        # options gets an append_done block generated above, and the binary
+        # promotes it to hybrid at load time — apply the hybrid rules here so
+        # the shapes match on both sides.
+        append_opts = (args.append_fanout > 0 or args.append_suffix_size
+                       or args.append_initial_capacity_bytes > 0
+                       or args.append_max_total_size_bytes > 0)
+        implicit_hybrid = (mode == 'pipeline' and args.role_mode == 'static'
+                           and args.writer_count is None
+                           and append_opts)
+        if args.role_mode == 'hybrid' or implicit_hybrid:
+            # Hybrid (docs §2): >= 4 instances (1 writer + >= 2 readers + 1
+            # judge), notify_count leaves a judge slot, fanout caps at the
+            # reader pool = every OTHER instance.
+            if len(nodes) < 4:
+                log_error(f'ERROR: hybrid deployment needs >= 4 nodes (1 writer + '
+                          f'>=2 readers + 1 judge), got {len(nodes)}')
+                sys.exit(1)
+            if args.notify_count > len(nodes) - 2:
+                log_error(f'ERROR: --notify-count ({args.notify_count}) must leave a '
+                          f'judge slot: <= nodes-2 = {len(nodes) - 2}')
+                sys.exit(1)
+            if args.append_fanout > 0 and not 2 <= args.append_fanout <= len(nodes) - 1:
+                log_error(f'ERROR: --append-fanout ({args.append_fanout}) must be '
+                          f'2..{len(nodes) - 1} (every other instance is a reader)')
+                sys.exit(1)
+            if implicit_hybrid:
+                log_info('  note: all-writer deployment + append options = implicit '
+                         'hybrid; the binary promotes role=writer to hybrid at load '
+                         'time (docs §2.2). Use --role-mode hybrid for explicit '
+                         'semantics.')
+        elif (mode == 'pipeline' and writer_count == len(nodes)):
+            # All-writer + append relay WITHOUT barrier options: the pure
+            # append load test (readers run get+append, echoes have no
+            # target, no aggregate read). Reader pool = every instance, so
+            # the reader-quota check does not apply.
+            log_info('  note: all-writer + append relay without append_done options: '
+                     'pure append load test (no barrier, no aggregate read)')
+        else:
+            reader_count = len(nodes) - writer_count
+            if reader_count < 2:
+                log_error(f'ERROR: --writer-count ({writer_count}) '
+                          f'must leave >= 2 readers out of {len(nodes)} nodes')
+                sys.exit(1)
+            if args.append_fanout > 0 and not 2 <= args.append_fanout <= reader_count:
+                log_error(f'ERROR: --append-fanout ({args.append_fanout}) must be 2..{reader_count} '
+                          '(the worker-reader count)')
+                sys.exit(1)
+        if 'append' not in notify_pipeline:
+            log_error("ERROR: append relay flow requires --notify-pipeline containing 'append' "
+                      '(e.g. getBuffer,append)')
+            sys.exit(1)
 
     deploy = _build_deploy_config(args, transport, nodes)
     cfg = _build_config(mode, args)
@@ -1973,6 +2111,32 @@ def _add_gen_config_args(p):
     p.add_argument('--verify-fail-op', action='store_true',
                    help='Verify failure fails the op (counts as Fail). '
                         'Default: only verify_fail counter + warn log')
+    # Append relay flow (pipeline mode; docs/append-flow-design.md §5.4)
+    p.add_argument('--role-mode', choices=['static', 'hybrid'], default='static',
+                   help='Role layout. static (default): writer/reader split by '
+                        '--writer-count; an all-writer deployment with append '
+                        'options is promoted to hybrid at load time (implicit '
+                        'hybrid, docs §2.2). hybrid: every instance gets '
+                        'role=hybrid (writer + reader + rotating judge); the '
+                        'round\'s writer names the judge in the set-notify. '
+                        'hybrid requires --notify-pipeline containing append')
+    p.add_argument('--append-suffix-size', default='',
+                   help='Per-reader append segment size S, written to '
+                        'append_param.suffix_size, e.g. "64KB" (default: empty = '
+                        'the notify size, i.e. data_sizes[0])')
+    p.add_argument('--append-fanout', type=int, default=0,
+                   help='Success echoes needed before the aggregate Get, written '
+                        'to append_done.fanout (default: 0 = strict barrier: every '
+                        'notified reader). Must be 2..worker-reader count')
+    p.add_argument('--append-timeout-ms', type=int, default=2000,
+                   help='Barrier deadline in ms, written to append_done.timeout_ms '
+                        '(default: 2000)')
+    p.add_argument('--append-initial-capacity-bytes', type=int, default=0,
+                   help='append_param.initial_capacity_bytes passthrough '
+                        '(default: 0 = SDK default policy)')
+    p.add_argument('--append-max-total-size-bytes', type=int, default=0,
+                   help='append_param.max_total_size_bytes passthrough '
+                        '(default: 0 = SDK built-in 256GiB cap)')
 
 
 def main():
@@ -2032,6 +2196,11 @@ def main():
                    help='Max seconds to wait for a kvtest client to become '
                         'ready after launch (default: 5). The launcher polls '
                         'TCP connect on the HTTP control port.')
+    p.add_argument('--enable-procmon', action='store_true', default=False,
+                   dest='enable_procmon',
+                   help='Upload procmon.py and sample CPU/memory of each client '
+                        'process into resource_monitor.csv (default: disabled). '
+                        'Overrides deploy.json enable_procmon.')
 
     # stop
     p = sub.add_parser('stop', help='Stop all instances (launcher stop: SIGTERM -> SIGKILL)',
@@ -2121,6 +2290,10 @@ def main():
     if args.command in ('start', 'deploy'):
         deployer.jemalloc_prof_conf = args.jemalloc_prof_conf
         deployer.start_timeout = getattr(args, 'start_timeout', 5)
+        # --enable-procmon 覆盖 deploy.json 的 enable_procmon（默认 False），
+        # install 阶段借此决定是否上传 procmon.py，start 阶段据此 attach 采样。
+        if getattr(args, 'enable_procmon', False):
+            deployer.enable_procmon = True
         if args.jemalloc_prof_conf is not None:
             try:
                 normalize_jemalloc_prof_conf(args.jemalloc_prof_conf, 'logs', 0)
@@ -2133,7 +2306,11 @@ def main():
         if not deployer.do_start(keep_remote_config=getattr(args, 'keep_remote_config', False)):
             sys.exit(1)
     elif args.command == 'deploy':
-        deployer.do_deploy()
+        # 与 install/start 分支一致：部署失败必须以非零退出，否则编排层
+        # （run_all_case / webui schedule_test）无法凭退出码判定部署失败。
+        # do_deploy 内部仍保留"部分 install 失败不阻塞好节点启动"的行为。
+        if not deployer.do_deploy():
+            sys.exit(1)
         duration = parse_duration(deployer.deploy.get('duration', '0'))
         if duration > 0:
             deployer.do_run(duration)

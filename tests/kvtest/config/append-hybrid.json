@@ -1,0 +1,32 @@
+{
+  "mode": "pipeline",
+  "etcd_address": "127.0.0.1:2379",
+  "cluster_name": "",
+  "instance_id": 0,
+  "listen_port": 9000,
+  "role": "hybrid",
+  "pipeline": ["setStringView"],
+  "notify_pipeline": ["getBuffer", "append"],
+  "target_qps": 100,
+  "num_threads": 4,
+  "num_total_threads": 16,
+  "data_sizes": ["1MB"],
+  "nodes": [
+    { "host": "127.0.0.1", "port": 9000, "instance_id": 0, "role": "hybrid" },
+    { "host": "127.0.0.1", "port": 9001, "instance_id": 1, "role": "hybrid" },
+    { "host": "127.0.0.1", "port": 9002, "instance_id": 2, "role": "hybrid" },
+    { "host": "127.0.0.1", "port": 9003, "instance_id": 3, "role": "hybrid" }
+  ],
+  "connect_options": {
+    "connect_timeout_ms": 1000,
+    "request_timeout_ms": 20,
+    "enable_local_cache": false,
+    "data_placement_policy": "PREFERRED_SAME_NODE",
+    "fast_transport_mem_size": "512MB"
+  },
+  "set_param": { "ttl_second": 0 },
+  "append_param": { "suffix_size": "64KB" },
+  "append_done": { "fanout": 2, "timeout_ms": 2000 },
+  "notify_count": 2,
+  "metrics_interval_ms": 3000
+}

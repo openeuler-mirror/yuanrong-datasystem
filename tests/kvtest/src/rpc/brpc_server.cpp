@@ -53,7 +53,23 @@ public:
             auto *req = static_cast<const kvtest_control::NotifyReq *>(request);
             auto *resp = static_cast<kvtest_control::NotifyResp *>(response);
             std::vector<std::string> keys(req->keys().begin(), req->keys().end());
-            dispatcher_->DispatchNotify(req->action(), req->sender(), keys, req->size(), req->version());
+            // Append-relay fields (docs/append-flow-design.md §4): proto3
+            // optional — unset means "legacy notify" and leaves NotifyFields
+            // all-empty, identical to the httplib JSON path.
+            NotifyFields extra;
+            if (req->has_append_key()) extra.appendKey = req->append_key();
+            if (req->has_suffix_size()) extra.suffixSize = req->suffix_size();
+            if (req->has_participants()) extra.participants = req->participants();
+            if (req->has_aggregator_instance_id()) {
+                extra.hasAggregatorId = true;  // id 0 is a legal judge assignment
+                extra.aggregatorId = req->aggregator_instance_id();
+            }
+            if (req->has_ok()) {
+                extra.hasOk = true;
+                extra.ok = req->ok();
+            }
+            dispatcher_->DispatchNotify(req->action(), req->sender(), keys, req->size(),
+                                        req->version(), extra);
             resp->set_ok(true);
             resp->set_message("ok");
         } else if (name == kStats) {

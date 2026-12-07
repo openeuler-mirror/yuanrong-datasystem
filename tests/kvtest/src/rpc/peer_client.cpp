@@ -54,7 +54,7 @@ public:
 
     bool Notify(const std::string &host, int port, const std::string &action,
                 int sender, const std::vector<std::string> &keys, uint64_t size,
-                uint64_t version) override {
+                uint64_t version, const NotifyFields &extra) override {
         try {
             thread_local std::unordered_map<std::string,
                 std::unique_ptr<httplib::Client>> clientCache;
@@ -72,6 +72,16 @@ public:
             if (!keys.empty()) j["keys"] = keys;
             if (size > 0) j["size"] = size;
             if (version > 0) j["version"] = version;
+            // Append-relay extras: only serialize non-default values so the
+            // body stays byte-identical to the legacy format when unset.
+            if (!extra.appendKey.empty()) j["append_key"] = extra.appendKey;
+            if (extra.suffixSize > 0) j["suffix_size"] = extra.suffixSize;
+            if (extra.participants > 0) j["participants"] = extra.participants;
+            if (extra.hasOk) j["ok"] = extra.ok;
+            // Presence-flagged: id 0 is a legal judge assignment (gen-config
+            // numbers instance ids from 0), so the flag, not the value,
+            // decides serialization.
+            if (extra.hasAggregatorId) j["aggregator_instance_id"] = extra.aggregatorId;
             auto res = ref->Post("/notify", j.dump(), "application/json");
             return res && res->status == 200;
         } catch (...) {
@@ -106,25 +116,44 @@ public:
                 recoveryProbeSkipped_.load(std::memory_order_relaxed)};
     }
 
+    std::vector<std::string> CoolingPeers() const override {
+        std::vector<std::string> cooling;
+        std::lock_guard<kvtest::mutex> lock(mu_);
+        const auto now = Clock::now();
+        for (const auto &kv : peers_) {
+            // Expired cooldowns stay selectable (the next notify is the
+            // recovery probe); only peers still inside the backoff window
+            // are reported so writers stop sampling them.
+            if (kv.second.failureStreak > 0 && now < kv.second.nextProbeAt) {
+                cooling.push_back(kv.first);
+            }
+        }
+        return cooling;
+    }
+
     bool Notify(const std::string &host, int port, const std::string &action,
                 int sender, const std::vector<std::string> &keys, uint64_t size,
-                uint64_t version) override {
+                uint64_t version, const NotifyFields &extra) override {
         const std::string key = host + ":" + std::to_string(port);
         const bool warmupDone = action == "warmup_done";
+        // Readiness ping (docs/append-flow-design.md §8): bypasses the
+        // per-peer cooldown so every gate attempt is a real connect — the
+        // gate cannot tell "peer down" from "peer cooling down" otherwise.
+        const bool ping = action == "ping";
         ChannelLease lease;
         bool oneShot = false;
         bool ok = false;
         try {
             // Warmup completion gets a real attempt even if ordinary
             // notifications to this peer are cooling down.
-            lease = GetOrCreateChannel(host, port, key);
+            lease = GetOrCreateChannel(host, port, key, ping);
             if (warmupDone && !lease.channel) {
                 // Bypass a cached failed socket as well as the per-peer cooldown.
                 lease = {CreateChannel(host, port, "kvtest-peer-priority"), 0};
                 oneShot = true;
             }
             if (!lease.channel) {
-                if (!warmupDone) {
+                if (!warmupDone && !ping) {
                     if (lease.skipReason == SkipReason::Cooldown) {
                         cooldownSkipped_.fetch_add(1, std::memory_order_relaxed);
                     } else if (lease.skipReason == SkipReason::RecoveryProbe) {
@@ -140,6 +169,14 @@ public:
             *req.mutable_keys() = {keys.begin(), keys.end()};
             req.set_size(size);
             req.set_version(version);
+            // Append-relay extras: proto3 optional fields, set_* marks
+            // presence, so unset fields stay off the wire for legacy peers.
+            if (!extra.appendKey.empty()) req.set_append_key(extra.appendKey);
+            if (extra.suffixSize > 0) req.set_suffix_size(extra.suffixSize);
+            if (extra.participants > 0) req.set_participants(extra.participants);
+            if (extra.hasOk) req.set_ok(extra.ok);
+            // Presence-flagged (id 0 is a legal assignment, see header).
+            if (extra.hasAggregatorId) req.set_aggregator_instance_id(extra.aggregatorId);
 
             kvtest_control::NotifyResp resp;
             brpc::Controller cntl;
@@ -209,6 +246,11 @@ private:
         Clock::time_point nextProbeAt{};
         uint64_t generation = 0;
         unsigned failureStreak = 0;
+        // Failures since the last periodic WARN: a dead pod fails one probe
+        // per backoff window forever, and the dedup below would keep that
+        // fully silent. Every 10th failure re-emits one line so a persistently
+        // unreachable peer stays visible in run.log.
+        unsigned failLogStreak = 0;
         bool probeInFlight = false;
         bool warned = false;
     };
@@ -225,7 +267,8 @@ private:
         return chan;
     }
 
-    ChannelLease GetOrCreateChannel(const std::string &host, int port, const std::string &key) {
+    ChannelLease GetOrCreateChannel(const std::string &host, int port, const std::string &key,
+                                    bool forceProbe = false) {
         uint64_t generation;
         {
             std::unique_lock<kvtest::mutex> lock(mu_);
@@ -243,7 +286,13 @@ private:
                     }
                 } else {
                     if (peer.probeInFlight) return {nullptr, 0, SkipReason::RecoveryProbe};
-                    if (Clock::now() < peer.nextProbeAt) return {nullptr, 0, SkipReason::Cooldown};
+                    // forceProbe (readiness ping) skips the backoff window:
+                    // the gate owns its own retry cadence, and a successful
+                    // probe resets the cooldown state so the real fan-out
+                    // reuses the freshly published channel.
+                    if (!forceProbe && Clock::now() < peer.nextProbeAt) {
+                        return {nullptr, 0, SkipReason::Cooldown};
+                    }
                 }
                 peer.probeInFlight = true;
                 generation = ++peer.generation;
@@ -283,6 +332,8 @@ private:
     // in-flight probe from being cleared. Logging happens after state cleanup.
     void RecordFailure(const std::string &key, const ChannelLease &lease, const char *error) {
         bool firstFailure = false;
+        bool periodicFailure = false;
+        unsigned streak = 0;
         std::shared_ptr<brpc::Channel> retired;
         {
             std::lock_guard<kvtest::mutex> lock(mu_);
@@ -300,6 +351,11 @@ private:
             int baseMs = backoffMs[peer.failureStreak - 1];
             std::uniform_int_distribution<int> jitter(baseMs * 4 / 5, baseMs);
             peer.nextProbeAt = Clock::now() + std::chrono::milliseconds(jitter(rng_));
+            streak = peer.failureStreak;
+            if (++peer.failLogStreak >= 10) {
+                peer.failLogStreak = 0;
+                periodicFailure = true;
+            }
             firstFailure = !peer.warned;
             peer.warned = true;
         }
@@ -307,6 +363,9 @@ private:
         if (firstFailure) {
             SLOG_WARN("Notify RPC to " << key << " failed: " << error
                       << " (further failures suppressed until recovery)");
+        } else if (periodicFailure) {
+            SLOG_WARN("Notify RPC to " << key << " still failing: " << error
+                      << " (streak=" << streak << ", peer cooling until next probe)");
         }
     }
 
@@ -321,6 +380,7 @@ private:
             }
             auto &peer = it->second;
             peer.failureStreak = 0;
+            peer.failLogStreak = 0;
             peer.probeInFlight = false;
             peer.nextProbeAt = {};
             wasWarned = peer.warned;
@@ -329,8 +389,9 @@ private:
         if (wasWarned) SLOG_INFO("Notify to " << key << " recovered");
     }
 
-    // mu_ protects peer state and the jitter generator.
-    kvtest::mutex mu_;
+    // mu_ protects peer state and the jitter generator. Mutable: the const
+    // CoolingPeers() probe also reads peer state under it.
+    mutable kvtest::mutex mu_;
     kvtest::condition_variable channelReady_;
     std::unordered_map<std::string, PeerState> peers_;
     std::mt19937 rng_{std::random_device{}()};

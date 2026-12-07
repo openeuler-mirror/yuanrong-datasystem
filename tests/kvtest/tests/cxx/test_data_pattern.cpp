@@ -206,3 +206,61 @@ TEST(BuildVerifyConfig_DefaultsOnZero) {
     ASSERT_TRUE(vc.failOp);
 }
 
+// ---- GenerateSuffixData (append relay flow) tests ----
+
+TEST(SuffixGenerate_StampRoundTrip) {
+    for (int id : {0, 1, 7, 255, 65535}) {
+        auto data = GenerateSuffixData(1024, id);
+        ASSERT_EQ(data.size(), 1024u);
+        // The 8-byte little-endian stamp must read back as the instance id.
+        ASSERT_EQ(ReadVersion(data.data(), data.size()), static_cast<uint64_t>(id));
+    }
+}
+
+TEST(SuffixGenerate_BodyIsInstancePattern) {
+    auto data = GenerateSuffixData(1024, 42);
+    for (uint64_t i = 8; i < data.size(); i++) {
+        ASSERT_EQ(data[i], static_cast<char>((42 + i) % 256));
+    }
+}
+
+TEST(SuffixGenerate_VerifyBufferWithStampSkipsHead) {
+    // The exact verification OpGetAppendValue performs: per-segment
+    // VerifyBuffer with the segment's stamp as senderId and an 8-byte
+    // version prefix skip, at both SAMPLE and FULL levels.
+    const uint64_t S = 4096;
+    for (int id : {3, 17, 128}) {
+        auto data = GenerateSuffixData(S, id);
+        for (const char *lvl : {"sample", "full"}) {
+            VerifyConfig vc = BuildVerifyConfig(lvl, 0, 0, false);
+            vc.versionPrefixBytes = 8;
+            VerifyFailReason reason = VerifyFailReason::NONE;
+            std::optional<uint64_t> mismatchPos;
+            ASSERT_TRUE(VerifyBuffer(data.data(), S, S, id, vc, &reason, &mismatchPos));
+        }
+        // A wrong senderId must fail the content check.
+        VerifyConfig vc = BuildVerifyConfig("full", 0, 0, false);
+        vc.versionPrefixBytes = 8;
+        ASSERT_FALSE(VerifyBuffer(data.data(), S, S, id + 1, vc));
+    }
+}
+
+TEST(SuffixGenerate_ShortSizePartialStamp) {
+    // Same partial-stamp behavior as GenerateVersionedData: a segment shorter
+    // than 8 bytes gets the stamp's low bytes, and ReadVersion reads it back
+    // as 0 (unstamped). Config validation keeps S >= 9 so this is defensive.
+    auto data = GenerateSuffixData(5, 42);
+    ASSERT_EQ(data.size(), 5u);
+    ASSERT_EQ(static_cast<unsigned char>(data[0]), 42u);
+    for (uint64_t i = 1; i < data.size(); i++) {
+        ASSERT_EQ(static_cast<unsigned char>(data[i]), 0u);
+    }
+    ASSERT_EQ(ReadVersion(data.data(), data.size()), 0u);
+}
+
+TEST(SuffixGenerate_ZeroSize) {
+    auto data = GenerateSuffixData(0, 9);
+    ASSERT_EQ(data.size(), 0u);
+}
+
+
