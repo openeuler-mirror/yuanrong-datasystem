@@ -143,7 +143,11 @@ private:
 
 class SpillCompletion {
 public:
-    SpillCompletion() : future_(promise_.get_future())
+    explicit SpillCompletion(std::future<Status> &future) : promise_(std::in_place)
+    {
+        future = promise_->get_future();
+    }
+    explicit SpillCompletion(std::function<void(Status)> onReady) : onReady_(std::move(onReady))
     {
     }
     ~SpillCompletion()
@@ -154,24 +158,24 @@ public:
     SpillCompletion(const SpillCompletion &) = delete;
     SpillCompletion &operator=(const SpillCompletion &) = delete;
 
-    std::future<Status> TakeFuture()
-    {
-        return std::move(future_);
-    }
-
     bool CompleteOnce(std::optional<Status> rc)
     {
         bool expected = false;
         if (!completed_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             return false;
         }
-        promise_.set_value(rc ? std::move(*rc) : std::move(abandoned_));
+        auto status = rc ? std::move(*rc) : std::move(abandoned_);
+        if (promise_) {
+            promise_->set_value(std::move(status));
+        } else {
+            onReady_(std::move(status));
+        }
         return true;
     }
 
 private:
-    std::promise<Status> promise_;
-    std::future<Status> future_;
+    std::optional<std::promise<Status>> promise_;
+    std::function<void(Status)> onReady_;
     Status abandoned_{ K_RUNTIME_ERROR, "Spill read completion interrupted" };
     std::atomic<bool> completed_{ false };
 };
@@ -207,7 +211,7 @@ public:
      */
     Status Read(void *buffer, size_t count, off_t offset, std::shared_ptr<SpillRecordState> record = nullptr);
     Status ReadAlignedAsync(SpillIoBuffer buffer, size_t count, off_t offset,
-                            SpillIoEngine::CompletionCallback callback);
+                            SpillIoEngine::CompletionCallback callback, bool allowInlineRead);
 
     /**
      * @brief Read data from file to RpcMessage.
@@ -536,6 +540,7 @@ public:
     void ShutdownAsync();
 
     std::string GetAsyncBackend() const;
+    bool HasAsyncReadBackend() const;
 
     SpillAsyncIoStats GetAsyncIoStats() const;
 
@@ -584,7 +589,7 @@ public:
     // An empty result delivers a verification exception using the caller's preallocated failure status.
     using ReadCallback = std::function<void(std::optional<Status>)>;
     Status LoadFromDiskAsync(const std::string &objectKey, void *buffer, size_t size, size_t offset,
-                             ReadCallback callback, ObjectLocation *corruptLocation = nullptr);
+                             ReadCallback callback, ObjectLocation *corruptLocation = nullptr, bool allowInlineRead = true);
 
     /**
      * @brief Load the data from the file to the rpc messages.
@@ -731,7 +736,7 @@ private:
     Status PrepareAsyncWriteLayout(const std::shared_ptr<AsyncWriteRequest> &request);
     Status PinReadFile(const std::string &objectKey, std::shared_lock<SharedMutex> &lock,
                        ObjectLocation &location, std::shared_ptr<ActiveSpillFile> &file,
-                       std::shared_ptr<SpillReadLease> &lease);
+                       std::shared_ptr<SpillReadLease> &lease, bool allowReopen);
     Status ReopenReadFile(const std::string &objectKey, ObjectLocation &location,
                           std::shared_ptr<ActiveSpillFile> &file, std::shared_ptr<SpillReadLease> &lease);
     void RollbackUnsubmittedWrite(const std::shared_ptr<AsyncWriteRequest> &request);
@@ -971,7 +976,7 @@ private:
     void DisableReadAheadIfNeed(int fd);
 
     void DiagnoseChecksumFailure(const ObjectLocation &location, const ActiveSpillFile &file) noexcept;
-    Status AllocateReadSnapshot(uint64_t size, std::shared_ptr<uint8_t> &snapshot);
+    Status AllocateReadSnapshot(uint64_t size, std::shared_ptr<uint8_t> &snapshot, SpillReadAdmission admission);
 
     std::atomic<bool> checksumDiagnosticReported_{ false };
     SpillReadBufferPool readSnapshots_;
@@ -1017,6 +1022,7 @@ private:
 
     SpillIoOptions asyncOptions_;
     std::unique_ptr<SpillIoEngine> ioEngine_;
+    std::atomic<bool> asyncReadBackendReady_{ false };
     std::string asyncBackend_ = "buffered";
     std::thread asyncIoThread_;
     mutable std::mutex asyncMutex_;
@@ -1082,6 +1088,9 @@ public:
      * @return Status of the call.
      */
     Status Get(const std::string &objectKey, void *buffer, size_t size, size_t offset = 0);
+    // Pin the destination until onReady receives the final status, including an inline submission rejection.
+    void GetAsync(const std::string &objectKey, void *buffer, size_t size, size_t offset,
+                  std::function<void(Status)> onReady);
 
     /**
      * @brief Get the object spilled data from external storage.
@@ -1228,6 +1237,7 @@ public:
      * @return Zero for buffered mode; otherwise the sum of all manager queue capacities.
      */
     size_t GetAsyncRequestCapacity() const;
+    bool HasAsyncReadBackend() const;
 
     uint64_t GetAsyncRequestByteCapacity() const;
 

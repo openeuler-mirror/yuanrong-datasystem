@@ -364,11 +364,23 @@ Status AllocateNewShmUnit(const std::string &objectKey, uint64_t dataSize, uint6
     return Status::OK();
 }
 
-Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager)
+Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                                 bool retryOnOOM)
+{
+    PreparedSpillRead read;
+    RETURN_IF_NOT_OK(PrepareSpilledObjectRead(objectKV, evictionManager, read, retryOnOOM));
+    if (!read.needsRead) {
+        return Status::OK();
+    }
+    Status status = WorkerOcSpill::Instance()->Get(objectKV.GetObjKey(), read.buffer, read.size, read.offset);
+    return FinishSpilledObjectRead(objectKV, evictionManager, read, status);
+}
+
+Status PrepareSpilledObjectRead(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                                PreparedSpillRead &read, bool retryOnOOM)
 {
     const auto &objectKey = objectKV.GetObjKey();
     SafeObjType &entry = objectKV.GetObjEntry();
-    // We do not expect that there is already a pointer assigned for a spilled object
     if (entry->IsShmUnitExistsAndComplete()) {
         return Status::OK();
     }
@@ -379,19 +391,18 @@ Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerO
     uint64_t readSize = objectKV.GetReadSize();
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(objectKV.CheckReadOffset(), "Read offset verify failed.");
     // reuse the incomplete shm unit.
-    std::shared_ptr<ShmUnit> newShmUnit;
     if (entry->GetShmUnit() == nullptr) {
         auto objShmUnit = SafeObjType::GetDerived<ObjCacheShmUnit>(entry);
         RETURN_RUNTIME_ERROR_IF_NULL(objShmUnit);
-        newShmUnit = std::make_shared<ShmUnit>();
+        read.allocatedShmUnit = std::make_shared<ShmUnit>();
         RETURN_IF_NOT_OK(AllocateMemoryForObject(objectKey, entry->GetDataSize(), entry->GetMetadataSize(), false,
-                                                 evictionManager, *newShmUnit));
+                                                 evictionManager, *read.allocatedShmUnit, retryOnOOM));
         INJECT_POINT("LoadSpilledObjectToMemory", [&entry]() {
             entry->stateInfo.SetIncompleted(true);
             return Status(K_OUT_OF_MEMORY, "out of memory");
         });
-        newShmUnit->id = ShmKey::Intern(GetStringUuid());
-        objShmUnit->SetShmUnit(newShmUnit);
+        read.allocatedShmUnit->id = ShmKey::Intern(GetStringUuid());
+        objShmUnit->SetShmUnit(read.allocatedShmUnit);
     }
     bool isOffsetRead = objectKV.IsOffsetRead();
     entry->stateInfo.SetIncompleted(true);
@@ -400,21 +411,35 @@ Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerO
         "Object %s spilled to disk, metaSize: %zu, dataSize: %zu, %sprepare to get from disk, isOffsetRead: %zu, "
         "readOffset: %zu, readSize: %zu.",
         objectKey, metaSize, dataSize,
-        (newShmUnit == nullptr ? std::string() : FormatString("allocate memory size %zu, ", needSize)), isOffsetRead,
+        (read.allocatedShmUnit == nullptr ? std::string()
+                                         : FormatString("allocate memory size %zu, ", needSize)),
+        isOffsetRead,
         readOffset, readSize);
-    // Load data.
-    auto pointer = static_cast<uint8_t *>(entry->GetShmUnit()->GetPointer()) + entry->GetMetadataSize() + readOffset;
-    Status status = WorkerOcSpill::Instance()->Get(objectKey, pointer, readSize, readOffset);
-    if (status.IsError()) {
-        LOG(ERROR) << FormatString("Get object %s from disk failed, %s", objectKey, status.GetMsg());
-        if (newShmUnit != nullptr) {
-            // Get from disk failed, free pointer
-            newShmUnit->SetHardFreeMemory();
+    read.buffer = static_cast<uint8_t *>(entry->GetShmUnit()->GetPointer()) + entry->GetMetadataSize() + readOffset;
+    read.size = readSize;
+    read.offset = readOffset;
+    read.needsRead = true;
+    return Status::OK();
+}
+
+Status FinishSpilledObjectRead(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                               PreparedSpillRead &read, const Status &readStatus)
+{
+    if (!read.needsRead) {
+        return Status::OK();
+    }
+    const auto &objectKey = objectKV.GetObjKey();
+    SafeObjType &entry = objectKV.GetObjEntry();
+    if (readStatus.IsError()) {
+        entry->stateInfo.SetIncompleted(true);
+        LOG(ERROR) << FormatString("Get object %s from disk failed, %s", objectKey, readStatus.GetMsg());
+        if (read.allocatedShmUnit != nullptr) {
+            read.allocatedShmUnit->SetHardFreeMemory();
             LOG_IF_ERROR(entry->FreeResources(), "SafeObj free failed");
         }
-        return status;
+        return readStatus;
     }
-    entry->stateInfo.SetIncompleted(isOffsetRead);
+    entry->stateInfo.SetIncompleted(objectKV.IsOffsetRead());
     const auto &shmUnit = entry->GetShmUnit();
     evictionManager->OnRefill(objectKey, shmUnit == nullptr ? 0 : shmUnit->GetMigratableSize());
     return Status::OK();

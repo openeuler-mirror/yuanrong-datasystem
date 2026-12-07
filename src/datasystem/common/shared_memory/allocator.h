@@ -313,6 +313,8 @@ public:
         return limit > realUsage ? limit - realUsage : 0;
     }
 
+    uint64_t GetMemoryHighWater() const;
+
     /**
      * @brief Get the memory available to high water mark.
      * @return The memory available to high water mark.

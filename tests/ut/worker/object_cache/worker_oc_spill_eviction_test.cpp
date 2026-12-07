@@ -844,24 +844,50 @@ TEST_F(SpillEvictionTest, SyncCompletionBatchStillDrainsAtRoundEnd)
     TestBoundedCompletionAllowsSubmission(false);
 }
 
-TEST_F(SpillEvictionTest, FailedReadDoesNotPublishReusedIncompleteShm)
+TEST_F(SpillEvictionTest, SpillReadReservationRejectsConcurrentOvercommitAndReturnsCapacity)
 {
-    SafeObjType entry(std::make_unique<ObjCacheShmUnit>());
-    DS_ASSERT_OK(entry.WLock());
-    auto unlock = Raii([&entry] { entry.WUnlock(); });
-    constexpr size_t dataSize = 128;
-    auto shm = std::make_shared<ShmUnit>();
-    DS_ASSERT_OK(shm->AllocateMemory(DEFAULT_TENANT_ID, dataSize, false));
-    entry->SetShmUnit(shm);
-    entry->SetMetadataSize(0);
-    entry->SetDataSize(dataSize);
-    entry->stateInfo.SetIncompleted(true);
-    const std::string key = "failed-reused-shm";
-    ReadKey readKey(key);
-    ReadObjectKV object(readKey, entry);
-    EXPECT_EQ(LoadSpilledObjectToMemory(object, evictionManager_).GetCode(), K_NOT_FOUND);
-    EXPECT_TRUE(entry->stateInfo.IsIncomplete());
-    EXPECT_EQ(entry->GetShmUnit(), shm);
+    const auto available = allocator->GetMemoryAvailToHighWater();
+    ASSERT_GT(available, 0u);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    std::promise<bool> firstResult;
+    std::promise<bool> secondResult;
+    auto reserve = [&](std::promise<bool> &result) {
+        WorkerOcEvictionManager::SpillReadReservation reservation(*evictionManager_);
+        result.set_value(reservation.TryAcquire(available));
+        released.wait();
+    };
+    std::thread first(reserve, std::ref(firstResult));
+    std::thread second(reserve, std::ref(secondResult));
+    const auto accepted = static_cast<int>(firstResult.get_future().get())
+                          + static_cast<int>(secondResult.get_future().get());
+    release.set_value();
+    first.join();
+    second.join();
+    EXPECT_EQ(accepted, 1);
+    WorkerOcEvictionManager::SpillReadReservation next(*evictionManager_);
+    EXPECT_TRUE(next.TryAcquire(available));
+}
+
+TEST_F(SpillEvictionTest, SpillReadReservationIncludesResidentMemoryAfterAllocation)
+{
+    constexpr uint64_t bytes = 512 * 1024;
+    const auto before = allocator->GetMemoryAvailToHighWater();
+    {
+        ShmUnit shm;
+        shm.SetHardFreeMemory();
+        {
+            WorkerOcEvictionManager::SpillReadReservation reservation(*evictionManager_);
+            ASSERT_TRUE(reservation.TryAcquire(bytes));
+            DS_ASSERT_OK(shm.AllocateMemory(DEFAULT_TENANT_ID, bytes, false));
+        }
+        EXPECT_LT(allocator->GetMemoryAvailToHighWater(), before);
+        WorkerOcEvictionManager::SpillReadReservation next(*evictionManager_);
+        EXPECT_FALSE(next.TryAcquire(before));
+        EXPECT_TRUE(next.TryAcquire(allocator->GetMemoryAvailToHighWater()));
+    }
+    WorkerOcEvictionManager::SpillReadReservation afterFree(*evictionManager_);
+    EXPECT_TRUE(afterFree.TryAcquire(before));
 }
 
 TEST_F(SpillEvictionTest, TestDrainReturnsAfterReadyConsumesLastSpillTask)

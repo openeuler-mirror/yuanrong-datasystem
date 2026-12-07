@@ -221,6 +221,15 @@ TEST(SpillIoEngineTest, SaturatedReadAdmissionHonorsGetDeadline)
     ASSERT_TRUE(engine.Init().IsOk());
     ASSERT_TRUE(engine.EnqueueWrite(1, TestBuffer(buffer), sizeof(buffer), 0, [](const Status &) {}).IsOk());
     ASSERT_TRUE(control->WaitSubmitted(1));
+    {
+        ScopedRequestContext context;
+        GetRequestContext()->reqTimeoutDuration.Init(100);
+        auto rc = engine.EnqueueRead(1, TestBuffer(buffer), sizeof(buffer), 0,
+                                     [](const Status &) { ADD_FAILURE() << "Rejected read received a completion"; },
+                                     SpillReadAdmission::TRY);
+        EXPECT_EQ(rc.GetCode(), K_TRY_AGAIN);
+        EXPECT_EQ(engine.GetSnapshot().readAdmittedBytes, 0u);
+    }
     auto admission = std::async(std::launch::async, [&] {
         ScopedRequestContext context;
         GetRequestContext()->reqTimeoutDuration.Init(20);

@@ -305,22 +305,25 @@ TEST_F(SpillFileManagerTest, TestWriteToFile)
 
 TEST_F(SpillFileManagerTest, SpillCompletionCompletesOnlyOnce)
 {
-    SpillCompletion completion;
-    auto future = completion.TakeFuture();
-    ASSERT_TRUE(completion.CompleteOnce(Status::OK()));
-    ASSERT_FALSE(completion.CompleteOnce(Status(K_RUNTIME_ERROR, "must be ignored")));
+    std::future<Status> future;
+    auto completion = std::make_shared<SpillCompletion>(future);
+    ASSERT_TRUE(completion->CompleteOnce(Status::OK()));
+    ASSERT_FALSE(completion->CompleteOnce(Status(K_RUNTIME_ERROR, "must be ignored")));
     ASSERT_TRUE(future.get().IsOk());
 }
 
-TEST_F(SpillFileManagerTest, AbandonedReadDeliversFailure)
+TEST_F(SpillFileManagerTest, AbandonedReadDeliversFailureAndNotifiesOnce)
 {
-    std::future<Status> future;
+    size_t notifications = 0;
+    Status result;
     {
-        SpillCompletion completion;
-        future = completion.TakeFuture();
+        SpillCompletion completion([&](Status rc) {
+            ++notifications;
+            result = std::move(rc);
+        });
     }
-    EXPECT_EQ(future.wait_for(std::chrono::seconds(0)), std::future_status::ready);
-    EXPECT_EQ(future.get().GetCode(), K_RUNTIME_ERROR);
+    EXPECT_EQ(result.GetCode(), K_RUNTIME_ERROR);
+    EXPECT_EQ(notifications, 1u);
 }
 
 TEST_F(SpillFileManagerTest, SpillFileManagerUsesInternalDefaults)
@@ -707,7 +710,20 @@ TEST_F(SpillFileManagerTest, IoUringInitializationFailureFallsBackToBufferedAsyn
     SpillFileManager manager(0, spillIoCounters_, DirectIoOptions());
     DS_EXPECT_OK(manager.Init("./spill_IoUringInitializationFailureFallsBack"));
     ASSERT_EQ(manager.GetAsyncBackend(), "buffered_async_pwrite");
+    EXPECT_FALSE(manager.HasAsyncReadBackend());
     manager.ShutdownAsync();
+}
+
+TEST_F(SpillFileManagerTest, ShutdownDisablesAsyncReadBackend)
+{
+    if (DirectIoUnavailable()) {
+        GTEST_SKIP() << "Kernel or test filesystem lacks Direct I/O support";
+    }
+    SpillFileManager manager(0, spillIoCounters_, DirectIoOptions());
+    DS_ASSERT_OK(manager.Init("./spill_shutdown_read_backend"));
+    ASSERT_TRUE(manager.HasAsyncReadBackend());
+    manager.ShutdownAsync();
+    EXPECT_FALSE(manager.HasAsyncReadBackend());
 }
 
 TEST_F(SpillFileManagerTest, IoUringSubmitFailureCancelsRingAndFallsBack)
@@ -719,6 +735,7 @@ TEST_F(SpillFileManagerTest, IoUringSubmitFailureCancelsRingAndFallsBack)
     SpillFileManager manager(0, spillIoCounters_, DirectIoOptions());
     DS_EXPECT_OK(manager.Init("./spill_IoUringSubmitFailure"));
     ASSERT_EQ(manager.GetAsyncBackend(), "direct_io_uring");
+    EXPECT_TRUE(manager.HasAsyncReadBackend());
     constexpr size_t recordSize = 64 * 1024 + 1;
     void *buffer = nullptr;
     ASSERT_EQ(posix_memalign(&buffer, 4096, recordSize), 0);
@@ -731,6 +748,7 @@ TEST_F(SpillFileManagerTest, IoUringSubmitFailureCancelsRingAndFallsBack)
     ASSERT_TRUE(result.first.IsError());
     DS_EXPECT_OK(manager.FinishAsync("submit-error", result.second, false));
     ASSERT_EQ(manager.GetAsyncBackend(), "direct_pwrite");
+    EXPECT_FALSE(manager.HasAsyncReadBackend());
 
     auto fallbackFuture = StartWrite(manager, "direct-pwrite", buffer, recordSize);
     auto fallbackResult = WaitWrite(fallbackFuture);
@@ -1002,9 +1020,9 @@ TEST_F(SpillFileManagerTest, BufferedAsyncRolloverClosesIdleFullFile)
     const auto initialFdCount = openFdCount.load();
     for (const char *point : { "worker.Spill.beforeReopenedFileOwner", "worker.Spill.beforeReopenedReadLease" }) {
         SCOPED_TRACE(point);
-        DS_ASSERT_OK(inject::Set(point, "1*call()"));
+        DS_ASSERT_OK(inject::Set(point, "1*return(K_OUT_OF_MEMORY)"));
         Raii clear([point] { (void)inject::Clear(point); });
-        EXPECT_THROW(manager.LoadFromDisk("rollover-first", output.data(), output.size()), std::bad_alloc);
+        EXPECT_EQ(manager.LoadFromDisk("rollover-first", output.data(), output.size()).GetCode(), K_OUT_OF_MEMORY);
         EXPECT_FALSE(IsFileOpenInCurrentProcess(firstPath));
         EXPECT_EQ(initialFdCount, openFdCount.load());
     }
@@ -1412,8 +1430,8 @@ TEST_F(SpillFileManagerTest, NativeAsyncReadChecksDataOffsetsAndFailures)
     DS_ASSERT_OK(write.first);
     DS_ASSERT_OK(manager.FinishAsync("native-async", write.second, true));
     auto read = [&](size_t size, size_t offset) {
-        auto completion = std::make_shared<SpillCompletion>();
-        auto future = completion->TakeFuture();
+        std::future<Status> future;
+        auto completion = std::make_shared<SpillCompletion>(future);
         auto rc = manager.LoadFromDiskAsync("native-async", output.data(), size, offset, [completion](auto result) {
             completion->CompleteOnce(std::move(result));
         });
@@ -1546,8 +1564,8 @@ TEST_F(SpillFileManagerTest, PendingReadPinsDeletedExtentUntilCompletion)
     auto sentinel = WriteAsync(manager, "keep-file-open", input);
     DS_ASSERT_OK(sentinel.first);
     DS_ASSERT_OK(manager.FinishAsync("keep-file-open", sentinel.second, true));
-    auto completed = std::make_shared<SpillCompletion>();
-    auto readFuture = completed->TakeFuture();
+    std::future<Status> readFuture;
+    auto completed = std::make_shared<SpillCompletion>(readFuture);
     DS_ASSERT_OK(inject::Set(pausePoint, "1*pause()"));
     auto submitted = std::async(std::launch::async, [&] {
         return manager.LoadFromDiskAsync("read-delete", output.data(), output.size(), 0,
@@ -1606,6 +1624,36 @@ TEST_F(SpillFileManagerTest, FailedOldReadDoesNotInvalidateReplacementLocation)
     EXPECT_EQ(output, newInput);
 }
 
+TEST_F(SpillFileManagerTest, FailedReadDoesNotPublishReusedIncompleteShm)
+{
+    SafeObjType entry(std::make_unique<ObjCacheShmUnit>());
+    DS_ASSERT_OK(entry.WLock());
+    auto unlock = Raii([&entry] { entry.WUnlock(); });
+    constexpr size_t recordSize = 128 * 1024;
+    constexpr size_t memoryLimit = 8 * 1024 * 1024;
+    DS_ASSERT_OK(memory::Allocator::Instance()->Init(memoryLimit));
+    Raii shutdown([] { memory::Allocator::Instance()->Shutdown(); });
+    auto reused = std::make_shared<ShmUnit>();
+    DS_ASSERT_OK(reused->AllocateMemory("", recordSize, false));
+    entry->SetDataSize(recordSize);
+    entry->SetShmUnit(reused);
+    Raii release([&entry] { entry->SetShmUnit(nullptr); });
+    entry->stateInfo.SetSpillState(true);
+    entry->stateInfo.SetIncompleted(true);
+    const std::string key = "failed-reused-shm";
+    ReadKey readKey(key);
+    ReadObjectKV object(readKey, entry);
+    PreparedSpillRead read;
+    DS_ASSERT_OK(PrepareSpilledObjectRead(object, nullptr, read, false));
+    ASSERT_TRUE(read.needsRead);
+    EXPECT_EQ(read.allocatedShmUnit, nullptr);
+    EXPECT_EQ(read.buffer, reused->GetPointer());
+    EXPECT_EQ(FinishSpilledObjectRead(object, nullptr, read, Status(K_IO_ERROR, "short read")).GetCode(), K_IO_ERROR);
+    EXPECT_EQ(entry->GetShmUnit(), reused);
+    EXPECT_TRUE(entry->stateInfo.IsIncomplete());
+    EXPECT_FALSE(entry->IsShmUnitExistsAndComplete());
+}
+
 TEST_F(SpillFileManagerTest, IoUringCompletionWaitWakesForPendingRequests)
 {
     if (IoUringUnavailable()) {
@@ -1630,6 +1678,7 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
 {
     auto *spill = WorkerOcSpill::Instance();
     spill->ResetForTest();
+    EXPECT_FALSE(spill->HasAsyncReadBackend());
     const auto oldDirectories = FLAGS_spill_directory;
     const auto oldMode = FLAGS_spill_io_mode;
     auto restore = Raii([spill, oldDirectories, oldMode] {
@@ -1652,21 +1701,73 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
     ASSERT_FALSE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
 
     std::vector<uint8_t> output(recordSize);
+    auto sampleCount = []() -> uint64_t {
+        if (auto manager = PerfManager::Instance()) {
+            std::vector<std::pair<std::string, PerfInfo>> points;
+            manager->GetPerfInfoList(points);
+            for (const auto &point : points) {
+                if (point.first == "WORKER_SPILL_GET") {
+                    return point.second.count.load();
+                }
+            }
+        }
+        return 0;
+    };
+    const auto before = sampleCount();
     DS_ASSERT_OK(spill->Get("worker-checksum-mismatch", output.data(), output.size()));
     EXPECT_EQ(output, buffer);
-    // Only the Direct read completion runs beforeReadVerification. Initialization may fall back to buffered I/O.
-    if (spill->GetAsyncRuntimeSnapshot().ioEngine.readOps > 0) {
-        DS_ASSERT_OK(inject::Set("SpillFileManager.beforeReadVerification", "1*call()"));
-        EXPECT_EQ(spill->Get("worker-checksum-mismatch", output.data(), output.size()).GetCode(), K_RUNTIME_ERROR);
-        DS_ASSERT_OK(spill->Get("worker-checksum-mismatch", output.data(), output.size()));
+    auto readAsync = [&] {
+        auto result = std::make_shared<std::promise<Status>>();
+        auto ready = result->get_future();
+        spill->GetAsync("worker-checksum-mismatch", output.data(), output.size(), 0,
+                        [result](Status rc) { result->set_value(std::move(rc)); });
+        return ready;
+    };
+    const bool direct = spill->GetAsyncRuntimeSnapshot().ioEngine.readOps > 0;
+    if (direct) {
+        DS_ASSERT_OK(inject::Set("SpillFileManager.beforeReadVerification", "1*return(K_OUT_OF_MEMORY)"));
+        auto failed = readAsync();
+        ASSERT_EQ(failed.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        EXPECT_EQ(failed.get().GetCode(), K_OUT_OF_MEMORY);
+        auto next = readAsync();
+        ASSERT_EQ(next.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        DS_EXPECT_OK(next.get());
         EXPECT_EQ(output, buffer);
     }
     DS_ASSERT_OK(inject::Set("worker.Spill.ChecksumResult", "1*call(4294967295)"));
     ASSERT_EQ(spill->Get("worker-checksum-mismatch", output.data(), output.size()).GetCode(), K_IO_ERROR);
     ASSERT_TRUE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
 
-    EXPECT_TRUE(spill->Get("worker-checksum-mismatch", output.data(), output.size()).IsError());
+    std::promise<std::pair<Status, ObjectLocation>> rewritten;
+    auto rewriteFuture = rewritten.get_future();
+    DS_ASSERT_OK(spill->SubmitAsync(
+        "worker-checksum-mismatch", buffer.data(), buffer.size(),
+        [&rewritten](const Status &rc, const auto &location) { rewritten.set_value({ rc, *location }); }));
+    auto rewrite = rewriteFuture.get();
+    DS_ASSERT_OK(rewrite.first);
+    DS_ASSERT_OK(spill->FinishAsync("worker-checksum-mismatch", rewrite.second, true, true));
+    DS_ASSERT_OK(inject::Set("worker.Spill.ChecksumResult", "1*call(4294967295)"));
+    auto asyncRead = readAsync();
+    ASSERT_EQ(asyncRead.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    if (direct) {
+        EXPECT_EQ(asyncRead.get().GetCode(), K_IO_ERROR);
+    } else {
+        EXPECT_EQ(asyncRead.get().GetCode(), K_NOT_SUPPORTED);
+        EXPECT_EQ(spill->Get("worker-checksum-mismatch", output.data(), output.size()).GetCode(), K_IO_ERROR);
+    }
+    EXPECT_TRUE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
+    auto missing = readAsync();
+    ASSERT_EQ(missing.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(missing.get().IsError());
     spill->ShutdownAsync();
+    auto stopped = readAsync();
+    ASSERT_EQ(stopped.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_EQ(stopped.get().GetCode(), K_INTERRUPTED);
+    if (PerfManager::Instance() != nullptr) {
+        // Both modes sample the initial and corrupt synchronous reads, checksum failure, miss and shutdown.
+        // Direct mode also samples the failed verification and the subsequent successful asynchronous read.
+        EXPECT_EQ(sampleCount() - before, direct ? 7u : 5u);
+    }
     EXPECT_FALSE(spill->GetAsyncRuntimeSnapshot().HasPendingWork());
 }
 

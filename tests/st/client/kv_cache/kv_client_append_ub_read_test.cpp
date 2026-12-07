@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <string>
@@ -371,6 +372,78 @@ TEST_F(KVClientAppendUbFallbackTest, ZeroCapacityProbeReportsSizeBeforeDeniedUbF
     ASSERT_EQ(payloads.size(), 1u);
     EXPECT_EQ(std::string(static_cast<const char *>(payloads.front().Data()), payloads.front().Size()), "ABCD");
     EXPECT_EQ(std::string(reinterpret_cast<const char *>(probe.data), bufferSize), "@@@@@@");
+}
+
+class KVClientSpillUbTest : public KVClientAppendUbTest {
+protected:
+    Status Init() override
+    {
+        // The parent fixture places spill files on /tmp, which may reject O_DIRECT on tmpfs.
+        return ExternalClusterTest::Init();
+    }
+
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientAppendUbTest::SetClusterSetupOptions(opts);
+        opts.enableSpill = true;
+        opts.workerGflagParams += " -shared_memory_size_mb=64 -spill_io_mode=direct_io_uring";
+    }
+
+    void EvictColdKeys(KVClient &client)
+    {
+        // Keep setup writes below the 1 MiB fallback limit while the worker registers its first segment.
+        constexpr size_t fillerCount = 256;
+        constexpr size_t fillerBytes = 512 * 1024;
+        const std::string filler(fillerBytes, 'z');
+        for (size_t i = 0; i < fillerCount; ++i) {
+            DS_ASSERT_OK(client.Set("ub_filler_" + std::to_string(i), filler));
+        }
+        for (size_t i = 0; i < fillerCount; ++i) {
+            DS_ASSERT_OK(client.Del("ub_filler_" + std::to_string(i)));
+        }
+    }
+};
+
+TEST_F(KVClientSpillUbTest, BatchRefillPreservesValuesAndMisses)
+{
+    std::ifstream log(cluster_->GetRootDir() + "/worker0/log/datasystem_worker.INFO.log");
+    ASSERT_TRUE(log.is_open());
+    for (std::string line; std::getline(log, line);) {
+        if (line.find("io_uring unavailable") != std::string::npos) {
+            GTEST_SKIP() << "Worker could not initialize io_uring";
+        }
+    }
+    constexpr size_t receiveBytes = 1024 * 1024;
+    ASSERT_EQ(setenv(GET_BUFFER_ENV, std::to_string(receiveBytes).c_str(), 1), 0);
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.enableLocalCache = true;
+    KVClient client(options);
+    DS_ASSERT_OK(client.Init());
+    constexpr size_t recordSize = 128 * 1024;
+    const std::string first(recordSize, 'A');
+    const std::string second(recordSize, 'B');
+    DS_ASSERT_OK(client.Set("cold_a", first));
+    DS_ASSERT_OK(client.Set("cold_b", second));
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(client));
+    DS_ASSERT_OK(client.Set("hot", "resident"));
+
+    constexpr char lookup[] = "worker.SpillReadBatch.lookup";
+    constexpr char enqueue[] = "SpillIoEngine.EnqueueRead.afterAdmission";
+    constexpr char write[] = "worker.get.urma_write_ok";
+    for (const auto *point : { lookup, enqueue, write }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, point, "call()"));
+    }
+    const std::vector<std::string> keys{ "cold_b", "missing", "hot", "cold_a" };
+    std::vector<std::string> values;
+    DS_ASSERT_OK(client.Get(keys, values));
+    ASSERT_EQ(values, (std::vector<std::string>{ second, "", "resident", first }));
+    ExpectCount(lookup, keys.size());
+    ExpectCount(enqueue, 2);
+    ExpectCount(write, 3);
+    values.clear();
+    EXPECT_EQ(client.Get({ "missing", "also_missing" }, values).GetCode(), K_NOT_FOUND);
+    ExpectCount(write, 3);
 }
 
 TEST_F(KVClientAppendUbTest, MixedMGetResizesOnlyTheAppendItem)

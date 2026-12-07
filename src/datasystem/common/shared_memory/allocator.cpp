@@ -308,17 +308,18 @@ ResourcePool *Allocator::GetPhyResourcePoolByType() const
     return physicalMemoryStats_.get();
 }
 
-uint64_t Allocator::GetMemoryAvailToHighWater() const
+uint64_t Allocator::GetMemoryHighWater() const
 {
     if (objectMemoryStats_ == nullptr || physicalMemoryStats_ == nullptr) {
         return 0;
     }
-    uint64_t memoryLimit = GetTotalMemoryLimit();
-    uint64_t highWater = std::max(static_cast<uint64_t>(memoryLimit * GetEvictionHighWaterFactor()),
-                                  memoryLimit > FLAGS_eviction_reserve_mem_threshold_mb * MB_TO_BYTES
-                                      ? memoryLimit - (FLAGS_eviction_reserve_mem_threshold_mb * MB_TO_BYTES)
-                                      : 0);
-    uint64_t realUsage = objectMemoryStats_->RealUsage();
+    return GetEvictionTriggerWatermark(GetTotalMemoryLimit(), FLAGS_eviction_reserve_mem_threshold_mb, 0);
+}
+
+uint64_t Allocator::GetMemoryAvailToHighWater() const
+{
+    const uint64_t highWater = GetMemoryHighWater();
+    const uint64_t realUsage = objectMemoryStats_ == nullptr ? 0 : objectMemoryStats_->RealUsage();
     return highWater > realUsage ? highWater - realUsage : 0;
 }
 

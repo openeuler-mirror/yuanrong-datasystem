@@ -442,14 +442,16 @@ Status ActiveSpillFile::Read(void *buffer, size_t count, off_t offset, std::shar
 }
 
 Status ActiveSpillFile::ReadAlignedAsync(SpillIoBuffer buffer, size_t count, off_t offset,
-                                         SpillIoEngine::CompletionCallback callback)
+                                         SpillIoEngine::CompletionCallback callback, bool allowInlineRead)
 {
     RETURN_IF_NOT_OK(ValidateDirectRead(buffer.data.get(), count, offset));
     if (!directRead_ || ioEngine_ == nullptr || bypassEngine_.load() || !ioEngine_->IsHealthy()) {
+        CHECK_FAIL_RETURN_STATUS(allowInlineRead, K_NOT_SUPPORTED, "Spill read requires synchronous I/O");
         callback(Read(buffer.data.get(), count, offset, std::move(buffer.record)));
         return Status::OK();
     }
-    return ioEngine_->EnqueueRead(readFd_, std::move(buffer), count, offset, std::move(callback));
+    const auto admission = allowInlineRead ? SpillReadAdmission::WAIT : SpillReadAdmission::TRY;
+    return ioEngine_->EnqueueRead(readFd_, std::move(buffer), count, offset, std::move(callback), admission);
 }
 
 static Status AllocateDirectReadMessage(size_t size, RpcMessage &message)
@@ -705,6 +707,7 @@ Status SpillFileManager::InitAsyncBackend()
     }
     asyncAccepting_ = true;
     asyncStopping_ = false;
+    asyncReadBackendReady_.store(asyncOptions_.directRead && ioEngine_ != nullptr, std::memory_order_release);
     asyncLastReportTime_ = std::chrono::steady_clock::now();
     if (ioEngine_ == nullptr) {
         asyncIoThread_ = std::thread(&SpillFileManager::AsyncIoLoop, this);
@@ -779,6 +782,11 @@ std::string SpillFileManager::GetAsyncBackend() const
 {
     std::lock_guard<std::mutex> lock(asyncMutex_);
     return asyncBackend_;
+}
+
+bool SpillFileManager::HasAsyncReadBackend() const
+{
+    return asyncReadBackendReady_.load(std::memory_order_acquire) && ioEngine_->IsHealthy();
 }
 
 SpillAsyncIoStats SpillFileManager::GetAsyncIoStats() const
@@ -1453,6 +1461,7 @@ bool SpillFileManager::SwitchToDirectPwrite()
     {
         std::lock_guard<std::mutex> lock(asyncMutex_);
         if (asyncBackend_ == "direct_io_uring" && !asyncStopping_) {
+            asyncReadBackendReady_.store(false, std::memory_order_release);
             asyncBackend_ = "direct_pwrite";
             switchedBackend = true;
         }
@@ -1640,6 +1649,7 @@ void SpillFileManager::ShutdownAsync()
     std::thread fallbackThread;
     {
         std::lock_guard<std::mutex> lock(asyncMutex_);
+        asyncReadBackendReady_.store(false, std::memory_order_release);
         asyncAccepting_ = false;
         asyncStopping_ = true;
         fallbackThread = std::move(asyncIoThread_);
@@ -1966,7 +1976,7 @@ Status SpillFileManager::GetOrOpenReadFile(const std::string &objectKey, const s
                                             return OpenFile(path, openFlags, SPILL_FILE_MODE, &fd);
                                         }));
     DisableReadAheadIfNeed(fd);
-    INJECT_POINT_NO_RETURN("worker.Spill.beforeReopenedFileOwner", [] { throw std::bad_alloc(); });
+    INJECT_POINT("worker.Spill.beforeReopenedFileOwner");
     file = std::make_shared<ActiveSpillFile>(fd, INVALID_FD, directRead, directRead ? ioEngine_.get() : nullptr);
     fd = INVALID_FD;
     reservation.Commit();
@@ -2142,8 +2152,8 @@ Status SpillFileManager::LoadFromDisk(const std::string &objectKey, void *buffer
 {
     PerfPoint point(PerfKey::WORKER_SPILL_GET);
     if (asyncOptions_.mode == SpillIoMode::DIRECT_IO_URING && size >= asyncOptions_.directReadMinSize) {
-        auto completion = std::make_shared<SpillCompletion>();
-        auto future = completion->TakeFuture();
+        std::future<Status> future;
+        auto completion = std::make_shared<SpillCompletion>(future);
         RETURN_IF_NOT_OK(LoadFromDiskAsync(
             objectKey, buffer, size, offset,
             [completion = std::move(completion)](std::optional<Status> rc) { completion->CompleteOnce(std::move(rc)); },
@@ -2177,6 +2187,8 @@ Status SpillFileManager::CopyVerifiedReadSnapshot(ObjectLocation &location, Acti
                                                   const uint8_t *data, void *buffer, size_t size, size_t offset,
                                                   Status rc, ObjectLocation *corruptLocation)
 {
+    RETURN_IF_NOT_OK(rc);
+    INJECT_POINT("SpillFileManager.beforeReadVerification");
     if (rc.IsOk() && location.checksumValid && offset == 0 && size == location.logicalLength) {
         MurmurHash3Stream32 checksum;
         checksum.Update(data, size);
@@ -2204,20 +2216,21 @@ Status SpillFileManager::ReopenReadFile(const std::string &objectKey, ObjectLoca
     std::lock_guard<SharedMutex> reopenLock(fileInfoMutex_);
     RETURN_IF_NOT_OK(GetObjectFileLocation(objectKey, location));
     RETURN_IF_NOT_OK(GetOrOpenReadFile(objectKey, location.path, file));
-    INJECT_POINT_NO_RETURN("worker.Spill.beforeReopenedReadLease", [] { throw std::bad_alloc(); });
+    INJECT_POINT("worker.Spill.beforeReopenedReadLease");
     lease = std::make_shared<SpillReadLease>(location.record);
     return Status::OK();
 }
 
 Status SpillFileManager::PinReadFile(const std::string &objectKey, std::shared_lock<SharedMutex> &lock,
                                      ObjectLocation &location, std::shared_ptr<ActiveSpillFile> &file,
-                                     std::shared_ptr<SpillReadLease> &lease)
+                                     std::shared_ptr<SpillReadLease> &lease, bool allowReopen)
 {
     RETURN_IF_NOT_OK(GetObjectFileLocation(objectKey, location));
     FileInfo *fileInfo = nullptr;
     RETURN_IF_NOT_OK(GetFileInfoPtr(objectKey, location.path, fileInfo));
     file = fileInfo->file;
     if (file == nullptr) {
+        CHECK_FAIL_RETURN_STATUS(allowReopen, K_NOT_SUPPORTED, "Spill file requires synchronous reopen");
         lock.unlock();
         return ReopenReadFile(objectKey, location, file, lease);
     }
@@ -2239,13 +2252,14 @@ static Status ValidateSpillReadRange(const ObjectLocation &location, size_t size
 }
 
 Status SpillFileManager::LoadFromDiskAsync(const std::string &objectKey, void *buffer, size_t size, size_t offset,
-                                           ReadCallback callback, ObjectLocation *corruptLocation)
+                                           ReadCallback callback, ObjectLocation *corruptLocation, bool allowInlineRead)
 {
     CHECK_FAIL_RETURN_STATUS(buffer != nullptr && callback != nullptr, K_INVALID, "Invalid spill read destination");
     CHECK_FAIL_RETURN_STATUS(!IsAsyncStopping(), K_INTERRUPTED, "Spill manager is stopping");
     std::shared_lock<SharedMutex> lock(fileInfoMutex_);
     uint64_t bufferedSize = 0;
     if (buffer_.Exist(objectKey, bufferedSize)) {
+        CHECK_FAIL_RETURN_STATUS(allowInlineRead, K_NOT_SUPPORTED, "Spill read is buffered");
         Status rc = buffer_.CopyTo(objectKey, static_cast<const char *>(buffer), size, offset);
         lock.unlock();
         callback(std::move(rc));
@@ -2254,7 +2268,7 @@ Status SpillFileManager::LoadFromDiskAsync(const std::string &objectKey, void *b
     ObjectLocation location;
     std::shared_ptr<ActiveSpillFile> file;
     std::shared_ptr<SpillReadLease> lease;
-    RETURN_IF_NOT_OK(PinReadFile(objectKey, lock, location, file, lease));
+    RETURN_IF_NOT_OK(PinReadFile(objectKey, lock, location, file, lease, allowInlineRead));
     const uint64_t alignment = asyncOptions_.directAlignment;
     RETURN_IF_NOT_OK(ValidateSpillReadRange(location, size, offset, alignment));
     const uint64_t readOffset = location.offset + offset;
@@ -2263,36 +2277,33 @@ Status SpillFileManager::LoadFromDiskAsync(const std::string &objectKey, void *b
     if (file->IsDirectRead()) {
         RETURN_IF_NOT_OK(AlignedSpillRange(readOffset, size, alignment, begin, snapshotSize));
     } else {
+        CHECK_FAIL_RETURN_STATUS(allowInlineRead, K_NOT_SUPPORTED, "Spill file requires synchronous I/O");
         auto rc = file->Read(buffer, size, readOffset);
         callback(CopyVerifiedReadSnapshot(location, *file, static_cast<const uint8_t *>(buffer), buffer, size, offset,
                                           std::move(rc), corruptLocation));
         return Status::OK();
     }
     std::shared_ptr<uint8_t> snapshot;
-    RETURN_IF_NOT_OK(AllocateReadSnapshot(snapshotSize, snapshot));
+    const auto admission = allowInlineRead ? SpillReadAdmission::WAIT : SpillReadAdmission::TRY;
+    RETURN_IF_NOT_OK(AllocateReadSnapshot(snapshotSize, snapshot, admission));
     INJECT_POINT_NO_RETURN("SpillFileManager.LoadFromDiskAsync.beforeSubmit");
     SpillIoBuffer ioBuffer{ snapshot, file, location.record };
     auto finish = [this, file, location = std::move(location), lease, snapshot, readOffset, begin, buffer,
                    size, offset, corruptLocation, callback = std::move(callback)](Status result) mutable {
-        try {
-            INJECT_POINT_NO_RETURN("SpillFileManager.beforeReadVerification", [] { throw std::bad_alloc(); });
-            const auto *data = snapshot.get() + (readOffset - begin);
-            result = CopyVerifiedReadSnapshot(location, *file, data, buffer, size, offset, std::move(result),
-                                              corruptLocation);
-        } catch (...) {
-            callback(std::nullopt);
-            return;
-        }
-        callback(std::move(result));
+        const auto *data = snapshot.get() + (readOffset - begin);
+        callback(CopyVerifiedReadSnapshot(location, *file, data, buffer, size, offset, std::move(result),
+                                          corruptLocation));
     };
-    return file->ReadAlignedAsync(std::move(ioBuffer), snapshotSize, begin, std::move(finish));
+    return file->ReadAlignedAsync(std::move(ioBuffer), snapshotSize, begin, std::move(finish), allowInlineRead);
 }
 
-Status SpillFileManager::AllocateReadSnapshot(uint64_t size, std::shared_ptr<uint8_t> &snapshot)
+Status SpillFileManager::AllocateReadSnapshot(uint64_t size, std::shared_ptr<uint8_t> &snapshot,
+                                               SpillReadAdmission admission)
 {
     CHECK_FAIL_RETURN_STATUS(size <= asyncOptions_.bouncePoolBytes, K_OUT_OF_MEMORY,
                              "Spill read snapshot exceeds buffer budget");
-    return readSnapshots_.Allocate(size, asyncOptions_.directAlignment, asyncOptions_.bouncePoolBytes, snapshot);
+    return readSnapshots_.Allocate(size, asyncOptions_.directAlignment, asyncOptions_.bouncePoolBytes, snapshot,
+                                   admission);
 }
 
 void SpillFileManager::DiagnoseChecksumFailure(const ObjectLocation &location, const ActiveSpillFile &file) noexcept
@@ -3072,6 +3083,44 @@ Status WorkerOcSpill::Get(const std::string &objectKey, void *buffer, size_t siz
     return status;
 }
 
+void WorkerOcSpill::GetAsync(const std::string &objectKey, void *buffer, size_t size, size_t offset,
+                             std::function<void(Status)> onReady)
+{
+    if (!onReady) {
+        LOG(ERROR) << "Missing spill read completion";
+        return;
+    }
+    auto completion = std::make_shared<SpillCompletion>(
+        [start = std::chrono::steady_clock::now(), onReady = std::move(onReady)](Status rc) {
+            if (rc.GetCode() != K_NOT_SUPPORTED) {
+                const auto elapsed = std::chrono::steady_clock::now() - start;
+                PerfPoint::RecordElapsed(PerfKey::WORKER_SPILL_GET,
+                                         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+            }
+            onReady(std::move(rc));
+        });
+    if (fileMgr_.empty()) {
+        completion->CompleteOnce(Status(K_NO_SPACE, "No spill directory configured"));
+        return;
+    }
+    const size_t manager = GetMgrIndex(objectKey);
+    auto location = std::make_shared<ObjectLocation>();
+    auto finish = [this, objectKey, manager, completion, location](std::optional<Status> rc) {
+        if (!location->path.empty()) {
+            InvalidateFailedRead(objectKey, manager, *location);
+        }
+        if (rc && rc->IsOk() && spillEvictionList_.Exist(objectKey)) {
+            spillEvictionList_.Add(objectKey, Q1);
+        }
+        completion->CompleteOnce(std::move(rc));
+    };
+    auto rc = fileMgr_[manager]->LoadFromDiskAsync(objectKey, buffer, size, offset, std::move(finish),
+                                                   location.get(), false);
+    if (rc.IsError()) {
+        completion->CompleteOnce(std::move(rc));
+    }
+}
+
 Status WorkerOcSpill::Get(const std::string &objectKey, std::vector<RpcMessage> &message, size_t size, size_t offset)
 {
     size_t mgrIndex = GetMgrIndex(objectKey);
@@ -3296,6 +3345,13 @@ std::string WorkerOcSpill::GetSpillIoStats()
                         cur.spillInFailCount, cur.spillOutCount, cur.spillOutBytes, cur.spillEvictCount,
                         cur.spillEvictBytes, dInCount, dInBytes, dInFail, dOutCount, dOutBytes, dEvictCount,
                         dEvictBytes);
+}
+
+bool WorkerOcSpill::HasAsyncReadBackend() const
+{
+    return std::any_of(fileMgr_.begin(), fileMgr_.end(), [](const auto &manager) {
+        return manager->HasAsyncReadBackend();
+    });
 }
 
 size_t WorkerOcSpill::GetAsyncRequestCapacity() const
