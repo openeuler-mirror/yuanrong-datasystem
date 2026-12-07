@@ -73,11 +73,6 @@ using AsyncDeleteNotifications = std::vector<PendingDeleteNotification>;
 constexpr size_t ASYNC_DELETE_REPLAY_BATCH_SIZE = 1'000;
 constexpr uint32_t ASYNC_DELETE_MAX_BACKOFF_EXPONENT = 5;
 
-bool ShouldDeferDeleteNotification(const Status &status)
-{
-    return status.GetCode() == StatusCode::K_RPC_PEER_DEAD || status.GetCode() == StatusCode::K_RPC_NETWORK_BLIP;
-}
-
 void AppendAsyncDeleteNotifications(const std::string &address, const DeleteObjectItems &objectItems,
                                     AsyncDeleteNotifications &notifications)
 {
@@ -682,10 +677,6 @@ Status OCNotifyWorkerManager::DoNotifyWorkerDelete(
         if (status.IsError()) {
             LOG(ERROR) << FormatString("DeleteNotificationReceive failed from worker %s, error: %s", address,
                                        status.ToString());
-            if (ShouldDeferDeleteNotification(status)) {
-                AppendAsyncDeleteNotifications(address, successIds, asyncNotifyIds);
-                continue;
-            }
             lastErr = lastErr.GetCode() == K_WORKER_TIMEOUT ? lastErr : status;
             continue;
         }
@@ -774,13 +765,6 @@ Status OCNotifyWorkerManager::DoNotifyWorkerDeleteSendRequest(
         }
         if (status.IsError()) {
             LOG(ERROR) << "Send delete to " << address << " failed: " << status.ToString();
-            if (ShouldDeferDeleteNotification(status)) {
-                const auto objectItems = replicas2Obj.find(address);
-                if (objectItems != replicas2Obj.end()) {
-                    AppendAsyncDeleteNotifications(address, objectItems->second, asyncNotifyIds);
-                    continue;
-                }
-            }
             if (!isAsync) {
                 lastErr = status;
             }
