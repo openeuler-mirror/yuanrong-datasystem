@@ -180,18 +180,20 @@ TEST_F(OCMetadataCapacityTest, CalculatesDocumentedCapacityAndRoundsDown)
 {
     FLAGS_shared_memory_size_mb = 14 * 1024;
     DS_ASSERT_OK(InitCapacity(16ULL * 1024 * MIB));
-    EXPECT_EQ(manager_->metadataCapacity_, 843776U);
-    DS_ASSERT_OK(InitCapacity(FLAGS_shared_memory_size_mb * MIB + 400 * MIB + 4095));
+    EXPECT_EQ(manager_->metadataCapacity_, 622592U);
+    DS_ASSERT_OK(InitCapacity(FLAGS_shared_memory_size_mb * MIB + 528 * MIB + 5119));
     EXPECT_EQ(manager_->metadataCapacity_, 1U);
+    DS_ASSERT_OK(InitCapacity(FLAGS_shared_memory_size_mb * MIB + 528 * MIB + 5120));
+    EXPECT_EQ(manager_->metadataCapacity_, 2U);
 }
 
 TEST_F(OCMetadataCapacityTest, FiniteBudgetBelowOneObjectFails)
 {
-    const uint64_t reserved = (FLAGS_shared_memory_size_mb + 400) * MIB;
-    for (uint64_t limit : { uint64_t{ 0 }, 32 * MIB, reserved - 1, reserved, reserved + 2047 }) {
+    const uint64_t reserved = (FLAGS_shared_memory_size_mb + 528) * MIB;
+    for (uint64_t limit : { uint64_t{ 0 }, 32 * MIB, reserved - 1, reserved, reserved + 2559 }) {
         EXPECT_EQ(InitCapacity(limit).GetCode(), K_OUT_OF_MEMORY);
     }
-    DS_ASSERT_OK(InitCapacity(reserved + 2048));
+    DS_ASSERT_OK(InitCapacity(reserved + 2560));
     EXPECT_EQ(manager_->metadataCapacity_, 1U);
     FLAGS_shared_memory_size_mb = std::numeric_limits<uint64_t>::max() / MIB;
     EXPECT_EQ(InitCapacity(16ULL * 1024 * MIB).GetCode(), K_OUT_OF_MEMORY);
@@ -202,9 +204,9 @@ TEST_F(OCMetadataCapacityTest, IndependentHugeTlbUsesOrdinaryMemoryForMetadata)
     FLAGS_enable_huge_tlb = true;
     FLAGS_shared_memory_size_mb = 2048;
     DS_ASSERT_OK(InitCapacity(2304 * MIB, Status::OK(), false));
-    EXPECT_EQ(manager_->metadataCapacity_, 1904 * MIB / 2048);
-    EXPECT_EQ(InitCapacity(400 * MIB + 2047, Status::OK(), false).GetCode(), K_OUT_OF_MEMORY);
-    DS_ASSERT_OK(InitCapacity(400 * MIB + 2048, Status::OK(), false));
+    EXPECT_EQ(manager_->metadataCapacity_, 1776 * MIB / 2560);
+    EXPECT_EQ(InitCapacity(528 * MIB + 2559, Status::OK(), false).GetCode(), K_OUT_OF_MEMORY);
+    DS_ASSERT_OK(InitCapacity(528 * MIB + 2560, Status::OK(), false));
     EXPECT_EQ(manager_->metadataCapacity_, 1U);
 }
 
@@ -213,8 +215,9 @@ TEST_F(OCMetadataCapacityTest, AccountedHugeTlbStillReservesSharedMemory)
     FLAGS_enable_huge_tlb = true;
     FLAGS_shared_memory_size_mb = 2048;
     EXPECT_EQ(InitCapacity(2304 * MIB, Status::OK(), true).GetCode(), K_OUT_OF_MEMORY);
-    DS_ASSERT_OK(InitCapacity(2560 * MIB, Status::OK(), true));
-    EXPECT_EQ(manager_->metadataCapacity_, 112 * MIB / 2048);
+    EXPECT_EQ(InitCapacity(2560 * MIB, Status::OK(), true).GetCode(), K_OUT_OF_MEMORY);
+    DS_ASSERT_OK(InitCapacity(2688 * MIB, Status::OK(), true));
+    EXPECT_EQ(manager_->metadataCapacity_, 112 * MIB / 2560);
 }
 
 TEST_F(OCMetadataCapacityTest, OrdinaryAndTransparentHugePagesReserveSharedMemory)
@@ -224,8 +227,9 @@ TEST_F(OCMetadataCapacityTest, OrdinaryAndTransparentHugePagesReserveSharedMemor
         SCOPED_TRACE(thp);
         FLAGS_enable_thp = thp;
         EXPECT_EQ(InitCapacity(2304 * MIB, Status::OK(), false).GetCode(), K_OUT_OF_MEMORY);
-        DS_ASSERT_OK(InitCapacity(2560 * MIB, Status::OK(), false));
-        EXPECT_EQ(manager_->metadataCapacity_, 112 * MIB / 2048);
+        EXPECT_EQ(InitCapacity(2560 * MIB, Status::OK(), false).GetCode(), K_OUT_OF_MEMORY);
+        DS_ASSERT_OK(InitCapacity(2688 * MIB, Status::OK(), false));
+        EXPECT_EQ(manager_->metadataCapacity_, 112 * MIB / 2560);
     }
 }
 
@@ -265,7 +269,7 @@ TEST_F(OCMetadataCapacityTest, InsufficientBudgetStopsManagerInitialization)
 
 TEST_F(OCMetadataCapacityTest, RejectsSingleAndOverwriteAtCapacityAndResumesAfterDelete)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2 * 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2 * 2560));
     DS_ASSERT_OK(Create("first"));
     DS_ASSERT_OK(Create("second"));
     EXPECT_EQ(manager_->GetMetaTableSize(), 2U);
@@ -279,7 +283,7 @@ TEST_F(OCMetadataCapacityTest, RejectsSingleAndOverwriteAtCapacityAndResumesAfte
 
 TEST_F(OCMetadataCapacityTest, RejectsBatchExceedingRemainingCapacityAndAdmitsExactFit)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 4 * 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 4 * 2560));
     DS_ASSERT_OK(Create("first"));
     CreateMultiMetaRspPb rsp;
     DS_ASSERT_OK(service_->CreateMultiMeta(MakeBatch({ "second", "third", "fourth", "fifth" }), rsp));
@@ -303,7 +307,7 @@ TEST_F(OCMetadataCapacityTest, RejectsBatchExceedingRemainingCapacityAndAdmitsEx
 
 TEST_F(OCMetadataCapacityTest, MigrationRejectsNewEntriesButAllowsReplayAndEmptyProbe)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 3 * 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 3 * 2560));
     DS_ASSERT_OK(Create("first"));
     MigrateMetadataRspPb rsp;
     DS_ASSERT_OK(service_->MigrateMetadata(MakeMigration({ "second", "third", "fourth" }), rsp));
@@ -343,7 +347,7 @@ TEST_F(OCMetadataCapacityTest, MigrationRejectsNewEntriesButAllowsReplayAndEmpty
 
 TEST_F(OCMetadataCapacityTest, FullMigrationAcceptsReplayAndControlWithoutPersistingNewEntries)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     MigrateMetadataRspPb rsp;
     DS_ASSERT_OK(service_->MigrateMetadata(MakeMigration({ "existing" }), rsp));
     std::vector<std::pair<std::string, std::string>> metasBefore;
@@ -374,7 +378,7 @@ TEST_F(OCMetadataCapacityTest, FullMigrationAcceptsReplayAndControlWithoutPersis
 
 TEST_F(OCMetadataCapacityTest, FullMigrationPreservesExistingMetadataAndRejectsDifferentVersions)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     MigrateMetadataReqPb req = MakeMigration({ "existing" });
     MigrateMetadataRspPb rsp;
     DS_ASSERT_OK(service_->MigrateMetadata(req, rsp));
@@ -410,7 +414,7 @@ TEST_F(OCMetadataCapacityTest, FullMigrationPreservesExistingMetadataAndRejectsD
 
 TEST_F(OCMetadataCapacityTest, FullMigrationDoesNotRecreateDeletedMetadata)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     const MigrateMetadataReqPb req = MakeMigration({ "deleted" });
     MigrateMetadataRspPb rsp;
     DS_ASSERT_OK(service_->MigrateMetadata(req, rsp));
@@ -429,7 +433,7 @@ TEST_F(OCMetadataCapacityTest, FullMigrationDoesNotRecreateDeletedMetadata)
 
 TEST_F(OCMetadataCapacityTest, FullMigrationReplayCanRetryAfterPersistenceFailure)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     const MigrateMetadataReqPb req = MakeMigration({ "existing" });
     MigrateMetadataRspPb rsp;
     DS_ASSERT_OK(service_->MigrateMetadata(req, rsp));
@@ -450,7 +454,7 @@ TEST_F(OCMetadataCapacityTest, FullMigrationReplayCanRetryAfterPersistenceFailur
 
 TEST_F(OCMetadataCapacityTest, RequestValidationPrecedesAdmission)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     DS_ASSERT_OK(Create("first"));
     EXPECT_EQ(Create("").GetCode(), K_INVALID);
     CreateMultiMetaReqPb batch = MakeBatch({ "third" });
@@ -472,7 +476,7 @@ TEST_F(OCMetadataCapacityTest, RecoveredTableControlsAdmission)
     holder_.ocMetadataManager_.reset();
     manager_.reset();
     MakeManager();
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     DS_ASSERT_OK(inject::Set("OCMetadataManager.GetValidTopologyWorkers", FormatString("return(%s)", LOCAL_ADDRESS)));
     DS_ASSERT_OK(manager_->LoadMeta());
     EXPECT_EQ(manager_->GetMetaTableSize(), 2U);
@@ -487,7 +491,7 @@ TEST_F(OCMetadataCapacityTest, ReferenceOnlyMigrationPassesAboveCapacity)
 {
     DS_ASSERT_OK(Create("first"));
     DS_ASSERT_OK(Create("second"));
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 2560));
     MigrateMetadataReqPb req;
     req.set_source_addr(LOCAL_ADDRESS);
     auto *refs = req.add_client_id_refs();
@@ -532,7 +536,7 @@ TEST_F(OCMetadataCapacityTest, CapacityRejectionPreservesMigrationSourceUntilAck
 
 TEST_F(OCMetadataCapacityTest, ConcurrentCreatesUseCurrentSizeWithoutReservation)
 {
-    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 400) * MIB + 16 * 2048));
+    DS_ASSERT_OK(InitCapacity((FLAGS_shared_memory_size_mb + 528) * MIB + 16 * 2560));
     std::atomic<size_t> accepted{ 0 };
     std::vector<std::thread> writers;
     for (size_t thread = 0; thread < 4; ++thread) {
