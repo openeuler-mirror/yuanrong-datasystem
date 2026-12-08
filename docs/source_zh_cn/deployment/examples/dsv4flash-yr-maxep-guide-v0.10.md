@@ -1481,6 +1481,5 @@ dscli stop --worker_address ${HOST_IP}:${WORKER_PORT}
 - [openYuanrong Datasystem 文档](https://atomgit.com/openeuler/yuanrong-datasystem)
 - [etcd 文档](https://etcd.io/docs/)
 - [vLLM Ascend 文档](https://docs.vllm.ai/projects/ascend/)
-- [DeepSeek-V4-Flash-w8a8-mtp A2 部署调优实践](GLM5.md)
-- [基于 openYuanrong 的 GLM-5 W4A8 单实例部署](pd_colocated_yuanrong_glm5_cn.md)
-- [KV Pool 使用指南](../../user_guide/feature_guide/kv_pool.md)
+- [基于 openYuanrong 的 GLM-5 W4A8 单实例部署](glm5-dualnode-hybrid-guide.md)
+- [KV Pool 使用指南](../../best_practices/best_practices_for_kvcache.md)

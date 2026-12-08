@@ -1115,4 +1115,3 @@ tail -f $LOG_FILE
 - [openYuanrong Datasystem 文档](https://atomgit.com/openeuler/yuanrong-datasystem)
 - [etcd 文档](https://etcd.io/docs/)
 - [vLLM Ascend 文档](https://docs.vllm.ai/projects/ascend/)
-- [GLM-5 教程](../../tutorials/models/GLM5.md)
