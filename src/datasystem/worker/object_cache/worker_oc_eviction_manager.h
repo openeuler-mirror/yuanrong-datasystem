@@ -54,7 +54,7 @@
 #include "datasystem/worker/object_cache/eviction_strategy.h"
 #include "datasystem/worker/object_cache/kv_event/kv_event_publisher.h"
 #include "datasystem/worker/object_cache/object_kv.h"
-#include "datasystem/worker/object_cache/spill_object_location.h"
+#include "datasystem/worker/object_cache/spill/spill_object_location.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -429,7 +429,7 @@ private:
         // that points to it. EvictionTask guarantees this via:
         // 1. Declaration order: aggregator declared before spillTasks (reverse
         //    destruction ensures aggregator outlives spillTasks' traces).
-        // 2. ReleaseSpillFutures(..., true): blocking wait at end of function
+        // 2. ReleaseSpillFutures(..., DRAIN): blocking wait at end of function
         //    drains all async futures before aggregator goes out of scope.
         //
         // When nullptr (legacy/other code paths), the destructor falls back
@@ -461,7 +461,7 @@ private:
 
     struct ActionSummary {
         uint64_t lastLogTimeMs{ 0 };
-        std::vector<std::string> successKeys;
+        uint64_t successKeyCount{ 0 };
         std::vector<std::string> failedKeys;
         uint64_t tryAgainCount{ 0 };
         uint64_t notReadyCount{ 0 };
@@ -475,6 +475,7 @@ private:
         const std::unordered_map<Action, ActionSummary> &GetSummaries() const;
 
     private:
+        static std::string BuildTraceLog(const EvictionTrace &trace);
         void Flush(Action action, ActionSummary &summary);
         void FlushIfNeeded(Action action, ActionSummary &summary, uint64_t nowMs);
 
@@ -483,15 +484,46 @@ private:
 
     struct AsyncSpillContext;
 
+    struct SpillTaskCompletionQueue {
+        void Push(const std::shared_ptr<AsyncSpillContext> &context) noexcept;
+        bool TakeReady(bool waitForOne, std::shared_ptr<AsyncSpillContext> &context, bool &scanReadyFutures);
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::list<std::weak_ptr<AsyncSpillContext>> readyContexts;
+        std::atomic<bool> notificationLost{ false };
+    };
+
+    // Resolved tasks leave both pending ledgers. Only confirmed releases count toward freed bytes.
+    struct SpillReclaim {
+        size_t resolvedSize = 0;
+        size_t freedSize = 0;
+        uint64_t resolvedShmBytes = 0;
+        uint64_t freedShmBytes = 0;
+
+        SpillReclaim &operator+=(const SpillReclaim &other)
+        {
+            resolvedSize += other.resolvedSize;
+            freedSize += other.freedSize;
+            resolvedShmBytes += other.resolvedShmBytes;
+            freedShmBytes += other.freedShmBytes;
+            return *this;
+        }
+    };
+
+    static constexpr size_t SPILL_RECLAIM_SCHEDULE_BATCH = 32;
+    enum class SpillReleaseMode : uint8_t { READY, WAIT_ONE, DRAIN };
+
     struct SpillResult {
         Status rc;
         double elapsed;
-        std::shared_ptr<ObjectLocation> location;
+        std::shared_ptr<const ObjectLocation> location;
         std::shared_ptr<AsyncSpillContext> context;
         // True only when this spill actually released the local shared memory copy. A spill can resolve
         // with OK while releasing nothing (object already gone or changed, lock lost). Reclaimed bytes
         // must be counted from this flag, not from rc.IsOk().
         bool released = false;
+        StatusCode writeCode = K_OK;
     };
 
     struct AsyncSpillContext : public std::enable_shared_from_this<AsyncSpillContext> {
@@ -502,21 +534,25 @@ private:
         bool isNoneL2EvictType = false;
         std::unique_ptr<ShmGuard> shmGuard;
         Timer timer;
+        std::list<std::weak_ptr<AsyncSpillContext>> readyNode;
         std::promise<SpillResult> promise;
         std::atomic<bool> completed{ false };
+        std::atomic<bool> preparationFinished{ false };
+        std::shared_ptr<SpillTaskCompletionQueue> completionQueue;
 
         std::future<SpillResult> TakeFuture()
         {
             return promise.get_future();
         }
 
-        void CompleteOnce(const Status &rc, const ObjectLocation &location);
+        void CompleteOnce(StatusCode code, std::shared_ptr<const ObjectLocation> location = nullptr);
     };
 
     struct SpillTask {
         std::future<SpillResult> future;
         std::unique_ptr<EvictionTrace> trace;
         EvictionCandidate candidate;
+        std::shared_ptr<AsyncSpillContext> context;
     };
 
     struct PrimaryEndLifeTask {
@@ -623,6 +659,9 @@ private:
         EvictionRoundState round;
         EvictDeletedObjects *deletedObjects = nullptr;
         Timer *deletedObjectsFlushTimer = nullptr;
+        std::shared_ptr<SpillTaskCompletionQueue> completionQueue;
+        size_t asyncRequestCapacity = 0;
+        uint64_t asyncRequestByteCapacity = 0;
         size_t pendingSpillSize = 0;  // Logical bytes scheduled for disk.
         uint64_t pendingSpillShmBytes = 0;
         uint64_t needSize = 0;
@@ -794,11 +833,13 @@ private:
      */
     void RunEvictionLoop(EvictionLoopState &st);
 
+    void FlushEvictionDeletedObjects(EvictionLoopState &st);
+
     /**
-     * @brief Poll (blocking=false) or drain (blocking=true) spill futures and fold the outcome
+     * @brief Poll, wait for one, or drain spill futures and fold the outcome
      *        into the pending-spill ledger and, in force mode, the confirmed-freed budget.
      */
-    void ResolveSpillFutures(EvictionLoopState &st, bool blocking);
+    void ResolveSpillFutures(EvictionLoopState &st, SpillReleaseMode mode);
 
     /**
      * @brief Merge the pending force need into a task that is certain to run.
@@ -819,6 +860,9 @@ private:
      * @return EVICTED on success, FAILED when evict was attempted but failed, SKIPPED otherwise.
      */
     EvictOneResult EvictOneObject(EvictionLoopState &st);
+
+    bool PrepareEvictionAction(EvictionLoopState &st, const EvictionCandidate &candidate, SafeObjType &entry,
+                               std::unique_ptr<EvictionTrace> &trace);
 
     /**
      * @brief Take the object write lock for an eviction candidate and create its trace.
@@ -851,13 +895,14 @@ private:
      */
     bool IsAboveLowWaterMark(uint64_t needSize, uint64_t pendingSpillShmBytes);
 
+
     /**
      * @brief Get the next action in eviction task for an object.
      * @param[in] entry The object entry that need to get next action.
      * @param[in] trace The evict trace object.
      * @param[in] pendingSpillSize The size of data to be spill.
      */
-    void GetObjectNextAction(SafeObjType &entry, std::unique_ptr<EvictionTrace> &trace, size_t pendingSpillSize);
+    void GetObjectNextAction(SafeObjType &entry, std::unique_ptr<EvictionTrace> &trace);
 
     void SubmitAsyncMasterTask(const EvictDeletedObjects &objectKeyVersions);
     void AsyncMasterTask(const EvictDeletedObjects &objectKeyVersions);
@@ -1263,7 +1308,9 @@ private:
      * @param[in] version The object version.
      * @return The future of the async thread.
      */
-    std::future<SpillResult> SubmitSpillTask(const std::string &objectKey, uint64_t version);
+    std::future<SpillResult> SubmitSpillTask(const std::string &objectKey, uint64_t version,
+                                             const std::shared_ptr<SpillTaskCompletionQueue> &completionQueue,
+                                             std::shared_ptr<AsyncSpillContext> *asyncContext = nullptr, size_t bytes = 0);
 
     /**
      * @brief Spill object to disk.
@@ -1272,9 +1319,24 @@ private:
      * @return Status
      */
     Status SpillImpl(const std::string &objectKey, uint64_t version, bool &released);
-    void PrepareAsyncSpill(const std::shared_ptr<AsyncSpillContext> &context);
-    Status FinalizeAsyncSpill(const SpillResult &result, bool &released);
+    Status FinishSynchronousSpill(const std::string &objectKey, uint64_t version, bool &released);
+    Status RunSynchronousSpill(const std::string &objectKey, uint64_t version, bool &released);
+    std::future<SpillResult> SubmitAsyncReclaimSpill(const std::string &objectKey, uint64_t version,
+                                                     const std::shared_ptr<SpillTaskCompletionQueue> &completionQueue,
+                                                     std::shared_ptr<AsyncSpillContext> *asyncContext,
+                                                     const std::string &traceId, size_t bytes);
+    bool EnqueueSpillPreparation(std::function<void()> task);
 
+    void PrepareAsyncSpill(const std::shared_ptr<AsyncSpillContext> &context);
+    void SubmitPreparedSpill(const std::shared_ptr<AsyncSpillContext> &context);
+    void AbortAsyncSpill(const SpillResult &result);
+    Status FinalizeAsyncSpill(const SpillResult &result, bool &released);
+    SpillReclaim ReleaseSpillTask(const std::string &objectKey,
+                            std::unordered_map<std::string, SpillTask> &spillTasks,
+                            EvictionRetryList &evictFailedIds);
+    SpillReclaim ReleaseReadySpillTasks(std::unordered_map<std::string, SpillTask> &spillTasks,
+                                  EvictionRetryList &evictFailedIds);
+    Status CompleteSpillTask(const SpillResult &result, bool &released);
     /**
      * @brief Mark an object spilled and release its local shared memory copy.
      * @param[in] objectKey The spilled object, for logging.
@@ -1290,21 +1352,20 @@ private:
      * @brief Release finished spill task.
      * @param[in/out] spillTasks The spill task list.
      * @param[out] evictFailedIds Object keys that spill failed.
-     * @param[in] last Whether to wait for all spill threads to complete.
-     * @return The spilled size.
+     * @param[in] completionQueue Completion notification queue for the asynchronous backend.
+     * @param[in] mode Whether to release ready, one, or all spill tasks.
+     * @return Resolved task bytes and confirmed reclaimed bytes.
      */
-    // Result of polling spill futures. resolvedSize leaves the pending-spill ledger whether the
-    // spill succeeded or failed (the failed object is re-added separately); freedSize counts only
-    // successes, i.e. shared memory the spill actually released.
-    struct SpillReclaim {
-        size_t resolvedSize = 0;
-        size_t freedSize = 0;
-        uint64_t resolvedShmBytes = 0;
-        uint64_t freedShmBytes = 0;
-    };
-
     SpillReclaim ReleaseSpillFutures(std::unordered_map<std::string, SpillTask> &spillTasks,
-                                     EvictionRetryList &evictFailedIds, bool last);
+                               EvictionRetryList &evictFailedIds,
+                               const std::shared_ptr<SpillTaskCompletionQueue> &completionQueue,
+                               SpillReleaseMode mode);
+    SpillReclaim DrainSpillCompletionQueue(std::unordered_map<std::string, SpillTask> &spillTasks,
+                                     EvictionRetryList &evictFailedIds,
+                                     const std::shared_ptr<SpillTaskCompletionQueue> &completionQueue,
+                                     SpillReleaseMode mode);
+    bool ForceStaleSpillFuturesIfIdle(std::unordered_map<std::string, SpillTask> &spillTasks, bool &forcedStaleFutures);
+    void LogSpillDrainWait(size_t pendingTasks, uint64_t waitMs) const;
 
     /**
      * @brief Submit async evict task to evict spilled objects when spill happen.
@@ -1433,7 +1494,9 @@ private:
     std::unique_ptr<ThreadPool> primaryEndLifeThreadPool_{ nullptr };
     std::unique_ptr<ThreadPool> spillEvictTaskThreadPool_{ nullptr };
     std::unique_ptr<ThreadPool> masterTaskThreadPool_{ nullptr };
+    std::atomic<size_t> queuedSpillBytes_{ 0 };
     std::unique_ptr<ThreadPool> spillTaskThreadPool_{ nullptr };
+    size_t spillPreparationQueueCapacity_{ 4096 };
     std::mutex cvMutex_;  // To protect the eviction task
     HostPort localAddress_;
     HostPort masterAddress_;

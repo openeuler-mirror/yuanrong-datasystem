@@ -128,12 +128,12 @@ bool ThreadPool::IsPoolFull()
     return false;
 }
 
-void ThreadPool::TryToAddThreadIfNeeded()
+void ThreadPool::TryToAddThreadIfNeeded(size_t incoming)
 {
     {
         std::shared_lock<std::shared_timed_mutex> lock(workersMtx_);
         auto threadNum = workers_.size();
-        if (threadNum >= maxThreadNum_ || threadNum >= taskQ_.size() + runningThreadsNum_) {
+        if (threadNum >= maxThreadNum_ || threadNum >= taskQ_.size() + runningThreadsNum_ + incoming) {
             return;
         }
     }

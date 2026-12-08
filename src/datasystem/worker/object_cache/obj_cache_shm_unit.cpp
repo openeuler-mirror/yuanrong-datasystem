@@ -32,7 +32,7 @@
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/worker/object_cache/worker_oc_constants.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 
 #define RETRY_IF_OUT_MEMORY(rc_, statement_, maxRetryCnt_)                      \
     do {                                                                        \
@@ -394,9 +394,9 @@ Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerO
         objShmUnit->SetShmUnit(newShmUnit);
     }
     bool isOffsetRead = objectKV.IsOffsetRead();
-    entry->stateInfo.SetIncompleted(isOffsetRead);
+    entry->stateInfo.SetIncompleted(true);
 
-    LOG(INFO) << FormatString(
+    VLOG(1) << FormatString(
         "Object %s spilled to disk, metaSize: %zu, dataSize: %zu, %sprepare to get from disk, isOffsetRead: %zu, "
         "readOffset: %zu, readSize: %zu.",
         objectKey, metaSize, dataSize,
@@ -414,6 +414,7 @@ Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerO
         }
         return status;
     }
+    entry->stateInfo.SetIncompleted(isOffsetRead);
     const auto &shmUnit = entry->GetShmUnit();
     evictionManager->OnRefill(objectKey, shmUnit == nullptr ? 0 : shmUnit->GetMigratableSize());
     return Status::OK();

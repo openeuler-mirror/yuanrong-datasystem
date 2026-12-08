@@ -64,7 +64,7 @@
 #define private public
 #include "datasystem/worker/object_cache/service/worker_oc_service_get_impl.h"
 #undef private
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/object_cache/worker_request_manager.h"
 #include "tests/ut/worker/object_cache/test_placement_facade.h"
 

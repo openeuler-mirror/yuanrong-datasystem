@@ -20,11 +20,27 @@
 #ifndef DATASYSTEM_COMMON_UTIL_HASH_ALGORITHM_H
 #define DATASYSTEM_COMMON_UTIL_HASH_ALGORITHM_H
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "datasystem/common/util/meta_route_tool.h"
 
 namespace datasystem {
+
+class MurmurHash3Stream32 {
+public:
+    explicit MurmurHash3Stream32(uint32_t seed = 0) : hash_(seed) {}
+
+    // A zero-length span may have a null data pointer.
+    void Update(const uint8_t *data, size_t len);
+    uint32_t Finish() const;
+
+private:
+    uint32_t hash_;
+    uint32_t length_ = 0;  // MurmurHash3 x86_32 mixes the byte length modulo 2^32.
+    uint8_t tail_[sizeof(uint32_t)]{};
+};
 
 /**
  * @brief Get murmurhash3 result of input buffer.

@@ -948,12 +948,15 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
             RETURN_IF_NOT_OK_PRINT_ERROR_MSG(objectKV.CheckReadOffset(), "Read offset verify failed");
             // case 1: object exist in local node, and it is the latest version.
             auto res = KeepObjectDataInMemory(objectKV);
+            if (res.GetCode() == K_RPC_DEADLINE_EXCEEDED) {
+                return res;
+            }
             if (res.IsError()) {
                 // object not found from disk or l2 cache, try get from remote.
                 (void)remoteObjectKeys.emplace(readKey);
                 return Status::OK();
             }
-            LOG(INFO) << FormatString("[ObjectKey %s] already load to memory", readKey);
+            VLOG(1) << FormatString("[ObjectKey %s] already load to memory", readKey);
         } else {
             // case 2: object exist in local node, but it is the expired version.
             // A direct reader needs a fresh source range, not a refill of this expired local copy.

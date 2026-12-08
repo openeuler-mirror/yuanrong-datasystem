@@ -422,7 +422,10 @@ ds_cc_test(
 # Worker OC Spill 测试
 ds_cc_test(
     name = "worker_oc_spill_test",
-    srcs = ["object_cache/worker_oc_spill_test.cpp"],
+    srcs = [
+        "object_cache/spill_io_engine_test.cpp",
+        "object_cache/worker_oc_spill_test.cpp",
+    ],
     deps = [
         "//src/datasystem/common/iam:common_iam",
         "//src/datasystem/common/inject:common_inject",

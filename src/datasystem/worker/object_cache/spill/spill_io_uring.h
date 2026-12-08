@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <linux/io_uring.h>
 
@@ -27,34 +28,61 @@
 namespace datasystem {
 namespace object_cache {
 
-class SpillIoUring {
+class SpillIoBackend {
 public:
+    enum class Operation : uint8_t { WRITE = 0, READ = 1 };
+
     struct Completion {
         void *context = nullptr;
         int32_t result = 0;
+        Operation operation = Operation::WRITE;
     };
 
+    struct CancelTarget {
+        void *context;
+        Operation operation;
+    };
+
+    virtual ~SpillIoBackend() = default;
+    virtual Status Init(uint32_t depth) = 0;
+    virtual void Shutdown() = 0;
+    virtual Status Prepare(Operation operation, int fd, void *buffer, uint32_t size, uint64_t offset,
+                           void *context) = 0;
+    virtual Status Submit() = 0;
+    virtual Status WaitCompletion(Completion &completion, int timeoutMs, int pendingWakeFd) = 0;
+    virtual Status TryCompletion(Completion &completion, bool &available) = 0;
+    // Returns only after the backend can no longer access any submitted buffer or file range.
+    virtual void CancelAndDrain(const std::vector<CancelTarget> &targets) = 0;
+};
+
+class SpillIoUring final : public SpillIoBackend {
+public:
     SpillIoUring() = default;
-    ~SpillIoUring();
+    ~SpillIoUring() override;
     SpillIoUring(const SpillIoUring &) = delete;
     SpillIoUring &operator=(const SpillIoUring &) = delete;
 
-    Status Init(uint32_t depth);
-    void Shutdown();
+    Status Init(uint32_t depth) override;
+    void Shutdown() override;
     bool IsInitialized() const;
     uint32_t Depth() const;
     uint32_t PendingSubmissions() const;
 
-    Status PrepareWrite(int fd, const void *buffer, uint32_t size, uint64_t offset, void *context);
-    Status Submit();
-    Status WaitCompletion(Completion &completion, int timeoutMs);
+    Status Prepare(Operation operation, int fd, void *buffer, uint32_t size, uint64_t offset, void *context) override;
+    Status Submit() override;
+    Status WaitCompletion(Completion &completion, int timeoutMs, int pendingWakeFd = -1) override;
+    Status TryCompletion(Completion &completion, bool &available) override;
+    void CancelAndDrain(const std::vector<CancelTarget> &targets) override;
 
     static uint32_t WriteChunkSize(uint64_t remaining, uint32_t alignment);
 
 private:
     Status MapRings(const io_uring_params &params);
     void BindRingOffsets(const io_uring_params &params);
+    Status SubmitPrepared();
+    void DrainOriginalCompletions(uint32_t remaining);
     Status PrepareSqe(io_uring_sqe *&sqe);
+    Status ConsumeCompletion(Completion &completion);
 
     int ringFd_ = -1;
     uint32_t depth_ = 0;

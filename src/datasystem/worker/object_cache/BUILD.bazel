@@ -424,7 +424,8 @@ ds_cc_library(
         "worker_oc_eviction_policy.cpp",
     ],
     hdrs = [
-        "spill_object_location.h",
+        "spill/spill_object_location.h",
+        "spill/spill_read_lease.h",
         "worker_oc_eviction_manager.h",
     ],
     deps = [
@@ -541,16 +542,19 @@ ds_cc_library(
     srcs = [
         "obj_cache_shm_unit.cpp",
         "object_kv.cpp",
-        "spill_io_uring.cpp",
-        "worker_oc_spill.cpp",
+        "spill/spill_io_uring.cpp",
+        "spill/spill_io_engine.cpp",
+        "spill/worker_oc_spill.cpp",
     ],
     hdrs = [
         "obj_cache_shm_unit.h",
         "object_kv.h",
-        "spill_io_uring.h",
-        "spill_object_location.h",
+        "spill/spill_io_uring.h",
+        "spill/spill_io_engine.h",
+        "spill/spill_object_location.h",
+        "spill/spill_read_lease.h",
         "worker_oc_eviction_manager.h",
-        "worker_oc_spill.h",
+        "spill/worker_oc_spill.h",
     ],
     deps = [
         ":worker_master_oc_api_header",
@@ -579,6 +583,7 @@ ds_cc_library(
         "//src/datasystem/common/shared_memory:common_shm_unit_info",
         "//src/datasystem/common/string_intern:string_ref",
         "//src/datasystem/common/util:format",
+        "//src/datasystem/common/util:hash_algorithm",
         "//src/datasystem/common/util:raii",
         "//src/datasystem/common/util:request_table",
         "//src/datasystem/common/util:status_helper",

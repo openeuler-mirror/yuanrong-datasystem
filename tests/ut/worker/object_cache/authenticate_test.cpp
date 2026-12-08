@@ -49,7 +49,6 @@
 #include "datasystem/common/util/raii.h"
 #include "../../../common/binmock/binmock.h"
 
-DS_DECLARE_string(spill_directory);
 DS_DECLARE_string(yuanrong_iam_url);
 
 using namespace ::testing;

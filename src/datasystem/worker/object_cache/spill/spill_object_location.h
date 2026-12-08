@@ -18,7 +18,10 @@
 #define DATASYSTEM_WORKER_OBJECT_CACHE_SPILL_OBJECT_LOCATION_H
 
 #include <cstdint>
+#include <memory>
 #include <string>
+
+#include "datasystem/worker/object_cache/spill/spill_read_lease.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -29,6 +32,15 @@ struct ObjectLocation {
     uint64_t size = 0;
     uint64_t physicalOffset = 0;
     uint64_t physicalSize = 0;
+    uint32_t directoryId = 0;
+    uint32_t engineId = 0;
+    uint64_t fileId = 0;
+    uint64_t logicalLength = 0;
+    uint64_t physicalLength = 0;
+    uint64_t objectVersion = 0;
+    uint32_t checksum = 0;
+    bool checksumValid = false;
+    std::shared_ptr<SpillRecordState> record;
 };
 
 }  // namespace object_cache

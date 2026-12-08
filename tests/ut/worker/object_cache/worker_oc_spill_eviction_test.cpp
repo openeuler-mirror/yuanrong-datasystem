@@ -24,7 +24,7 @@
 #include "datasystem/object/object_enum.h"
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -51,6 +51,7 @@
 #include "test_metadata_route.h"
 
 DS_DECLARE_string(spill_directory);
+DS_DECLARE_string(spill_io_mode);
 DS_DECLARE_uint64(spill_file_open_limit);
 DS_DECLARE_uint64(spill_file_max_size_mb);
 DS_DECLARE_uint64(spill_size_limit);
@@ -73,6 +74,7 @@ public:
         FLAGS_spill_directory = "./spill" + GetStringUuid();
         FLAGS_spill_size_limit = maxSize_;
         FLAGS_v = 1;
+        WorkerOcSpill::Instance()->ResetForTest();
 
         objectTable_ = std::make_shared<ObjectTable>();
         gRefTable_ = std::make_shared<ObjectGlobalRefTable<ClientKey>>();
@@ -142,12 +144,8 @@ public:
 
         const auto &summaries = aggregator.GetSummaries();
         const auto &summary = summaries.at(WorkerOcEvictionManager::Action::SPILL);
-        ASSERT_EQ(summary.successKeys.size(), size_t(2));
+        ASSERT_EQ(summary.successKeyCount, uint64_t(2));
         ASSERT_EQ(summary.failedKeys.size(), size_t(1));
-        ASSERT_TRUE(std::find(summary.successKeys.begin(), summary.successKeys.end(), "success_key_0")
-                    != summary.successKeys.end());
-        ASSERT_TRUE(std::find(summary.successKeys.begin(), summary.successKeys.end(), "success_key_1")
-                    != summary.successKeys.end());
         ASSERT_TRUE(std::find(summary.failedKeys.begin(), summary.failedKeys.end(), "failed_key_0")
                     != summary.failedKeys.end());
     }
@@ -165,7 +163,7 @@ public:
 
         const auto &summaries = aggregator.GetSummaries();
         const auto &summary = summaries.at(WorkerOcEvictionManager::Action::DELETE);
-        ASSERT_EQ(summary.successKeys.size(), size_t(0));
+        ASSERT_EQ(summary.successKeyCount, uint64_t(0));
         ASSERT_EQ(summary.failedKeys.size(), size_t(2));
         ASSERT_TRUE(std::find(summary.failedKeys.begin(), summary.failedKeys.end(), "failed_key_0")
                     != summary.failedKeys.end());
@@ -187,7 +185,7 @@ public:
 
         const auto &summaries = aggregator.GetSummaries();
         const auto &summary = summaries.at(WorkerOcEvictionManager::Action::FREE_MEMORY);
-        ASSERT_EQ(summary.successKeys.size(), size_t(0));
+        ASSERT_EQ(summary.successKeyCount, uint64_t(0));
         ASSERT_EQ(summary.failedKeys.size(), size_t(0));
     }
 
@@ -210,7 +208,7 @@ public:
         aggregator.Add(notReadyTrace);
 
         const auto &summary = aggregator.GetSummaries().at(WorkerOcEvictionManager::Action::SPILL);
-        ASSERT_EQ(summary.successKeys.size(), size_t(0));
+        ASSERT_EQ(summary.successKeyCount, uint64_t(0));
         ASSERT_EQ(summary.failedKeys.size(), size_t(0));
         ASSERT_EQ(summary.tryAgainCount, uint64_t(2));
         ASSERT_EQ(summary.notReadyCount, uint64_t(3));
@@ -238,10 +236,209 @@ public:
         aggregator.Add(notReadyTrace);
 
         const auto &summary = aggregator.GetSummaries().at(WorkerOcEvictionManager::Action::END_LIFE);
-        ASSERT_EQ(summary.successKeys.size(), size_t(0));
+        ASSERT_EQ(summary.successKeyCount, uint64_t(0));
         ASSERT_EQ(summary.failedKeys.size(), size_t(0));
         ASSERT_EQ(summary.tryAgainCount, uint64_t(threshold / 2));
         ASSERT_EQ(summary.notReadyCount, uint64_t(threshold / 2));
+    }
+
+    void VerifyRoundOwnsSpillRegistration()
+    {
+        const std::string key = "round-owned-spill";
+        constexpr uint64_t size = 4096;
+        DS_ASSERT_OK(CreateObject(key, size));
+        DS_ASSERT_OK(DeleteObject(key));
+        DS_ASSERT_OK(CreateObject(key, size));
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->SetCreateTime(2);
+        bool released = true;
+        auto stale = evictionManager_->SubmitSpillTask(key, 1, nullptr);
+        DS_ASSERT_OK(evictionManager_->CompleteSpillTask(stale.get(), released));
+        ASSERT_FALSE(released);
+        ASSERT_NE((*entry)->GetShmUnit(), nullptr);
+
+        using Manager = WorkerOcEvictionManager;
+        std::unordered_map<std::string, Manager::SpillTask> tasks;
+        tasks.emplace(key, BuildReadySpillTask(key, size));
+        const auto shmBytes = Manager::GetShmReclaimSize(*entry);
+        tasks.at(key).trace->shmBytes = shmBytes;
+        Manager::EvictionRetryList retry;
+        Manager::EvictionLoopState st;
+        st.spillTasks = &tasks;
+        st.evictFailedIds = &retry;
+        st.pendingSpillSize = size;
+        st.pendingSpillShmBytes = shmBytes;
+        st.needSize = size;
+        st.forceEvict = true;
+        auto submit = [&]() -> Status {
+            RETURN_IF_NOT_OK(entry->WLock());
+            bool locked = true;
+            Raii unlock([&] {
+                if (locked) {
+                    entry->WUnlock();
+                }
+            });
+            auto trace = std::make_unique<Manager::EvictionTrace>(key);
+            trace->AddObjectKeySize(key, size);
+            trace->shmBytes = Manager::GetShmReclaimSize(*entry);
+            trace->action = Manager::Action::SPILL;
+            return evictionManager_->TryEvictObject(entry, std::move(trace), st, locked, { key });
+        };
+        EXPECT_EQ(submit().GetCode(), K_TRY_AGAIN);
+        EXPECT_EQ(st.pendingSpillSize, size);
+        EXPECT_EQ(st.pendingSpillShmBytes, shmBytes);
+        evictionManager_->ResolveSpillFutures(st, Manager::SpillReleaseMode::DRAIN);
+        EXPECT_EQ(st.pendingSpillSize, 0U);
+        EXPECT_EQ(st.pendingSpillShmBytes, 0U);
+        EXPECT_EQ(st.forceReclaimShmBytes, 0U);
+        ASSERT_TRUE(tasks.empty());
+        DS_ASSERT_OK(submit());
+        EXPECT_EQ(st.pendingSpillSize, size);
+        EXPECT_EQ(st.pendingSpillShmBytes, shmBytes);
+        evictionManager_->ResolveSpillFutures(st, Manager::SpillReleaseMode::DRAIN);
+        EXPECT_EQ(st.pendingSpillSize, 0U);
+        EXPECT_EQ(st.pendingSpillShmBytes, 0U);
+        EXPECT_EQ(st.forceEvictedSize, size);
+        EXPECT_EQ(st.forceReclaimShmBytes, shmBytes);
+        EXPECT_TRUE(tasks.empty());
+    }
+
+    void VerifyBufferedSyncRetainsShmUntilRetry()
+    {
+        constexpr size_t size = 32 * 1024;
+        const std::string key = "buffered-sync-retry";
+        DS_ASSERT_OK(CreateObject(key, size));
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        auto *value = static_cast<uint8_t *>((*entry)->GetShmUnit()->GetPointer()) + (*entry)->GetMetadataSize();
+        std::fill_n(value, size, 0x6a);
+        auto completions = std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>();
+        bool released = false;
+        auto spill = [&] {
+            auto future = evictionManager_->SubmitSpillTask(key, (*entry)->GetCreateTime(), completions);
+            return evictionManager_->CompleteSpillTask(future.get(), released);
+        };
+        constexpr char point[] = "worker.Spill.SyncError";
+        DS_ASSERT_OK(inject::Set(point, "return()"));
+        Raii clear([&] { (void)inject::Clear(point); });
+        EXPECT_TRUE(spill().IsError());
+        EXPECT_FALSE(released);
+        EXPECT_FALSE((*entry)->IsSpilled());
+        ASSERT_NE((*entry)->GetShmUnit(), nullptr);
+        EXPECT_TRUE(std::all_of(value, value + size, [](uint8_t byte) { return byte == 0x6a; }));
+        DS_ASSERT_OK(inject::Clear(point));
+        DS_ASSERT_OK(spill());
+        EXPECT_TRUE(released);
+        std::vector<uint8_t> readback(size);
+        DS_ASSERT_OK(handler_->Get(key, readback.data(), size, 0));
+        EXPECT_TRUE(std::all_of(readback.begin(), readback.end(), [](uint8_t byte) { return byte == 0x6a; }));
+    }
+
+    void TestAsyncSpillCompletionNotifiesExactlyOnce()
+    {
+        auto completionQueue = std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>();
+        auto context = std::make_shared<WorkerOcEvictionManager::AsyncSpillContext>();
+        context->objectKey = "completed_spill";
+        context->completionQueue = completionQueue;
+        context->readyNode.emplace_back(context);
+        auto future = context->TakeFuture();
+
+        context->CompleteOnce(K_OK);
+        context->CompleteOnce(K_RUNTIME_ERROR);
+
+        std::shared_ptr<WorkerOcEvictionManager::AsyncSpillContext> readyContext;
+        bool scanReadyFutures = false;
+        ASSERT_TRUE(completionQueue->TakeReady(false, readyContext, scanReadyFutures));
+        ASSERT_FALSE(scanReadyFutures);
+        ASSERT_NE(readyContext, nullptr);
+        ASSERT_EQ(readyContext->objectKey, "completed_spill");
+        ASSERT_FALSE(completionQueue->TakeReady(false, readyContext, scanReadyFutures));
+        ASSERT_FALSE(scanReadyFutures);
+        ASSERT_EQ(readyContext, nullptr);
+        ASSERT_EQ(future.get().writeCode, K_OK);
+    }
+
+    WorkerOcEvictionManager::SpillTask BuildReadySpillTask(const std::string &objectKey, uint64_t objectSize)
+    {
+        std::promise<WorkerOcEvictionManager::SpillResult> promise;
+        auto future = promise.get_future();
+        promise.set_value(WorkerOcEvictionManager::SpillResult{
+            .rc = Status::OK(), .elapsed = 1, .location = nullptr, .context = nullptr });
+        auto trace = std::make_unique<WorkerOcEvictionManager::EvictionTrace>(objectKey);
+        trace->AddObjectKeySize(objectKey, objectSize);
+        auto context = std::make_shared<WorkerOcEvictionManager::AsyncSpillContext>();
+        context->objectKey = objectKey;
+        return WorkerOcEvictionManager::SpillTask{ std::move(future), std::move(trace),
+                                                   object_cache::EvictionCandidate{}, std::move(context) };
+    }
+
+    void TestBoundedCompletionAllowsSubmission(bool asyncQueue)
+    {
+        constexpr size_t batchSize = 32;
+        constexpr size_t taskCount = 2 * batchSize + 1;
+        constexpr uint64_t objectSize = 4096;
+        std::unordered_map<std::string, WorkerOcEvictionManager::SpillTask> tasks;
+        WorkerOcEvictionManager::EvictionRetryList retry;
+        auto queue = asyncQueue ? std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>() : nullptr;
+        for (size_t i = 0; i < taskCount; ++i) {
+            auto key = "bounded_completion_" + std::to_string(i);
+            tasks.emplace(key, BuildReadySpillTask(key, objectSize));
+            if (queue != nullptr) {
+                tasks.at(key).context->readyNode.emplace_back(tasks.at(key).context);
+                queue->Push(tasks.at(key).context);
+            }
+        }
+        EXPECT_EQ(evictionManager_->ReleaseSpillFutures(tasks, retry, queue,
+                                                        WorkerOcEvictionManager::SpillReleaseMode::READY).resolvedSize,
+                  batchSize * objectSize);
+        EXPECT_EQ(tasks.size(), taskCount - batchSize);
+        const auto released = evictionManager_->ReleaseSpillFutures(
+            tasks, retry, queue, WorkerOcEvictionManager::SpillReleaseMode::WAIT_ONE).resolvedSize;
+        EXPECT_GE(released, objectSize);
+        EXPECT_LE(released, batchSize * objectSize);
+        const auto remaining = tasks.size();
+        EXPECT_EQ(evictionManager_->ReleaseSpillFutures(tasks, retry, queue,
+                                                        WorkerOcEvictionManager::SpillReleaseMode::DRAIN).resolvedSize,
+                  remaining * objectSize);
+        EXPECT_TRUE(tasks.empty());
+    }
+
+    void TestDrainReturnsAfterReadyConsumesLastSpillTask()
+    {
+        constexpr uint64_t objectSize = 4096;
+        const std::string objectKey = "ready_then_drain";
+        std::unordered_map<std::string, WorkerOcEvictionManager::SpillTask> spillTasks;
+        spillTasks.emplace(objectKey, BuildReadySpillTask(objectKey, objectSize));
+        WorkerOcEvictionManager::EvictionRetryList evictFailedIds;
+        auto completionQueue = std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>();
+        spillTasks.at(objectKey).context->readyNode.emplace_back(spillTasks.at(objectKey).context);
+        completionQueue->Push(spillTasks.at(objectKey).context);
+
+        ASSERT_EQ(evictionManager_->ReleaseSpillFutures(spillTasks, evictFailedIds, completionQueue,
+                                                        WorkerOcEvictionManager::SpillReleaseMode::READY).resolvedSize,
+                  objectSize);
+        ASSERT_TRUE(spillTasks.empty());
+        ASSERT_EQ(evictionManager_->ReleaseSpillFutures(spillTasks, evictFailedIds, completionQueue,
+                                                        WorkerOcEvictionManager::SpillReleaseMode::DRAIN).resolvedSize,
+                  0u);
+    }
+
+    void TestDrainRecoversReadyFutureAfterCompletionNotificationLoss()
+    {
+        constexpr uint64_t objectSize = 4096;
+        const std::string objectKey = "lost_completion_notification";
+        std::unordered_map<std::string, WorkerOcEvictionManager::SpillTask> spillTasks;
+        spillTasks.emplace(objectKey, BuildReadySpillTask(objectKey, objectSize));
+        WorkerOcEvictionManager::EvictionRetryList evictFailedIds;
+        auto completionQueue = std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>();
+        // A missing notification node leaves the ready future discoverable by the drain scan.
+        completionQueue->Push(spillTasks.at(objectKey).context);
+
+        ASSERT_EQ(evictionManager_->ReleaseSpillFutures(spillTasks, evictFailedIds, completionQueue,
+                                                        WorkerOcEvictionManager::SpillReleaseMode::DRAIN).resolvedSize,
+                  objectSize);
+        ASSERT_TRUE(spillTasks.empty());
     }
 
     void TestPrimaryEndLifeReserveDuplicateAndLimit()
@@ -566,6 +763,115 @@ TEST_F(SpillEvictionTest, TestEvictionTraceAggregatorCountsRetryableStatusesByOb
 TEST_F(SpillEvictionTest, TestEvictionTraceAggregatorRetryableCountsNotFlushedByKeyThreshold)
 {
     TestEvictionTraceAggregatorRetryableCountsNotFlushedByKeyThreshold();
+}
+
+TEST_F(SpillEvictionTest, RoundOwnsSpillRegistrationAcrossKeyRecreation)
+{
+    VerifyRoundOwnsSpillRegistration();
+}
+
+class AsyncBufferedEvictionTest : public SpillEvictionTest {
+public:
+    void SetUp() override
+    {
+        originalIoMode_ = FLAGS_spill_io_mode;
+        FLAGS_spill_io_mode = "direct_io_uring";
+        SpillEvictionTest::SetUp();
+    }
+
+    void TearDown() override
+    {
+        SpillEvictionTest::TearDown();
+        FLAGS_spill_io_mode = originalIoMode_;
+    }
+
+private:
+    std::string originalIoMode_;
+};
+
+TEST_F(AsyncBufferedEvictionTest, BufferedSyncRetainsShmUntilRetry)
+{
+    VerifyBufferedSyncRetainsShmUntilRetry();
+}
+
+TEST_F(AsyncBufferedEvictionTest, ForceEvictionReplacesRejectedShardWriteInSameRound)
+{
+    constexpr uint64_t mib = 1024 * 1024;
+    constexpr uint64_t size = 16 * mib;
+    constexpr uint64_t need = 28 * mib;
+    ASSERT_GT(handler_->GetAsyncRequestByteCapacity(), 2 * size);
+    std::vector<std::shared_ptr<SafeObjType>> entries;
+    for (size_t bucket : { 0u, 4u, 1u }) {
+        std::string key;
+        for (size_t n = 0; n < 1024; ++n) {
+            key = "force-shard-" + std::to_string(n);
+            if (std::hash<std::string>{}(key) % 8 == bucket) {
+                break;
+            }
+        }
+        ASSERT_EQ(std::hash<std::string>{}(key) % 8, bucket);
+        DS_ASSERT_OK(CreateObject(key, size - GetMetaSize(size)));
+        evictionManager_->Add(key);
+        DS_ASSERT_OK(objectTable_->Get(key, entries.emplace_back()));
+    }
+    const auto before = GetAllocatedSize();
+    Raii clear([] {
+        (void)inject::Clear("worker.Spill.IoUringWriteError");
+        (void)inject::Clear("worker.Spill.Write");
+    });
+    DS_ASSERT_OK(inject::Set("worker.Spill.IoUringWriteError", "1*sleep(250)"));
+    DS_ASSERT_OK(inject::Set("worker.Spill.Write", "1*sleep(250)"));
+    evictionManager_->EvictionTaskForTest(need, true);
+    ASSERT_GE(before, need);
+    EXPECT_LE(GetAllocatedSize(), before - need);
+    EXPECT_NE((*entries[0])->IsSpilled(), (*entries[1])->IsSpilled());
+    EXPECT_TRUE((*entries[2])->IsSpilled());
+    EXPECT_FALSE(handler_->GetAsyncRuntimeSnapshot().HasPendingWork());
+}
+
+TEST_F(SpillEvictionTest, TestAsyncSpillCompletionNotifiesExactlyOnce)
+{
+    TestAsyncSpillCompletionNotifiesExactlyOnce();
+}
+
+TEST_F(SpillEvictionTest, AsyncCompletionBatchLeavesCapacityForSubmission)
+{
+    TestBoundedCompletionAllowsSubmission(true);
+}
+
+TEST_F(SpillEvictionTest, SyncCompletionBatchStillDrainsAtRoundEnd)
+{
+    TestBoundedCompletionAllowsSubmission(false);
+}
+
+TEST_F(SpillEvictionTest, FailedReadDoesNotPublishReusedIncompleteShm)
+{
+    SafeObjType entry(std::make_unique<ObjCacheShmUnit>());
+    DS_ASSERT_OK(entry.WLock());
+    auto unlock = Raii([&entry] { entry.WUnlock(); });
+    constexpr size_t dataSize = 128;
+    auto shm = std::make_shared<ShmUnit>();
+    DS_ASSERT_OK(shm->AllocateMemory(DEFAULT_TENANT_ID, dataSize, false));
+    entry->SetShmUnit(shm);
+    entry->SetMetadataSize(0);
+    entry->SetDataSize(dataSize);
+    entry->stateInfo.SetIncompleted(true);
+    const std::string key = "failed-reused-shm";
+    ReadKey readKey(key);
+    ReadObjectKV object(readKey, entry);
+    EXPECT_EQ(LoadSpilledObjectToMemory(object, evictionManager_).GetCode(), K_NOT_FOUND);
+    EXPECT_TRUE(entry->stateInfo.IsIncomplete());
+    EXPECT_EQ(entry->GetShmUnit(), shm);
+}
+
+TEST_F(SpillEvictionTest, TestDrainReturnsAfterReadyConsumesLastSpillTask)
+{
+    TestDrainReturnsAfterReadyConsumesLastSpillTask();
+}
+
+TEST_F(SpillEvictionTest, TestDrainRecoversReadyFutureAfterCompletionNotificationLoss)
+{
+    TestDrainRecoversReadyFutureAfterCompletionNotificationLoss();
 }
 
 TEST_F(SpillEvictionTest, TestPrimaryEndLifeReserveDuplicateAndLimit)

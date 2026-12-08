@@ -20,6 +20,7 @@
 
 #include "datasystem/common/util/hash_algorithm.h"
 
+#include <algorithm>
 #include <limits>
 #ifdef WITH_TESTS
 #include "datasystem/common/inject/inject_point.h"
@@ -40,6 +41,18 @@ static constexpr uint32_t N = 0xe6546b64;  // expirival value from MurmurHash3
 inline uint32_t Rotl(uint32_t val, uint8_t r)
 {
     return (val == 0) ? val : ((val << r) | (val >> (32 - r)));  // 32: std::numeric_limits<decltype(val)>::digits
+}
+
+inline uint32_t MixWord(uint32_t word)
+{
+    return Rotl(word * C1, R1) * C2;
+}
+
+inline uint32_t MixBlock(uint32_t hash, const uint8_t *data)
+{
+    uint32_t word;
+    std::copy_n(data, sizeof(word), reinterpret_cast<uint8_t *>(&word));
+    return Rotl(hash ^ MixWord(word), R2) * M + N;
 }
 
 // avalanche
@@ -99,7 +112,7 @@ uint32_t MurmurHash3InjectOverride(const uint8_t *data, size_t len, uint32_t res
             key.erase(0, pos + preSize);
             return static_cast<uint32_t>(StrToUnsignedLong(key));
         } else {
-            return Fmix(result);
+            return result;
         }
     });
 
@@ -108,12 +121,43 @@ uint32_t MurmurHash3InjectOverride(const uint8_t *data, size_t len, uint32_t res
         if (specifyKey == key) {
             return resultHash;
         } else {
-            return Fmix(result);
+            return result;
         }
     });
-    return Fmix(result);
+    return result;
 }
 #endif
+
+void MurmurHash3Stream32::Update(const uint8_t *data, size_t len)
+{
+    if (len == 0) {
+        return;
+    }
+    const size_t buffered = length_ % sizeof(tail_);
+    length_ += static_cast<uint32_t>(len);
+    if (buffered != 0) {
+        const size_t take = std::min(len, sizeof(tail_) - buffered);
+        std::copy_n(data, take, tail_ + buffered);
+        if (buffered + take < sizeof(tail_)) {
+            return;
+        }
+        hash_ = MixBlock(hash_, tail_);
+        data += take;
+        len -= take;
+    }
+    while (len >= sizeof(tail_)) {
+        hash_ = MixBlock(hash_, data);
+        data += sizeof(tail_);
+        len -= sizeof(tail_);
+    }
+    std::copy_n(data, len, tail_);
+}
+
+uint32_t MurmurHash3Stream32::Finish() const
+{
+    const uint32_t tail = GetRemain(tail_, length_ % sizeof(tail_));
+    return Fmix(hash_ ^ MixWord(tail) ^ length_);
+}
 
 uint32_t MurmurHash3_32(const uint8_t *data, size_t len, uint32_t seed)
 {
@@ -123,37 +167,12 @@ uint32_t MurmurHash3_32(const uint8_t *data, size_t len, uint32_t seed)
 #ifdef WITH_TESTS
     INJECT_POINT("add.node.redirect", [data, len]() { return GetNodeRedirectForInject(data, len); });
 #endif
-    uint32_t result = seed;
-    uint32_t k;
-
-    // process body: 4 bytes a block
-    const uint32_t *block = reinterpret_cast<const uint32_t *>(data);
-    const size_t blockNum = len / sizeof(uint32_t);
-    for (size_t i = 0; i < blockNum; ++i) {
-        k = *(block++);
-        k *= C1;
-        k = Rotl(k, R1);
-        k *= C2;
-        result ^= k;
-        result = Rotl(result, R2);
-        result = result * M + N;
-    }
-
-    // process remaining <=3 bytes
-    const uint8_t mod = len & 3;
-    if (mod != 0) {
-        k = GetRemain(reinterpret_cast<const uint8_t *>(block), mod);
-        k *= C1;
-        k = Rotl(k, R1);
-        k *= C2;
-        result ^= k;
-    }
-
-    // avalanche
-    result ^= len;
+    MurmurHash3Stream32 stream(seed);
+    stream.Update(data, len);
 #ifdef WITH_TESTS
-    return MurmurHash3InjectOverride(data, len, result);
+    return MurmurHash3InjectOverride(data, len, stream.Finish());
+#else
+    return stream.Finish();
 #endif
-    return Fmix(result);
 }
 }  // namespace datasystem

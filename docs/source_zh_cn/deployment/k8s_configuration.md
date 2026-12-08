@@ -238,12 +238,14 @@ global:
 
 ### Spill相关配置
 
+单目录配置保留原路径即可。多目录请使用一个逗号分隔的字符串，例如 `"/mnt/ssd1,/mnt/ssd2"`，并确保每个路径都已挂载到 Worker 容器。
+
 | 配置项 | 类型 | 默认值 | 描述 |
 |-----|------|---------|-------------|
-| global.spill.spillDirectory | string | `""` | 配置缓存溢出功能的本地磁盘路径，为空表示禁用缓存溢出功能。当配置该路径后，溢出的缓存数据将保存在该路径下的 `datasystem_spill_data` 目录下 |
+| global.spill.spillDirectory | string | `""` | 本地 Spill 目录。支持单个路径或逗号分隔的多个路径，留空关闭本地 Spill。文件写入各路径下的 `datasystem_spill_data` 子目录 |
 | global.spill.spillSizeLimit | string | `"0"` | 配置缓存溢出的最大容量（以字节为单位） |
-| global.spill.spillThreadNum | int | `8` | 表示溢出数据写文件的最大并行度，线程数越多会消耗越多的CPU和I/O资源 |
-| global.spill.spillIoMode | string | `"buffered"` | Spill写盘模式。`buffered`使用缓冲I/O；`direct_io_uring`使用异步Direct I/O，不能直接使用Direct I/O的对象会自动回退到缓冲I/O |
+| global.spill.spillThreadNum | int | `8` | 每个 Worker 用来准备驱逐对象写盘的后台线程数。 |
+| global.spill.spillIoMode | string | `"buffered"` | 选择对象写入本地磁盘的方式。默认 `buffered` 使用操作系统的文件缓存。选择 `direct_io_uring` 时，Worker 会尝试绕过文件缓存，异步写入 64 KiB 至 64 MiB 的对象。此范围外的对象仍使用文件缓存。 |
 | global.spill.spillFileMaxSizeMb | int | `200` | 单个溢出文件的最大大小（以MB为单位），对于小于此值的对象，会聚合存储于同一个文件中，对于超过此值的对象，将以单个对象单独存为一个文件 |
 | global.spill.spillFileOpenLimit | int | `512` | 溢出文件的最大打开文件描述符数量。若已打开文件数超过此值，系统将临时关闭部分文件以防止超出系统最大限制。在系统资源有限的情况下，应适当调低此数值 |
 | global.spill.spillEnableReadahead | bool | `true` | 是否启用磁盘预读功能。禁用预读可减少内部 oversized 分范围读的额外读放大 |
@@ -252,6 +254,8 @@ global:
 | global.spill.evictionLowWatermarkRatio | float | `0.8` | 内存占用率低水位（比例 0.0-1.0），后台驱逐运行直至占用率降至该比例及以下。有效范围 0.01-0.99，须小于 evictionHighWatermarkRatio |
 | global.spill.spillHighWatermarkRatio | float | `0.8` | Spill 目录占用率高水位（相对 spill_size_limit 的比例 0.0-1.0）。有效范围 0.02-1.0，须大于 spillLowWatermarkRatio |
 | global.spill.spillLowWatermarkRatio | float | `0.6` | Spill 目录占用率低水位（相对 spill_size_limit 的比例 0.0-1.0）。有效范围 0.01-0.99，须小于 spillHighWatermarkRatio |
+
+启用本地 Spill 后，每个 Worker 固定创建 4 个文件管理器。目录依配置顺序轮流分给管理器 0 至 3，目录不足时循环复用。缓冲 I/O 优先复用可写文件。管理器分到多个目录时，新建文件会在这些目录间轮转，并跳过剩余空间不足以容纳本次写入的目录。每个管理器在 `direct_io_uring` 模式下成功初始化时各有一个 ring，队列深度为 48，最多接受 192 个排队及在途请求，有读请求时为读取预留 8 个槽位。
 
 - **样例1**：
 

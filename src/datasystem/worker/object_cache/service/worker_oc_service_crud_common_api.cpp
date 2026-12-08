@@ -54,7 +54,7 @@
 #include "datasystem/worker/client_manager/client_manager.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/kv_event/kv_event_publisher.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/common/util/uuid_generator.h"
 
 DS_DECLARE_bool(ipc_through_shared_memory);

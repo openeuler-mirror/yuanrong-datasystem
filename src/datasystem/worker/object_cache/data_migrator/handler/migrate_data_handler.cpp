@@ -35,7 +35,7 @@
 #include "datasystem/worker/object_cache/data_migrator/strategy/node_selector.h"
 #include "datasystem/worker/object_cache/data_migrator/transport/fast_migrate_transport2.h"
 #include "datasystem/worker/object_cache/data_migrator/transport/tcp_migrate_transport.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 
 DS_DECLARE_uint32(data_migrate_rate_limit_mb);
 

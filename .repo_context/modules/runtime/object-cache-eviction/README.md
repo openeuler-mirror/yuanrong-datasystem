@@ -394,3 +394,7 @@
   `meta_is_moving`、低水位跳过、锁失败、version 变化和本地 cleanup 失败不触发该可用性兜底。
 - 如果未来要让 memory eviction 真正并发，需要先设计候选队列并发、对象锁竞争、低水位判断和 batch flush 的一致性，不能恢复 `eviction_thread_num` 作为调优入口。
 - 如果未来扩展到 `EvictSpilledObjects` 或 `SpillImpl` fallback 异步化，需要单独定义 spill eviction list erase、compact 触发和 spill 成功收尾语义。
+
+### Spill backend fault isolation
+
+When an I/O engine fails, it stops admission before cancelling its outstanding operations. The failed ring, original slot addresses, buffers, file references and affected extents have an independent lifetime until the kernel reports the original completions. If cancellation exceeds the grace period the engine reports failure and stops serving that ring; other engines can continue. A cancellation CQE alone does not release the original I/O resources. Buffered reads use the synchronous path for small objects. The file manager reports logical completion and fallback pwrite counters separately from the engine's kernel CQE counters.
