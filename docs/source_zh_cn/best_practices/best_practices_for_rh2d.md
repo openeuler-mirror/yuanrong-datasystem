@@ -22,7 +22,7 @@ openYuanrong datasystem 支持 RH2D over P2P-Transfer RoCE（RDMA over Converged
 4. HCCS 场景要求构建产物包含 HIXL 支持，且使用的 `cann_hixl` 需支持 `comm_resource_config.listen_port`。构建时未发现 HIXL 头文件、`libcann_hixl.so` 或 `libmetadef.so`，将无法使用 `HCCS` 链路。
 5. HCCS 下，HeteroClient 同步 `MSetD2H` 按 `data_placement_policy` 为每个 key 选 Worker，同一次调用可以同时写入本机和异机。默认策略优先本机；选择 `PREFERRED_META_OWNER` 可让数据与元数据优先同址，使后续读取少一次 Worker 间回源。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
 6. `HccsBufferPool`：在 Worker 的 `--ascend_hccs_buffer_pool` 与 Client 的 `DS_ASCEND_HCCS_BUFFER_POOL` 设置匹配的正数规格（如 `4:8`）。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HIXL；走 HIXL 写的源显存需预注册，读的目标显存可临时注册。
-7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 注册到所有 engine，也可只注册到分配它的 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
+7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 只注册到分配它的 engine，也可配置为注册到所有 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
 8. 需要 HIXL 搬运的对象（FabricMem 全部对象、BufferPool 不走共享内存的对象）按目标 **engine endpoint** 合批，各调用一次 `TransferSync`。一次读可同时包含同机与跨机数据。`DS_HIXL_TRANSFER_THREAD_NUM` 控制 HIXL 并发线程数（默认 16，范围 1–64）。写入确认后才发布；设备完成状态不确定时停止请求、保留内存并重启 SDK，不能直接重写。
 9. 两种 HIXL 模式都要求 Worker 配置非空、无重复的 NPU 设备列表。设备或插件不可用时 Worker 不会报告就绪。
 10. 在两种 HCCS 模式下，每个 key 保存一段连续数据。`MSetD2H` 和 `MGetH2D` 分别按调用方提供的长度拼接和切分：例如可按 `[3,5]` 写入、按 `[4,4]` 读回。每个 key 的总字节数必须匹配。可通过 `GetMetaInfo` 查询已发布对象的原始写入分段。
@@ -216,9 +216,9 @@ dscli start -w --worker_address "${node_address}" --etcd_address "${etcd_address
 export DS_ASCEND_TRANSFER_TYPE=HccsFabricMem
 ```
 
-要让两块 arena 各自只注册到一张卡，在上述 Worker 命令中增加 `--ascend_fabric_mem_register_owner_only=true`。
-切换版本时先暂停 HIXL 写入，配套升级 SDK 和 Worker 后再恢复写入；Client 无需额外开关。一次批量读写可以同时使用同一 Worker 的两个 engine，
-每个对象只走实际持有其内存的 engine。回退时停流，将参数设回 `false` 并重启 Worker。
+默认按归属卡注册：一次批量读写可以使用同一 Worker 的两个 engine，每个对象走分配其内存的 engine。Client 无需配置注册策略。
+升级时先暂停 HIXL 写入，配套升级 SDK 和 Worker 后再恢复。若要保留所有 engine 共享注册的行为，启动 Worker 时显式设置 `--ascend_fabric_mem_register_owner_only=false`。
+FabricMem 的 AICPU unfold 也默认启用。若此前通过环境变量在 Worker 关闭它，升级时改用 `--hixl_fabric_mem_enable_aicpu_unfold=false`；Client 仍使用环境变量。
 
 Worker 参数说明：
 
@@ -230,7 +230,8 @@ Worker 参数说明：
 | `shared_memory_size_mb` | `1024` | Worker 可用于缓存数据的共享内存上限，单位为 MB；RH2D 场景推荐值为 `51200`，普通场景可使用默认值 |
 | `ascend_device_ids` | 空 | 多个逻辑设备 ID 使用逗号分隔，例如 `0,1,2,3,4,5,6,7`。空列表不启用 ROCE；两种 HCCS 模式均要求非空 |
 | `ascend_transfer_type` | `ROCE` | 支持 `ROCE`、`HccsFabricMem`、`HccsBufferPool`，区分大小写 |
-| `ascend_fabric_mem_register_owner_only` | `false` | 仅 `HccsFabricMem` 生效。`true` 只向每块 arena 的归属设备注册；`false` 注册到所有 engine |
+| `ascend_fabric_mem_register_owner_only` | `true` | 仅 `HccsFabricMem` 生效。`true` 只向每块 arena 的归属设备注册；`false` 注册到所有 engine |
+| `hixl_fabric_mem_enable_aicpu_unfold` | `true` | 仅 `HccsFabricMem` 生效。设为 `false` 关闭 Worker engine 的 AICPU unfold；不受客户端环境变量影响 |
 | `ascend_hccs_buffer_pool` | `0:0` | `0:0` 与空均表示未配置池。仅 `HccsBufferPool` 必填：两个正整数 `<count>:<size>`，例如 `4:8` |
 | `hixl_cs_enable` | `False` | 是否由 Worker 通过 HIXL `LocalCommRes` version 1.3 启用 HIXL CS；仅 HCCS 链路使用。启用后支持同节点跨进程、同 NPU 卡建链，并利用 CS 针对小数据传输的专项优化降低通信时延 |
 
@@ -261,6 +262,7 @@ export DS_HIXL_CS_ENABLE=0
 | --- | --- | --- |
 | `DS_ASCEND_TRANSFER_TYPE` | 未设置 | 可指定 `ROCE`、`HccsFabricMem`、`HccsBufferPool`；指定时必须与 Worker 的有效类型一致 |
 | `DS_ASCEND_HCCS_BUFFER_POOL` | 空 | 与 `0:0` 等价，表示未配置池。仅 `HccsBufferPool` 必填，如 `4:8`；与 Worker 配置保持一致 |
+| `DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD` | `true` | 仅 `HccsFabricMem` 生效。控制 Client engine 的 AICPU unfold，设为 `false` 可关闭 |
 | `DS_HIXL_CS_ENABLE` | `0` | 是否通过 HIXL `LocalCommRes` version 1.3 启用 HIXL CS，必须与 Worker 的 `hixl_cs_enable` 一致 |
 | `HCCL_INTRA_ROCE_ENABLE` | 未设置 | HIXL 链路协议开关。未设置时 A2 默认使用 RoCE、A3 默认使用 HCCS，设置为 `1` 时使用 RoCE；数据系统不感知该协议选择，也不会据此改写 buffer-pool 配置，Worker 和 Client 必须一致 |
 

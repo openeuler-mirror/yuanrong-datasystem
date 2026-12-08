@@ -214,14 +214,16 @@ class CliStartTest(unittest.TestCase):
         config = json.loads((START_PY.parent / "deploy/conf/worker_config.json").read_text())
         self.assertEqual(config["ascend_transfer_type"]["value"], "ROCE")
         self.assertEqual(config["ascend_hccs_buffer_pool"]["value"], "0:0")
-        self.assertIn("ascend_fabric_mem_register_owner_only", keys)
-        self.assertEqual(config["ascend_fabric_mem_register_owner_only"]["value"], "false")
+        fabric_flags = ("ascend_fabric_mem_register_owner_only", "hixl_fabric_mem_enable_aicpu_unfold")
+        for flag in fabric_flags:
+            self.assertIn(flag, keys)
+            self.assertEqual(config[flag]["value"], "true")
         for kind in ("ROCE", "HccsFabricMem", "HccsBufferPool"):
             params = {"ascend_transfer_type": kind, "ascend_device_ids": "0,1", "shared_memory_size_mb": "2048"}
             if kind == "HccsBufferPool":
                 params["ascend_hccs_buffer_pool"] = "4:8"
             elif kind == "HccsFabricMem":
-                params["ascend_fabric_mem_register_owner_only"] = "true"
+                params.update(dict.fromkeys(fabric_flags, "false"))
             with self.subTest(kind=kind):
                 command = self.command.build_command(params, use_ums=False)
                 for name, value in params.items():

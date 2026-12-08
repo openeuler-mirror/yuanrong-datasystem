@@ -41,7 +41,7 @@
         int _aclRet = (aclRet);                                                                                        \
         if (_aclRet != 0) {                                                                                            \
             return Status(StatusCode::K_ACL_ERROR, __LINE__, __FILE__, FormatString("%s api failed with error code %d" \
-            ", please refer to %s documentation for detailed error information. ", interType, aclRet, interType));     \
+            ", please refer to %s documentation for detailed error information. ", interType, _aclRet, interType));     \
         }                                                                                                              \
         return Status::OK();                                                                                           \
     } while (false)

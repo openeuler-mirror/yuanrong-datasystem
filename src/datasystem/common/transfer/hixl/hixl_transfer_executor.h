@@ -34,7 +34,7 @@ struct HixlOptions {
     std::string localIp;
     std::string bufferPool;
     bool csEnable = false;
-    bool aicpuUnfold = false;
+    bool aicpuUnfold = true;
     uint16_t commPort = 26666;
     size_t threads = 16;
     bool registerOwnerOnly = false;

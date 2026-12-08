@@ -42,6 +42,7 @@ DS_DECLARE_string(ascend_transfer_type);
 DS_DECLARE_string(ascend_device_ids);
 DS_DECLARE_string(ascend_hccs_buffer_pool);
 DS_DECLARE_bool(ascend_fabric_mem_register_owner_only);
+DS_DECLARE_bool(hixl_fabric_mem_enable_aicpu_unfold);
 DS_DECLARE_bool(hixl_cs_enable);
 DS_DECLARE_string(l2_cache_type);
 DS_DECLARE_string(log_dir);

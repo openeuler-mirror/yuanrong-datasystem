@@ -121,9 +121,10 @@ Status ReadClientAscendConfig(AscendTransferType &requested, std::optional<HixlO
     if (value.mode == HixlMode::BufferPool) {
         value.bufferPool = Env("DS_ASCEND_HCCS_BUFFER_POOL");
         RETURN_IF_NOT_OK(ValidateAscendBufferPool(value.bufferPool));
+    } else {
+        value.aicpuUnfold = GetBoolFromEnv("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD", value.aicpuUnfold);
     }
     value.csEnable = GetBoolFromEnv("DS_HIXL_CS_ENABLE", false);
-    value.aicpuUnfold = GetBoolFromEnv("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD", false);
     value.threads = std::clamp(GetInt32FromEnv("DS_HIXL_TRANSFER_THREAD_NUM", DEFAULT_THREADS), 1, MAX_THREADS);
     options = std::move(value);
     return Status::OK();
@@ -161,16 +162,14 @@ void ReleaseClientHixl(std::shared_ptr<HixlSession> session)
     }
 }
 
-Status StartWorkerHixl(AscendTransferType type, const std::string &ip, uint64_t capacityMiB,
-                       std::shared_ptr<HixlSession> &owner)
+Status ReadWorkerHixlConfig(AscendTransferType type, const std::string &ip, uint64_t capacityMiB, HixlOptions &out)
 {
-    std::lock_guard<std::mutex> lock(initMutex);
-    CHECK_FAIL_RETURN_STATUS(!WorkerHixl(), K_NOT_READY, "HIXL worker already running");
     CHECK_FAIL_RETURN_STATUS(UsesHixl(type), K_INVALID, "Expected a HIXL Ascend transfer type");
     HixlOptions options{ MemoryMode(type), false, {}, ip, {} };
     RETURN_IF_NOT_OK(ParseAscendDevices(FLAGS_ascend_device_ids, options.devices));
     if (options.mode == HixlMode::FabricMem) {
         options.registerOwnerOnly = FLAGS_ascend_fabric_mem_register_owner_only;
+        options.aicpuUnfold = FLAGS_hixl_fabric_mem_enable_aicpu_unfold;
         const auto count = options.devices.size();
         const auto alignment = count * FABRIC_ARENA_ALIGNMENT_MIB;
         CHECK_FAIL_RETURN_STATUS(capacityMiB != 0 && capacityMiB % alignment == 0, K_INVALID,
@@ -181,9 +180,19 @@ Status StartWorkerHixl(AscendTransferType type, const std::string &ip, uint64_t 
         RETURN_IF_NOT_OK(ValidateAscendBufferPool(options.bufferPool));
     }
     options.csEnable = FLAGS_hixl_cs_enable;
-    options.aicpuUnfold = GetBoolFromEnv("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD", false);
     int32_t port = GetInt32FromEnv("DS_HIXL_COMM_LISTEN_PORT", DEFAULT_PORT);
     options.commPort = port > 0 && port <= UINT16_MAX ? port : DEFAULT_PORT;
+    out = std::move(options);
+    return Status::OK();
+}
+
+Status StartWorkerHixl(AscendTransferType type, const std::string &ip, uint64_t capacityMiB,
+                       std::shared_ptr<HixlSession> &owner)
+{
+    std::lock_guard<std::mutex> lock(initMutex);
+    CHECK_FAIL_RETURN_STATUS(!WorkerHixl(), K_NOT_READY, "HIXL worker already running");
+    HixlOptions options{};
+    RETURN_IF_NOT_OK(ReadWorkerHixlConfig(type, ip, capacityMiB, options));
     std::shared_ptr<HixlSession> session;
     INJECT_POINT("HixlRuntime.BeforeStartWorkerEngine");
     RETURN_IF_NOT_OK(Create(std::move(options), session));

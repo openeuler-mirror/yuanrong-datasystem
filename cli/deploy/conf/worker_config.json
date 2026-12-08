@@ -576,8 +576,12 @@
         "description": "Ascend transfer type: ROCE, HccsFabricMem or HccsBufferPool. Configure ascend_device_ids to enable it. FabricMem requires shared_memory_size_mb to be a positive multiple of the device count times 1024 MiB."
     },
     "ascend_fabric_mem_register_owner_only": {
-        "value": "false",
-        "description": "In HccsFabricMem, register each arena only on its owning device's engine. By default all engines register every arena. Ignored by other types."
+        "value": "true",
+        "description": "In HccsFabricMem, register each arena only on its owning device's engine. Set false to register every arena on all engines. Ignored by other types."
+    },
+    "hixl_fabric_mem_enable_aicpu_unfold": {
+        "value": "true",
+        "description": "Enable AICPU unfold on Worker HccsFabricMem engines. Ignored by other types."
     },
     "ascend_hccs_buffer_pool": {
         "value": "0:0",

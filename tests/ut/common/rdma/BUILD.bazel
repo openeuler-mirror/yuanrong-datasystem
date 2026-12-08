@@ -54,6 +54,7 @@ ds_cc_test(
     srcs = ["hixl_endpoint_batch_test.cpp"],
     deps = [
         "//src/datasystem/client/object_cache:hixl_device_batch",
+        "//src/datasystem/common/device/ascend:acl_device_manager",
         "//src/datasystem/common/transfer/hixl:hixl_runtime",
         "//src/datasystem/common/transfer/hixl:hixl_transport",
     ],

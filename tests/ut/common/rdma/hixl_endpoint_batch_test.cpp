@@ -6,6 +6,7 @@
 #include <cstring>
 #include <cstdlib>
 #include "datasystem/client/object_cache/hixl_device_batch.h"
+#include "datasystem/common/device/ascend/acl_device_manager.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/transfer/hixl/hixl_runtime.h"
@@ -65,6 +66,39 @@ TEST(HixlConfigurationTest, ClientReadsOnlyTheSelectedModesParameters)
     EXPECT_EQ(options->localIp, "192.0.2.7");
     selection.Set("hccs");
     EXPECT_EQ(ReadClientAscendConfig(type, options).GetCode(), K_INVALID);
+}
+
+TEST(HixlConfigurationTest, FabricMemClientEnvironmentIsIndependentOfWorkerFlags)
+{
+    ScopedVariable selection("DS_ASCEND_TRANSFER_TYPE"), unfold("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD");
+    selection.Set("HccsFabricMem");
+    const auto devices = FLAGS_ascend_device_ids;
+    const bool ownerOnly = FLAGS_ascend_fabric_mem_register_owner_only;
+    const bool workerUnfold = FLAGS_hixl_fabric_mem_enable_aicpu_unfold;
+    Raii restore([&] {
+        FLAGS_ascend_device_ids = devices;
+        FLAGS_ascend_fabric_mem_register_owner_only = ownerOnly;
+        FLAGS_hixl_fabric_mem_enable_aicpu_unfold = workerUnfold;
+    });
+    FLAGS_ascend_device_ids = "0";
+    auto check = [&](const char *value, bool expectClientUnfold, bool expectWorkerUnfold, bool expectOwnerOnly) {
+        unfold.Set(value);
+        AscendTransferType type;
+        std::optional<HixlOptions> client;
+        ASSERT_TRUE(ReadClientAscendConfig(type, client).IsOk());
+        ASSERT_TRUE(client);
+        EXPECT_EQ(client->aicpuUnfold, expectClientUnfold);
+        EXPECT_FALSE(client->registerOwnerOnly);
+        HixlOptions worker{};
+        ASSERT_TRUE(ReadWorkerHixlConfig(type, "127.0.0.1", FABRIC_ARENA_ALIGNMENT_MIB, worker).IsOk());
+        EXPECT_EQ(worker.aicpuUnfold, expectWorkerUnfold);
+        EXPECT_EQ(worker.registerOwnerOnly, expectOwnerOnly);
+    };
+    check(nullptr, true, true, true);
+    FLAGS_ascend_fabric_mem_register_owner_only = false;
+    check("false", false, true, false);
+    FLAGS_hixl_fabric_mem_enable_aicpu_unfold = false;
+    check("true", true, false, false);
 }
 
 TEST(HixlConfigurationTest, WorkerValidatesRawCapacityBeforeStartingEngines)
@@ -298,6 +332,18 @@ protected:
     static inline int registrations, releases, failAt;
     DsHixlApi api{};
 };
+
+TEST_F(HixlEndpointBatchTest, FailedAclDeviceBindIsNotCalledAgainForErrorReporting)
+{
+    int calls = 0;
+    auto setDevice = [&](int32_t) { return ++calls; };
+    HixlOptions options{ HixlMode::FabricMem, true, { 0 }, "127.0.0.1", {} };
+    HixlTransport transport(std::move(options), api, [&](int32_t device) { RETURN_ACL_RESULT(setDevice(device)); });
+    auto rc = transport.Init();
+    EXPECT_EQ(rc.GetCode(), K_ACL_ERROR);
+    EXPECT_NE(rc.GetMsg().find("ACL api failed with error code 1,"), std::string::npos);
+    EXPECT_EQ(calls, 1);
+}
 
 TEST_F(HixlEndpointBatchTest, ReadAndWriteCanExecuteTogetherOnOneConnectedEndpoint)
 {
