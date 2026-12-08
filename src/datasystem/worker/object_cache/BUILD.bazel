@@ -151,6 +151,7 @@ ds_cc_library(
         "worker_request_manager.h",
     ],
     deps = [
+        "//src/datasystem/protos:object_posix_cc_proto",
         ":cache_hit_info",
         "//src/datasystem/common/iam:common_iam",
         "//src/datasystem/common/log:common_log",
@@ -180,6 +181,8 @@ ds_cc_library(
         "worker_request_manager.cpp",
     ],
     deps = [
+        "//src/datasystem/common/rdma:fast_transport_base_header",
+        "//src/datasystem/common/transfer/hixl:hixl_runtime",
         ":cache_hit_info",
         ":worker_request_manager_header",
         "//src/datasystem/common/object_cache:common_object_cache",
@@ -700,6 +703,7 @@ ds_cc_library(
         "worker_worker_oc_service_impl.cpp",
     ],
     deps = [
+        "//src/datasystem/worker/object_cache/service:worker_oc_service_append_impl",
         ":cache_hit_info",
         "//src/datasystem/worker:worker_flags",
         ":worker_oc_service_impl",

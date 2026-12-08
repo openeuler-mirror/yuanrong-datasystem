@@ -45,6 +45,7 @@
 #include "datasystem/common/util/compatibility_manager.h"
 #include "datasystem/common/util/fd_pass.h"
 #include "datasystem/common/util/format.h"
+#include "datasystem/common/util/memory.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/version.h"
@@ -73,6 +74,27 @@ void LogShmConnectionFailure(const HostPort &workerAddr, uint64_t attemptId, int
     LOG(WARNING) << "[TransportGet][SHM_CONNECTION] SHM unavailable; requests can use fallback, worker: "
                  << workerAddr.ToString() << ", attempt: " << attemptId << ", retry_ms: " << retryDelayMs
                  << ", connect_us: " << connectUs << ", status: " << result.ToString();
+}
+
+// Gather committed fragments in publication order while the read reference pins the mapping.
+Status CopyAppendPayload(const GetRspPb::ObjectInfoPb &info, const ShmUnitInfo &unit, RpcMessage &message)
+{
+    const auto payloadOffset = static_cast<uint64_t>(unit.offset) + static_cast<uint64_t>(info.metadata_size());
+    const auto mappedSize = unit.mmapSize - payloadOffset;
+    const auto *payload = static_cast<const uint8_t *>(unit.pointer) + payloadOffset;
+    RETURN_IF_NOT_OK(message.AllocMem(static_cast<size_t>(unit.size)));
+    auto *destination = static_cast<uint8_t *>(message.Data());
+    uint64_t copied = 0;
+    for (const auto &record : info.append_record()) {
+        const auto offset = record.offset();
+        const auto size = record.data_size();
+        CHECK_FAIL_RETURN_STATUS(offset <= mappedSize && size <= mappedSize - offset && size <= unit.size - copied,
+                                 K_RUNTIME_ERROR, "Append record exceeds shared-memory mapping");
+        RETURN_IF_NOT_OK(HugeMemoryCopy(destination + copied, unit.size - copied, payload + offset, size));
+        copied += size;
+    }
+    CHECK_FAIL_RETURN_STATUS(copied == unit.size, K_RUNTIME_ERROR, "Append record lengths do not match data size");
+    return Status::OK();
 }
 
 Status RemainingTimeoutMs(int64_t &timeoutMs)
@@ -567,9 +589,18 @@ Status ShmSession::BuildResult(const GetRspPb::ObjectInfoPb &info, const DataGet
     CHECK_FAIL_RETURN_STATUS(mmapEntry->GetMmapSize() == unit->mmapSize, K_RUNTIME_ERROR,
                              "WorkerOCService Get mmap size does not match the cached fd");
 
+    shmOwner->BindMmapEntry(std::move(mmapEntry));
     DataGetResult built;
-    built.response.mutable_error()->set_error_code(K_OK);
+    built.kind = AccessTransportKind::SHM;
     built.response.set_data_size(info.data_size());
+    if (!info.append_record().empty()) {
+        RETURN_IF_NOT_OK(CopyAppendPayload(info, *unit, built.rpcPayloads.emplace_back()));
+        CHECK_FAIL_RETURN_STATUS(IsAlive(), K_RPC_UNAVAILABLE, "Shared-memory session closed while reading Append");
+        built.response.set_data_source(DATA_IN_PAYLOAD);
+        result = std::move(built);
+        return Status::OK();
+    }
+    built.response.mutable_error()->set_error_code(K_OK);
     built.response.set_data_source(DataTransferSource::DATA_ALREADY_TRANSFERRED);
     built.externalData = static_cast<const uint8_t *>(unit->pointer) + unit->offset;
     built.externalSize = unit->size;
@@ -581,11 +612,9 @@ Status ShmSession::BuildResult(const GetRspPb::ObjectInfoPb &info, const DataGet
     meta.mode.SetConsistencyType(ConsistencyType(info.consistency_type()));
     meta.workerAddr = workerAddr_;
     built.externalMeta = std::move(meta);
-    shmOwner->BindMmapEntry(std::move(mmapEntry));
     built.externalOwner = std::move(owner);
     CHECK_FAIL_RETURN_STATUS(IsAlive(), K_RPC_UNAVAILABLE,
                              "Shared-memory session closed while materializing the result");
-    built.kind = AccessTransportKind::SHM;
     result = std::move(built);
     return Status::OK();
 }
@@ -602,6 +631,9 @@ Status ShmSession::BuildQueryAndGetResult(const QueryAndGetShmInfoPb &info, cons
     objectInfo.set_shm_id(info.shm_id());
     objectInfo.set_write_mode(info.write_mode());
     objectInfo.set_consistency_type(info.consistency_type());
+    if (!info.append_record().empty()) {
+        *objectInfo.mutable_append_record() = info.append_record();
+    }
     return BuildResult(objectInfo, input, result, std::move(owner));
 }
 

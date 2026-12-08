@@ -27,12 +27,12 @@
 #include "datasystem/client/object_cache/transport/data_plane/data_plane_executor.h"
 #include "datasystem/client/object_cache/transport/object_read/object_read_types.h"
 #include "datasystem/common/util/thread_pool.h"
-#include "datasystem/protos/master_object.pb.h"
+#include "datasystem/protos/object_posix.pb.h"
 
 namespace datasystem {
 namespace client {
 struct ReplicaReadRequest {
-    const master::ObjectLocationInfoPb *location = nullptr;
+    const QueryAndGetLocationInfoPb *location = nullptr;
     ObjectReadItemResult *result = nullptr;
     std::shared_ptr<const TransportReadContext> context{};
 };
@@ -59,7 +59,7 @@ public:
      * @param[in] traceEnabled Whether to record detailed transport phase timing.
      * @return K_OK when one replica succeeds; the final read error otherwise.
      */
-    virtual Status Read(const master::ObjectLocationInfoPb &location, ObjectReadItemResult &result,
+    virtual Status Read(const QueryAndGetLocationInfoPb &location, ObjectReadItemResult &result,
                         std::shared_ptr<const TransportReadContext> context, bool traceEnabled = false);
 
     /**

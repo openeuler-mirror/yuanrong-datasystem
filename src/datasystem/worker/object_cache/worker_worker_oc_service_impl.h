@@ -36,6 +36,7 @@ namespace datasystem {
 namespace object_cache {
 class WorkerOCServiceImpl;
 class LocalHixlSources;
+struct GetObjEntryParams;
 
 class WorkerWorkerOCServiceImpl : public WorkerWorkerOCService, public IWorkerWorkerOCService {
 public:
@@ -95,6 +96,9 @@ public:
      * @return Status of the call.
      */
     Status GetClusterState(const GetClusterStateReqPb &req, GetClusterStateRspPb &rsp) override;
+
+    // Return published sizes and per-key status for locally readable objects.
+    Status QueryObjectInfo(const QueryObjectInfoReqPb &req, QueryObjectInfoRspPb &rsp) override;
 
     /**
      * @brief Get peer-observed hash ring from the local worker service.
@@ -260,6 +264,14 @@ private:
                                bool fromClientRead, HitSource &pendingHit, std::shared_ptr<AggregateMemory> batchPtr,
                                RemoteH2DRootInfoPb *batchRootInfo = nullptr, Status *fallbackStatus = nullptr,
                                BatchRh2dContext *batchRh2dContext = nullptr);
+
+    // Capture the local Append snapshot and release the entry read lock before transferring its data.
+    Status ReadAppendObject(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
+                            std::vector<RpcMessage> &payload, BatchRh2dContext *batch, SafeObjType &lockedEntry,
+                            bool standardRead);
+    // Write from the pinned snapshot under the existing batch lane and UB admission.
+    Status WriteAppendObjectToUb(const GetObjectRemoteReqPb &req, const GetObjEntryParams &params,
+                                 GetObjectRemoteRspPb &rsp, BatchRh2dContext *batch);
 
     Status FillHixlReadLocation(const std::string &objectKey, const HixlReaderPb &reader,
                                 LocalHixlSources *batchSources, bool writeLocked, SafeObjType &entry,

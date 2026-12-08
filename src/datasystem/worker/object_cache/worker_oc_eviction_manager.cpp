@@ -1405,6 +1405,7 @@ bool WorkerOcEvictionManager::ValidateLockedCandidate(EvictionLoopState &st, con
     auto *append = entry->GetAppendState();
     const bool deferAppend = append != nullptr && entry->IsNoneL2CacheEvictMode() && !append->CanEvict();
     if (deferAppend || IsObjectBeingRebalanced(candidate.objectKey)) {
+        INJECT_POINT_NO_RETURN("WorkerOcEvictionManager.CandidateDeferred");
         trace->rc = Status(K_NOT_READY, deferAppend ? "Append is in use or expiring" : "Object is being rebalanced");
         (void)st.evictionList->Erase(candidate.objectKey);
         st.evictFailedIds->push_back({ candidate, READD_COUNTER });
@@ -2347,6 +2348,7 @@ Status WorkerOcEvictionManager::DeletePrimaryEndLifeMetadata(
     Timer rpcAttemptTimer;
     Status rc = DeleteAllCopyMetaForPrimaryEndLife(masterAddr, needDeleteMetaCandidates, allowRedirect, timeoutMs,
                                                    failedKeys, redirectGroups);
+    INJECT_POINT_NO_RETURN("WorkerOcEvictionManager.EndLifeRpcFinished");
     auto attempt = static_cast<uint32_t>(needDeleteMetaCandidates.front().task.retryableFailureCount) + 1;
     LogPrimaryEndLifeRpcAttempt(masterAddr, topologyVersion, !allowRedirect, deferred, attempt,
                                 rpcAttemptTimer.ElapsedMilliSecond(), rpcTotalTimer.ElapsedMilliSecond(),
@@ -2480,6 +2482,7 @@ void WorkerOcEvictionManager::ProcessPrimaryEndLifeLocalErase(std::vector<Primar
             }
         }
         FinishPrimaryEndLifeTask(finishTask, failed);
+        INJECT_POINT_NO_RETURN("WorkerOcEvictionManager.LocalEndLifeFinished");
     }
 }
 

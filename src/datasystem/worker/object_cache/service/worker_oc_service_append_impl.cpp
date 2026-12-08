@@ -15,14 +15,24 @@
  */
 
 /**
- * Description: Worker service for Append reservations, publication, expiry and eviction.
+ * Description: Worker service for Append reservations, publication, reads, expiry and eviction.
  */
 #include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 
 #include <algorithm>
 #include <limits>
+#include <memory>
+#include <new>
+#include <optional>
 #include <utility>
+#include <vector>
 
+#include "datasystem/common/rdma/rdma_util.h"
+#include "datasystem/common/rdma/fast_transport_base.h"
+#include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
+#include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
+#include "datasystem/common/util/numa_util.h"
+#include "datasystem/worker/object_cache/worker_worker_oc_api.h"
 #include "datasystem/common/constants.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/rpc/api_deadline.h"
@@ -35,6 +45,7 @@
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/status_helper.h"
+#include "datasystem/common/util/uri.h"
 #include "datasystem/protos/master_object.pb.h"
 #include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
@@ -578,12 +589,22 @@ Status WorkerOcServiceAppendImpl::Register(const std::string &key, SafeObjType &
         return Status::OK();
     }
     const bool conflict = rc.GetCode() == K_NOT_OWNER;
-    if (!conflict && rc.GetCode() != K_INVALID) {
+    if (!publication.directoryMayExist && !conflict && rc.GetCode() != K_INVALID) {
         return rc;
     }
     ObjectMetaPb meta;
-    if (QueryDirectory(key, meta).IsError() || meta.object_key().empty() ||
-        (meta.is_append() && meta.primary_address() == address_)) {
+    if (QueryDirectory(key, meta).IsError() || meta.object_key().empty()) {
+        return rc;
+    }
+    const bool localAppend = meta.is_append() && meta.primary_address() == address_;
+    if (publication.directoryMayExist) {
+        if (localAppend && meta.version() != 0) {
+            publication.version = meta.version();
+            return Status::OK();
+        }
+        return rc;
+    }
+    if (localAppend) {
         return rc;
     }
     RETURN_IF_NOT_OK(DemotePlaceholder(*objectTable_, key, entry, meta.is_append()));
@@ -693,5 +714,309 @@ Status WorkerOcServiceAppendImpl::DrainNotifiedAppend(SafeObjType &entry, Object
     return Status::OK();
 }
 
+namespace {
+// Write one contiguous SHM range to a UB receive buffer and wait for the completion.
+Status WriteUbRange(const UrmaRemoteAddrPb &remote, const LocalSgeInfo &source,
+                    const std::optional<UrmaLateCompletionContext> &lateCompletionContext,
+                    std::vector<uint64_t> &eventKeys, UrmaWriteFailure *failure,
+                    const std::shared_ptr<UrmaSendLaneLease> &lane)
+{
+    const uint8_t dstChipId = remote.has_chip_id() ? static_cast<uint8_t>(remote.chip_id()) : INVALID_CHIP_ID;
+    if (lane != nullptr) {
+        return UrmaWritePayloadWithLane(remote, source.segAddr, source.segSize, source.sgeAddr, source.readOffset,
+                                        source.writeSize, source.metaDataSize, source.srcChipId, dstChipId, true,
+                                        eventKeys, lane, nullptr, failure, lateCompletionContext);
+    }
+    return UrmaWritePayload(remote, source.segAddr, source.segSize, source.sgeAddr, source.readOffset,
+                            source.writeSize, source.metaDataSize, source.srcChipId, dstChipId, true, eventKeys,
+                            nullptr, failure, lateCompletionContext);
+}
+
+void RecordGatherPostFailure(Status &status, UrmaWriteFailure *failure)
+{
+    int providerStatus = 0;
+    if (status.GetCode() == K_URMA_ERROR && status.HasExtra() &&
+        Uri::StrToInt(status.GetExtra().c_str(), providerStatus)) {
+        if (failure != nullptr) {
+            failure->providerStatus = providerStatus;
+        }
+        status.WithExtra("");
+    }
+}
+
+std::optional<Status> TryWriteAppendUbGather(
+    const GetObjEntryParams &params, const UrmaRemoteAddrPb &remote, uint64_t capacity, LocalSgeInfo source,
+    uint64_t &bytesWritten, UrmaWriteFailure *failure,
+    const std::optional<UrmaLateCompletionContext> &lateCompletionContext,
+    const std::shared_ptr<UrmaSendLaneLease> &lane)
+{
+    const auto &records = params.appendRecords;
+    std::vector<LocalSgeInfo> sources;
+    sources.reserve(records.size());
+    source.metaDataSize = params.metaSize;
+    uint64_t remaining = capacity;
+    for (const auto &record : records) {
+        source.readOffset = record.offset();
+        source.writeSize = std::min(record.data_size(), remaining);
+        if (source.writeSize == 0) {
+            break;
+        }
+        sources.push_back(source);
+        remaining -= source.writeSize;
+    }
+    const auto &address = remote.request_address();
+    const RemoteSegInfo target{ remote.seg_va(), remote.seg_data_offset(), address.host(), address.port(),
+                                remote.has_chip_id() ? static_cast<uint8_t>(remote.chip_id()) : INVALID_CHIP_ID };
+    if (failure != nullptr) {
+        *failure = {};
+    }
+    std::vector<uint64_t> eventKeys;
+    auto rc = lane != nullptr
+                  ? UrmaGatherWriteWithLane(target, sources, false, eventKeys, lane, lateCompletionContext)
+                  : UrmaGatherWrite(target, sources, false, eventKeys, lateCompletionContext, &remote);
+    if (rc.IsError()) {
+        RecordGatherPostFailure(rc, failure);
+        return rc.GetCode() == K_OUT_OF_RANGE ? std::nullopt : std::optional<Status>(std::move(rc));
+    }
+    auto remainingTime = [] { return GetRequestContext()->reqTimeoutDuration.CalcRemainingTime(); };
+    rc = WaitFastTransportEventWithFailure(eventKeys, remainingTime, [](Status &status) { return status; }, failure);
+    if (rc.IsOk()) {
+        bytesWritten = capacity - remaining;
+    } else if (!NeedDelayReleaseShmUnit(rc)) {
+        return Status(K_URMA_ERROR, rc.ToString());
+    }
+    return rc;
+}
+}  // namespace
+
+Status WorkerOcServiceAppendImpl::ReadLocalAppend(ObjectTable &objects, const std::string &key, LocalRead &read,
+                                                  bool sizeOnly, bool tryOnly)
+{
+    read.snapshot.reset();
+    std::shared_ptr<SafeObjType> entry;
+    auto rc = objects.Get(key, entry);
+    CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_NOT_FOUND, K_NO_AVAILABLE_WORKER, "Append primary is no longer local");
+    RETURN_IF_NOT_OK(rc);
+    rc = tryOnly ? entry->TryRLock()
+                 : entry->RLock(false, GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs());
+    CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_NOT_FOUND, K_NO_AVAILABLE_WORKER, "Append primary is gone");
+    RETURN_IF_NOT_OK(rc);
+    Raii unlock([&entry] { entry->RUnlock(); });
+    return ReadLocalAppendLocked(key, *entry, read, sizeOnly);
+}
+
+Status WorkerOcServiceAppendImpl::ReadLocalAppendLocked(const std::string &key, SafeObjType &entry, LocalRead &read,
+                                                        bool sizeOnly)
+{
+    const auto &object = *entry;
+    const auto *state = object.GetAppendState();
+    CHECK_FAIL_RETURN_STATUS(state != nullptr && object.IsPublished() && object.stateInfo.IsPrimaryCopy() &&
+                                 !object.stateInfo.IsCacheInvalid() && !state->IsExpiryNotified() &&
+                                 object.IsShmUnitExistsAndComplete(),
+                             K_NO_AVAILABLE_WORKER, "Append object has no readable local primary");
+    if (sizeOnly) {
+        read.dataSize = object.GetDataSize();
+        return Status::OK();
+    }
+    auto snapshot = GetObjEntryParams::Create(key, entry);
+    RETURN_IF_NOT_OK(state->ReadSnapshot(snapshot->appendRecords, snapshot->dataSize));
+    read.snapshot = std::move(snapshot);
+    return Status::OK();
+}
+
+Status WorkerOcServiceAppendImpl::BuildTcpPayload(const GetObjEntryParams &params, RpcMessage &payload)
+{
+    const auto dataSize = params.dataSize;
+    CHECK_FAIL_RETURN_STATUS(dataSize <= std::numeric_limits<size_t>::max(), K_RUNTIME_ERROR,
+                            "Append payload size exceeds addressable memory");
+    auto *source = static_cast<uint8_t *>(params.shmUnit->GetPointer()) + params.metaSize;
+    if (params.appendRecords.size() == 1) {
+        const auto &record = params.appendRecords.front();
+        std::unique_ptr<std::shared_ptr<ShmUnit>> owner(new (std::nothrow) std::shared_ptr<ShmUnit>(params.shmUnit));
+        CHECK_FAIL_RETURN_STATUS(owner != nullptr, K_OUT_OF_MEMORY, "Cannot retain Append TCP payload block");
+        auto release = [](void *, void *hint) { delete static_cast<std::shared_ptr<ShmUnit> *>(hint); };
+        RETURN_IF_NOT_OK(payload.TransferOwnership(source + record.offset(), static_cast<size_t>(dataSize),
+                                                   release, owner.get()));
+        (void)owner.release();
+        return Status::OK();
+    }
+
+    RETURN_IF_NOT_OK(payload.AllocMem(static_cast<size_t>(dataSize)));
+
+    auto *destination = static_cast<uint8_t *>(payload.Data());
+    uint64_t copied = 0;
+    for (const auto &record : params.appendRecords) {
+        RETURN_IF_NOT_OK(HugeMemoryCopy(destination + copied, dataSize - copied, source + record.offset(),
+                                        record.data_size()));
+        copied += record.data_size();
+    }
+    return Status::OK();
+}
+
+Status WorkerOcServiceAppendImpl::WriteToUb(const GetObjEntryParams &params, const UrmaRemoteAddrPb &remote,
+                                            uint64_t capacity, uint64_t &bytesWritten, UrmaWriteFailure *failure,
+                                            const std::optional<UrmaLateCompletionContext> &lateCompletionContext,
+                                            const std::shared_ptr<UrmaSendLaneLease> &lane)
+{
+    bytesWritten = 0;
+    CHECK_FAIL_RETURN_STATUS(IsUrmaEnabled() && !remote.has_pipeline_rh2d_req_id(), K_NOT_SUPPORTED,
+                             "Append requires standard UB transfer");
+    CHECK_FAIL_RETURN_STATUS(remote.seg_data_offset() <= UINT64_MAX - remote.seg_va() &&
+                                 capacity <= UINT64_MAX - remote.seg_va() - remote.seg_data_offset(),
+                             K_INVALID, "Append UB destination range overflows");
+
+    const auto &block = params.shmUnit;
+    const auto base = reinterpret_cast<uint64_t>(block->GetPointer());
+    LocalSgeInfo source{};
+    GetSegmentInfoFromShmUnit(block, base, source.segAddr, source.segSize);
+    source.srcChipId = NumaIdToChipId(block->GetNumaId());
+    source.sgeAddr = base;
+    const auto gather = TryWriteAppendUbGather(params, remote, capacity, source, bytesWritten, failure,
+                                               lateCompletionContext, lane);
+    if (gather.has_value()) {
+        if (NeedDelayReleaseShmUnit(*gather)) {
+            DelayedReleaseShmManager::Instance().Add(block, std::chrono::milliseconds(DEFAULT_SHM_DELAY_RELEASE_MS));
+        }
+        return *gather;
+    }
+    UrmaRemoteAddrPb destination = remote;
+    for (const auto &record : params.appendRecords) {
+        // A fixed capacity is an earlier committed length. It may end inside a merged fragment.
+        const auto writeSize = std::min(record.data_size(), capacity - bytesWritten);
+        if (writeSize == 0) {
+            break;
+        }
+        destination.set_seg_data_offset(remote.seg_data_offset() + bytesWritten);
+        source.sgeAddr = base + params.metaSize + record.offset();
+        source.writeSize = writeSize;
+        std::vector<uint64_t> eventKeys;
+        auto rc = WriteUbRange(destination, source, lateCompletionContext, eventKeys, failure, lane);
+        if (rc.IsError()) {
+            if (NeedDelayReleaseShmUnit(rc) || !eventKeys.empty()) {
+                // The transport may still read the block. Keep it until it has stopped.
+                DelayedReleaseShmManager::Instance().Add(block,
+                                                        std::chrono::milliseconds(DEFAULT_SHM_DELAY_RELEASE_MS));
+            }
+            return rc;
+        }
+        bytesWritten += writeSize;
+        if (bytesWritten == capacity) {
+            break;
+        }
+    }
+    return Status::OK();
+}
+
+std::vector<std::string> WorkerOcServiceAppendImpl::CollectLocalSizes(
+    ObjectTable &objects, const std::vector<std::string> &keys, std::unordered_map<std::string, uint64_t> &sizes)
+{
+    std::vector<std::string> unresolved;
+    for (const auto &key : keys) {
+        LocalRead read;
+        if (ReadLocalAppend(objects, key, read, true, true).IsOk()) {
+            sizes.emplace(key, read.dataSize);
+        } else {
+            unresolved.emplace_back(key);
+        }
+    }
+    return unresolved;
+}
+
+Status WorkerOcServiceAppendImpl::QuerySizes(ObjectTable &objects, const HostPort &local,
+                                             const std::vector<master::QueryMetaInfoPb> &queryMetas,
+                                             std::unordered_map<std::string, uint64_t> &sizes)
+{
+    sizes.reserve(sizes.size() + queryMetas.size());
+    Status lastRc;
+    const auto localAddress = local.ToString();
+    std::unordered_map<std::string, QueryObjectInfoReqPb> groups;
+    for (const auto &queryMeta : queryMetas) {
+        const auto &meta = queryMeta.meta();
+        const auto &key = meta.object_key();
+        if (!meta.is_append()) {
+            sizes.emplace(key, meta.data_size());
+            continue;
+        }
+        sizes.erase(key);
+        const auto &primary = meta.primary_address();
+        if (primary.empty()) {
+            lastRc = Status(K_NO_AVAILABLE_WORKER, "Append object has no data worker");
+        } else if (primary == localAddress) {
+            LocalRead read;
+            const auto rc = ReadLocalAppend(objects, key, read, true);
+            if (rc.IsError()) {
+                lastRc = rc;
+            } else {
+                sizes.insert_or_assign(key, read.dataSize);
+            }
+        } else {
+            groups[primary].add_object_keys(key);
+        }
+    }
+    for (auto &[address, request] : groups) {
+        const auto rc = QuerySizesFromWorker(local, address, request, sizes);
+        if (rc.IsError()) {
+            lastRc = rc;
+        }
+    }
+    return lastRc;
+}
+
+Status WorkerOcServiceAppendImpl::QuerySizesFromWorker(const HostPort &local, const std::string &address,
+                                                       QueryObjectInfoReqPb &request,
+                                                       std::unordered_map<std::string, uint64_t> &sizes)
+{
+    std::shared_ptr<WorkerRemoteWorkerOCApi> workerApi;
+    RETURN_IF_NOT_OK(CreateRemoteWorkerApi(address, local, workerApi));
+    QueryObjectInfoRspPb response;
+    RETURN_IF_NOT_OK(workerApi->QueryObjectInfo(request, response));
+    CHECK_FAIL_RETURN_STATUS(response.results_size() == request.object_keys_size(), K_RUNTIME_ERROR,
+                             "Object info query response count does not match");
+
+    Status lastRc;
+    for (int i = 0; i < response.results_size(); ++i) {
+        const auto &item = response.results(i);
+        const Status rc(static_cast<StatusCode>(item.error().error_code()), item.error().error_msg());
+        if (rc.IsError()) {
+            lastRc = rc;
+            continue;
+        }
+        sizes.insert_or_assign(request.object_keys(i), item.data_size());
+    }
+    return lastRc;
+}
+
+Status WorkerOcServiceAppendImpl::PrepareRemoteRead(const GetObjEntryParams &params, const GetObjectRemoteReqPb &req,
+                                                    GetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &payload,
+                                                    bool useTcpFallback)
+{
+    CHECK_FAIL_RETURN_STATUS(req.read_offset() == 0 && !req.has_ucp_info() && !req.has_hixl_reader() &&
+                                 req.comm_id().empty(), K_NOT_SUPPORTED,
+                             "Append remote Get requires a whole-object TCP or UB read");
+    CHECK_FAIL_RETURN_STATUS(req.version() == 0 || req.version() == params.version, K_NO_AVAILABLE_WORKER,
+                             "Append object version changed");
+    CHECK_FAIL_RETURN_STATUS(params.dataSize <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+                             K_OUT_OF_RANGE, "Append result size exceeds the wire range");
+    rsp.set_data_size(static_cast<int64_t>(params.dataSize));
+    rsp.set_create_time(static_cast<int64_t>(params.version));
+    rsp.set_life_state(static_cast<uint32_t>(params.lifeState));
+
+    if (!req.has_urma_info()) {
+        // TCP returns the complete published value.
+        RpcMessage message;
+        RETURN_IF_NOT_OK(BuildTcpPayload(params, message));
+        payload.emplace_back(std::move(message));
+        rsp.set_data_source(DATA_IN_PAYLOAD);
+        return Status::OK();
+    }
+
+    if (req.data_size() == 0) {
+        rsp.mutable_error()->set_error_code(K_OC_REMOTE_GET_NOT_ENOUGH);
+        return Status(K_OC_REMOTE_GET_NOT_ENOUGH, "Append UB read requires the committed length");
+    }
+    RETURN_OK_IF_TRUE(useTcpFallback);
+    CHECK_FAIL_RETURN_STATUS(IsUrmaEnabled(), K_NOT_SUPPORTED, "UB transport is unavailable");
+    return Status::OK();
+}
 }  // namespace object_cache
 }  // namespace datasystem

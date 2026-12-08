@@ -95,6 +95,7 @@ ds_cc_library(
         "worker_query_and_get_impl.h",
     ],
     deps = [
+        ":worker_oc_service_append_impl",
         ":worker_oc_service_get_impl_header",
         ":service_execution_policy",
         "//include/datasystem/object:object_headers",
@@ -175,6 +176,15 @@ ds_cc_library(
     srcs = ["worker_oc_service_append_impl.cpp"],
     hdrs = ["worker_oc_service_append_impl.h"],
     deps = [
+        "//src/datasystem/protos:master_object_cc_proto",
+        "//src/datasystem/protos:worker_object_cc_proto",
+        "//src/datasystem/common/rdma:fast_transport_base_header",
+        "//src/datasystem/common/rdma:fast_transport_manager_wrapper",
+        "//src/datasystem/common/rdma:urma_resource_header",
+        "//src/datasystem/common/shared_memory:common_shared_memory",
+        "//src/datasystem/common/util:numa_util",
+        "//src/datasystem/worker/object_cache:worker_request_manager_header",
+        "//src/datasystem/worker/object_cache:worker_worker_oc_api",
         "//src/datasystem/worker/object_cache:object_kv",
         "//src/datasystem/worker/object_cache:worker_master_oc_api",
         "//src/datasystem/worker/object_cache:worker_oc_eviction_manager_core",

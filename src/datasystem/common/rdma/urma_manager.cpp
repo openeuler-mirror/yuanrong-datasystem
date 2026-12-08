@@ -3159,10 +3159,11 @@ Status UrmaManager::UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &l
 
 Status UrmaManager::UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
                                     bool blocking, std::vector<uint64_t> &eventKeys,
-                                    std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                                    std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                                    const UrmaRemoteAddrPb *urmaInfo)
 {
     return UrmaGatherWriteImpl(remoteInfo, objInfos, blocking, eventKeys, nullptr,
-                               std::move(lateCompletionContext));
+                               std::move(lateCompletionContext), urmaInfo);
 }
 
 Status UrmaManager::UrmaGatherWriteWithLane(const RemoteSegInfo &remoteInfo,
@@ -3179,22 +3180,30 @@ Status UrmaManager::UrmaGatherWriteWithLane(const RemoteSegInfo &remoteInfo,
                                std::move(lateCompletionContext));
 }
 
+Status UrmaManager::ResolveGatherWriteConnection(const UrmaRemoteAddrPb *urmaInfo, UrmaGatherWriteContext &context)
+{
+    std::shared_lock<std::shared_timed_mutex> lock(remoteMapMutex_);
+    const bool foundByClient = urmaInfo != nullptr && !urmaInfo->client_id().empty() &&
+                               urmaConnectionMap_.find(context.connectionAccessor, urmaInfo->client_id());
+    CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
+        foundByClient || urmaConnectionMap_.find(context.connectionAccessor, context.remoteAddress),
+        K_RUNTIME_ERROR, FormatString("Failed to find jfr from %s", context.remoteAddress));
+    context.connection = context.connectionAccessor->second;
+    context.connectionAccessor.release();
+    return Status::OK();
+}
+
 Status UrmaManager::InitGatherWriteContext(const RemoteSegInfo &remoteInfo, size_t sgeNum,
                                            const std::shared_ptr<UrmaSendLaneLease> &externalLaneLease,
-                                           UrmaGatherWriteContext &context)
+                                           UrmaGatherWriteContext &context, const UrmaRemoteAddrPb *urmaInfo)
 {
     constexpr size_t wrSgeMaxNum = 13;
     const HostPort requestAddress(remoteInfo.host, remoteInfo.port);
     context.remoteAddress = requestAddress.ToString();
-    std::shared_lock<std::shared_timed_mutex> lock(remoteMapMutex_);
-    const bool found = urmaConnectionMap_.find(context.connectionAccessor, context.remoteAddress);
-    CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
-        found, K_RUNTIME_ERROR, FormatString("Failed to find jfr from %s", context.remoteAddress));
-    context.connection = context.connectionAccessor->second;
-    context.connectionAccessor.release();
-    lock.unlock();
     if (externalLaneLease != nullptr && externalLaneLease->GetJetty() != nullptr) {
         context.connection = externalLaneLease->GetConnection();
+    } else {
+        RETURN_IF_NOT_OK(ResolveGatherWriteConnection(urmaInfo, context));
     }
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
         context.connection != nullptr, K_RUNTIME_ERROR,
@@ -3272,9 +3281,12 @@ Status UrmaManager::AppendGatherWriteRequest(
 {
     constexpr size_t wrSgeMaxNum = 13;
     const auto srcSgeStart = srcSgeIdx;
+    const auto maxWriteSize = std::min<uint64_t>(urmaResource_->GetMaxWriteSize(), UINT32_MAX);
     uint64_t singleDstWriteSize = 0;
     while (srcSgeIdx < objInfos.size()) {
         const auto &element = objInfos[srcSgeIdx];
+        CHECK_FAIL_RETURN_STATUS(element.writeSize <= maxWriteSize - singleDstWriteSize, K_OUT_OF_RANGE,
+                                 "URMA gather write exceeds the device write size limit");
         UrmaLocalSegmentMap::const_accessor localSegAccessor;
         auto segmentRc = GetOrRegisterSegment(element.segAddr, element.segSize, localSegAccessor);
         if (segmentRc.IsError()) {
@@ -3471,27 +3483,30 @@ Status UrmaManager::PostGatherWriteRequests(const RemoteSegInfo &remoteInfo, Urm
     }
     CleanupGatherWriteEvents(context, submittedCount);
     const auto srcAddress = localUrmaInfo_.localAddress.ToString();
-    RETURN_STATUS_LOG_ERROR(
-        K_URMA_ERROR,
-        FormatString("[URMA_WRITE]: call urma_post_jetty_send_wr failed, ret: %d, "
-                     "srcAddress=%s, targetAddress=%s, dataSize=%zu, dstChipId=%u, suggest: %s",
-                     ret, srcAddress.c_str(), context.remoteAddress.c_str(),
-                     static_cast<size_t>(context.totalWriteSize), static_cast<uint32_t>(remoteInfo.dstChipId),
-                     URMA_ERROR_SUGGEST));
+    auto message = FormatString("[URMA_WRITE]: call urma_post_jetty_send_wr failed, ret: %d, "
+                                "srcAddress=%s, targetAddress=%s, dataSize=%zu, dstChipId=%u, suggest: %s",
+                                ret, srcAddress.c_str(), context.remoteAddress.c_str(),
+                                static_cast<size_t>(context.totalWriteSize),
+                                static_cast<uint32_t>(remoteInfo.dstChipId), URMA_ERROR_SUGGEST);
+    Status rc(K_URMA_ERROR, __LINE__, __FILE__, std::move(message));
+    rc.WithExtra(std::to_string(static_cast<int>(ret)));
+    LOG(ERROR) << rc.ToString();
+    return rc;
 }
 
 Status UrmaManager::UrmaGatherWriteImpl(const RemoteSegInfo &remoteInfo,
                                         const std::vector<LocalSgeInfo> &objInfos, bool blocking,
                                         std::vector<uint64_t> &eventKeys,
                                         const std::shared_ptr<UrmaSendLaneLease> &externalLaneLease,
-                                        std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                                        std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                                        const UrmaRemoteAddrPb *urmaInfo)
 {
     eventKeys.clear();
     if (objInfos.empty()) {
         return Status::OK();
     }
     UrmaGatherWriteContext context;
-    RETURN_IF_NOT_OK(InitGatherWriteContext(remoteInfo, objInfos.size(), externalLaneLease, context));
+    RETURN_IF_NOT_OK(InitGatherWriteContext(remoteInfo, objInfos.size(), externalLaneLease, context, urmaInfo));
     Raii sealOnExit([this, &context]() {
         if (context.ownsLaneLease) {
             LOG_IF_ERROR(SealGatherWriteLane(context), "Failed to seal URMA gather write lane lease");

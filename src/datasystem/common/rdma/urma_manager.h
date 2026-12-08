@@ -461,11 +461,13 @@ public:
      * @param[in] readOffset Offset in the object to read.
      * @param[in] blocking Whether to blocking wait for the urma_write to finish.
      * @param[out] eventKeys The new request id to wait for if not blocking.
+     * @param[in] urmaInfo Original destination info for resolving a client connection if supplied.
      * @return Status of the call.
      */
     Status UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos, bool blocking,
                            std::vector<uint64_t> &eventKeys,
-                           std::optional<UrmaLateCompletionContext> lateCompletionContext = std::nullopt);
+                           std::optional<UrmaLateCompletionContext> lateCompletionContext = std::nullopt,
+                           const UrmaRemoteAddrPb *urmaInfo = nullptr);
 
     /**
      * @brief Gather write using an already acquired Batch Get RPC lane.
@@ -916,10 +918,12 @@ private:
     Status UrmaGatherWriteImpl(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
                                bool blocking, std::vector<uint64_t> &eventKeys,
                                const std::shared_ptr<UrmaSendLaneLease> &laneLease,
-                               std::optional<UrmaLateCompletionContext> lateCompletionContext);
+                               std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                               const UrmaRemoteAddrPb *urmaInfo = nullptr);
+    Status ResolveGatherWriteConnection(const UrmaRemoteAddrPb *urmaInfo, UrmaGatherWriteContext &context);
     Status InitGatherWriteContext(const RemoteSegInfo &remoteInfo, size_t sgeNum,
                                   const std::shared_ptr<UrmaSendLaneLease> &externalLaneLease,
-                                  UrmaGatherWriteContext &context);
+                                  UrmaGatherWriteContext &context, const UrmaRemoteAddrPb *urmaInfo);
     Status AppendGatherWriteRequest(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
                                     size_t dstSgeIdx, size_t &srcSgeIdx,
                                     const std::optional<UrmaLateCompletionContext> &lateCompletionContext,

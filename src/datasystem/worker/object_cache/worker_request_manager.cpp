@@ -171,10 +171,10 @@ Status GetRequest::UpdateAfterLocalGet(Status rc, size_t remoteObjectCount)
 Status GetRequest::MarkSuccess(const ObjectKey &objectKey, SafeObjType &safeObj)
 {
     VLOG(1) << "MarkSuccess for object key " << objectKey;
-    return MarkSuccessImpl(objectKey, GetObjEntryParams::Create(objectKey, safeObj));
+    return MarkSuccess(objectKey, GetObjEntryParams::Create(objectKey, safeObj));
 }
 
-Status GetRequest::MarkFailed(const ObjectKey &objectKey, const Status &rc)
+Status GetRequest::MarkFailed(const ObjectKey &objectKey, const Status &rc, bool updateLastRc)
 {
     VLOG(1) << "MarkFailed for object key " << objectKey;
     CHECK_FAIL_RETURN_STATUS(rc.IsError(), K_RUNTIME_ERROR, "Invalid Status when MarkFailed");
@@ -184,7 +184,9 @@ Status GetRequest::MarkFailed(const ObjectKey &objectKey, const Status &rc)
     readyCount_.fetch_add(1, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> locker(mutex_);
-        lastRc_ = rc;
+        if (updateLastRc) {
+            lastRc_ = rc;
+        }
         iter->second.rc = rc;
     }
     return Status::OK();
@@ -195,11 +197,11 @@ Status GetRequest::MarkSuccessForNotify(const ObjectKey &objectKey, std::unique_
     VLOG(1) << "MarkSuccessForNotify for object key " << objectKey;
     CHECK_FAIL_RETURN_STATUS(Registered(), K_RUNTIME_ERROR,
                              FormatString("MarkSuccessForNotify called before GetRequest Register"));
-    RETURN_IF_NOT_OK(MarkSuccessImpl(objectKey, std::move(params)));
+    RETURN_IF_NOT_OK(MarkSuccess(objectKey, std::move(params)));
     return GetNotReadyCount() == 0 ? ReturnToClient() : Status::OK();
 }
 
-Status GetRequest::MarkSuccessImpl(const ObjectKey &objectKey, std::unique_ptr<GetObjEntryParams> params)
+Status GetRequest::MarkSuccess(const ObjectKey &objectKey, std::unique_ptr<GetObjEntryParams> params)
 {
     auto iter = objects_.find(objectKey);
     CHECK_FAIL_RETURN_STATUS(iter != objects_.cend(), K_RUNTIME_ERROR,
@@ -267,6 +269,17 @@ bool GetRequest::NeedsObject(const ObjectKey &key)
 const std::string &GetRequest::GetClientId() const
 {
     return clientId_;
+}
+
+bool GetRequest::IsRoutedShmGet(const ObjectKey &key) const
+{
+    const auto item = objects_.find(key);
+    if (item == objects_.end() || !(item->second.offsetInfo == OffsetInfo{}) || hasUbGetInfo_ ||
+        RequiresPerReaderFetch() || !clientCommId_.empty() || OsXprtPipln::IsPiplnH2DRequest(chunkManager_)) {
+        return false;
+    }
+    const auto client = worker::ClientManager::Instance().GetClientInfo(clientId_);
+    return client && client->Auxiliary();
 }
 
 bool GetRequest::NoQueryL2Cache() const
@@ -529,6 +542,35 @@ Status GetRequest::AddHixlObjectToResponse(size_t index, GetObjEntryParams &para
     return Status::OK();
 }
 
+bool GetRequest::SkipUnavailableRead(size_t index, bool shmEnabled, GetRspPb &response, Status &lastRc)
+{
+    const auto *item = orderedObjectInfos_[index];
+    const auto *params = item ? item->params.get() : nullptr;
+    const bool isAppend = params && params->isAppend;
+    const bool hasLayout = isAppend && !params->appendRecords.empty();
+    if (params && (!isAppend || (hasLayout && shmEnabled))) {
+        return false;
+    }
+    CacheHitInfo::Instance().IncMissHit(1);
+    auto &info = *response.add_objects();
+    const auto &key = rawObjectKeys_[index];
+    SetDefaultObjectInfoPb(key, index, info);
+    if (isAppend && !hasLayout) {
+        if (lastRc.IsOk()) {
+            lastRc = Status(K_NOT_SUPPORTED, "Append requires a routed read");
+        }
+    } else if (item != nullptr) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (isAppend || item->rc.GetCode() == K_NO_AVAILABLE_WORKER) {
+            auto *error = info.mutable_error();
+            error->set_error_code(K_NO_AVAILABLE_WORKER);
+            error->set_error_msg(isAppend ? "Local Append snapshot is unavailable" : item->rc.GetMsg());
+        }
+    }
+    LOG_IF(INFO, !isAppend && !info.has_error()) << FormatString("Can't find object %s, clientId %s", key, clientId_);
+    return true;
+}
+
 Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::vector<RpcMessage> &payloads,
                                      std::map<std::string, uint64_t> &needDeleteObjects)
 {
@@ -557,10 +599,7 @@ Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::v
         auto &objectKeyUri = rawObjectKeys_[objectIndex];
         Status rc;
         auto *objectInfo = orderedObjectInfos_[objectIndex];
-        if (objectInfo == nullptr || objectInfo->params == nullptr) {
-            LOG(INFO) << FormatString("Can't find object %s, clientId %s", objectKeyUri, clientId_);
-            CacheHitInfo::Instance().IncMissHit(1);
-            SetDefaultObjectInfoPb(objectKeyUri, objectIndex, *resp.add_objects());
+        if (SkipUnavailableRead(objectIndex, shmEnabled, resp, lastRc)) {
             continue;
         }
         const auto &params = objectInfo->params;
@@ -776,6 +815,9 @@ void GetRequest::SetShmObjectInfoPb(const ObjectKey &, size_t objectIndex, GetOb
         info.set_offset(static_cast<int64_t>(shmUnit->GetOffset()));
         info.set_mmap_size(static_cast<int64_t>(shmUnit->GetMmapSize()));
         info.set_shm_id(shmUnit->id);
+    }
+    if (safeEntry.isAppend) {
+        info.mutable_append_record()->Add(safeEntry.appendRecords.begin(), safeEntry.appendRecords.end());
     }
     info.set_data_size(static_cast<int64_t>(safeEntry.dataSize));
     info.set_metadata_size(static_cast<int64_t>(safeEntry.metaSize));

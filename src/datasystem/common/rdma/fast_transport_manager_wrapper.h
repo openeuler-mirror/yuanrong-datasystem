@@ -197,11 +197,13 @@ Status UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddres
  * @param[in] readOffset Offset in the object to read.
  * @param[in] blocking Whether to blocking wait for the urma_write to finish.
  * @param[out] eventKeys The new request id to wait for if not blocking.
+ * @param[in] urmaInfo Original destination info for resolving a client connection if supplied.
  * @return Status of the call.
  */
 Status UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos, bool blocking,
                        std::vector<uint64_t> &eventKeys,
-                       std::optional<UrmaLateCompletionContext> lateCompletionContext = std::nullopt);
+                       std::optional<UrmaLateCompletionContext> lateCompletionContext = std::nullopt,
+                       const UrmaRemoteAddrPb *urmaInfo = nullptr);
 
 /**
  * @brief Gather write using an already acquired Batch Get RPC send lane.

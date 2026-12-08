@@ -193,6 +193,9 @@ public:
         std::unique_ptr<ClientUnaryWriterReader<BatchGetObjectRemoteReqPb, BatchGetObjectRemoteRspPb>> &clientApi,
         BatchGetObjectRemoteReqPb &req);
 
+    // Query the published object sizes on this data Worker within the caller deadline.
+    Status QueryObjectInfo(QueryObjectInfoReqPb &req, QueryObjectInfoRspPb &rsp);
+
     Status CheckCoordinatorStateAsyncWrite(CheckCoordinatorStateReqPb &req, int64_t &tag);
 
     Status CheckCoordinatorStateAsyncRead(int64_t tag, CheckCoordinatorStateRspPb &rsp);

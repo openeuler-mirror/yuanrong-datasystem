@@ -103,6 +103,22 @@ message BatchGetObjectRemoteRspPb {
   UbHealthSummaryPb ub_health_summary = 22;
 }
 
+message QueryObjectInfoReqPb {
+  repeated string object_keys = 1;
+
+  uint64 timestamp = 100;
+  string signature = 101;
+  string access_key = 102;
+}
+
+message QueryObjectInfoRspPb {
+  message Result {
+    uint64 data_size = 1;
+    ErrorInfoPb error = 2;
+  }
+  repeated Result results = 1;
+}
+
 message CheckCoordinatorStateReqPb {
   // put to the end, the previous data is used to generate AK and SK signatures.
   uint64 timestamp = 100;
@@ -266,6 +282,7 @@ service WorkerWorkerOCService {
   rpc NotifyRemoteGet(NotifyRemoteGetReqPb) returns (NotifyRemoteGetRspPb) {}
   rpc GetPeerHashRing(GetHashRingReqPb) returns (GetHashRingRspPb) {}
   rpc QueryUbPortHealth(QueryUbPortHealthReqPb) returns (QueryUbPortHealthRspPb) {}
+  rpc QueryObjectInfo(QueryObjectInfoReqPb) returns (QueryObjectInfoRspPb) {}
 }
 
 message UpdateObjectInfoPb {

@@ -82,13 +82,6 @@ Status ValidateAndResetItems(const ObjectMetadataBatch &items)
     return Status::OK();
 }
 
-void CopyLocation(const QueryAndGetLocationInfoPb &source, master::ObjectLocationInfoPb &target)
-{
-    target.set_object_key(source.object_key());
-    target.set_object_size(source.object_size());
-    target.set_topology_version(source.topology_version());
-    *target.mutable_object_locations() = source.object_locations();
-}
 }  // namespace
 
 ObjectMetadataClient::ObjectMetadataClient(std::shared_ptr<DataPlaneManager> manager,
@@ -587,6 +580,19 @@ Status ObjectMetadataClient::ApplyResults(const HostPort &provider, const Object
     return Status::OK();
 }
 
+namespace {
+Status GetInlineUbResponseStatus(const QueryAndGetResultPb &result)
+{
+    const Status status(static_cast<StatusCode>(result.status().error_code()), result.status().error_msg());
+    // A provider write may still complete after a timeout, so do not dispatch a second read in that case.
+    if (status.GetCode() == K_URMA_WAIT_TIMEOUT || status.GetCode() == K_URMA_ERROR ||
+        (result.location().is_append() && NeedDelayReleaseShmUnit(status))) {
+        return status;
+    }
+    return Status::OK();
+}
+}  // namespace
+
 Status ObjectMetadataClient::ApplyResult(const HostPort &provider, ObjectMetadataItem &item,
                                          const QueryAndGetResultPb &result, std::vector<RpcMessage> &payloads,
                                          InlineRequestContext &context,
@@ -595,6 +601,11 @@ Status ObjectMetadataClient::ApplyResult(const HostPort &provider, ObjectMetadat
     const auto &location = result.location();
     CHECK_FAIL_RETURN_STATUS(location.object_key() == item.objectKey, K_RUNTIME_ERROR,
                              "QueryAndGet result key does not match request order");
+    if (context.mode == InlineTransportMode::UB && result.status().error_code() == K_OC_REMOTE_GET_NOT_ENOUGH) {
+        item.location.CopyFrom(location);
+        item.status = Status(K_OC_REMOTE_GET_NOT_ENOUGH, result.status().error_msg());
+        return Status::OK();
+    }
     bool hasUbTransportError = false;
     RETURN_IF_NOT_OK(HandleUbTransportStatus(provider, item, result, context, hasUbTransportError));
     if (location.object_locations_size() == 0) {
@@ -602,19 +613,9 @@ Status ObjectMetadataClient::ApplyResult(const HostPort &provider, ObjectMetadat
         return Status::OK();
     }
     item.status = Status::OK();
-    CopyLocation(location, item.location);
-    if (hasUbTransportError) {
-        const Status ubStatus(static_cast<StatusCode>(result.status().error_code()), result.status().error_msg());
-        // A timed-out or failed provider write may still complete after the response. Do not turn this into a
-        // phase-two remote read: that would issue a second request for the same object while the original URMA
-        // write is still uncertain. Other inline-data misses keep the existing fallback behavior.
-        if (ubStatus.GetCode() == K_URMA_WAIT_TIMEOUT || ubStatus.GetCode() == K_URMA_ERROR) {
-            item.status = ubStatus;
-        }
-        return Status::OK();
-    }
-    if (!result.has_data_result()) {
-        // Absence of data_result is a per-key fast-path miss; the caller will execute phase two.
+    item.location.CopyFrom(location);
+    if (hasUbTransportError || !result.has_data_result()) {
+        item.status = hasUbTransportError ? GetInlineUbResponseStatus(result) : Status::OK();
         return Status::OK();
     }
     CHECK_FAIL_RETURN_STATUS(context.mode != InlineTransportMode::NONE, K_RUNTIME_ERROR,
@@ -635,7 +636,7 @@ Status ObjectMetadataClient::ApplyResult(const HostPort &provider, ObjectMetadat
                                  "UB QueryAndGet returned shared-memory data");
         CHECK_FAIL_RETURN_STATUS(result.data_result().payload_indexes_size() == 0, K_RUNTIME_ERROR,
                                  "UB QueryAndGet returned TCP payload indexes");
-        rc = BuildUbInlineData(item, item.location, context, data);
+        rc = BuildUbInlineData(item, context, data);
     } else {
         CHECK_FAIL_RETURN_STATUS(result.data_result().has_shm_info(), K_RUNTIME_ERROR,
                                  "SHM QueryAndGet did not return shared-memory data");
@@ -690,21 +691,20 @@ Status ObjectMetadataClient::BuildShmInlineData(ObjectMetadataItem &item, const 
     return context.shmSession->BuildQueryAndGetResult(shmInfo, input, data, std::move(owner));
 }
 
-Status ObjectMetadataClient::BuildUbInlineData(ObjectMetadataItem &item,
-                                               const master::ObjectLocationInfoPb &location,
-                                               InlineRequestContext &context, DataGetResult &data) const
+Status ObjectMetadataClient::BuildUbInlineData(ObjectMetadataItem &item, InlineRequestContext &context,
+                                               DataGetResult &data) const
 {
     auto buffer = context.ubBuffers.find(&item);
     CHECK_FAIL_RETURN_STATUS(buffer != context.ubBuffers.end(), K_RUNTIME_ERROR,
                              "UB QueryAndGet result has no receive buffer");
-    CHECK_FAIL_RETURN_STATUS(location.object_size() <= buffer->second.size, K_RUNTIME_ERROR,
+    const auto objectSize = item.location.object_size();
+    CHECK_FAIL_RETURN_STATUS(objectSize <= buffer->second.size, K_RUNTIME_ERROR,
                              "UB QueryAndGet result exceeds the receive buffer");
-    CHECK_FAIL_RETURN_STATUS(buffer->second.owner != nullptr
-                                 && (buffer->second.data != nullptr || location.object_size() == 0),
+    CHECK_FAIL_RETURN_STATUS(buffer->second.owner != nullptr && (buffer->second.data != nullptr || objectSize == 0),
                              K_RUNTIME_ERROR, "UB QueryAndGet receive buffer is invalid");
     data.response.set_data_source(DataTransferSource::DATA_ALREADY_TRANSFERRED);
     data.externalData = buffer->second.data;
-    data.externalSize = location.object_size();
+    data.externalSize = objectSize;
     // Move only the owner; object bytes stay in the pre-registered UB receive buffer.
     data.externalOwner = std::move(buffer->second.owner);
     data.kind = AccessTransportKind::UB;

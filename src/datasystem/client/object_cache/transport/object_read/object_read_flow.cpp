@@ -161,7 +161,7 @@ void QueryMetadata(ObjectMetadataClient &metadata, ThreadPool &taskPool, std::ve
         group.Resolve(metadata, dispatchStatus, metadataOnly, context, traceEnabled);
     });
     const auto resolved = std::count_if(items.begin(), items.end(), [](const ReadItem &item) {
-        return item.metadata.status.IsOk();
+        return item.metadata.status.IsOk() || item.metadata.status.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH;
     });
     VLOG(1) << "[TransportGet][Flow] Metadata completed, resolved: " << resolved
             << ", failed: " << items.size() - resolved;
@@ -185,13 +185,18 @@ void ReadObjects(ReplicaReader &replicas, std::vector<ReadItem> &items,
     ReplicaReadBatch ready;
     ready.reserve(items.size());
     for (auto &item : items) {
-        if (item.metadata.status.IsError()) {
+        const bool needsUbResize = item.metadata.status.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH;
+        if (item.metadata.status.IsError() && !needsUbResize) {
             item.result.status = item.metadata.status;
         } else if (item.metadata.inlineData.has_value()) {
             item.result.objectKey = item.metadata.objectKey;
             item.result.data = std::move(*item.metadata.inlineData);
             item.result.status = Status::OK();
         } else {
+            // The data phase uses the QAG status to select a fixed-length UB read.
+            if (needsUbResize) {
+                item.result.status = item.metadata.status;
+            }
             ready.push_back({ &item.metadata.location, &item.result, context });
         }
     }

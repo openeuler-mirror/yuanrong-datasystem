@@ -74,7 +74,7 @@ const PolicySpec POLICY_SPECS[] = {
       "ClearData MetaChange" },
     { "WorkerWorkerOCService", RpcAuthPolicy::DIRECT,
       "GetObjectRemote CheckCoordinatorState MigrateData GetClusterState BatchGetObjectRemote "
-      "GetPeerHashRing QueryUbPortHealth" },
+      "GetPeerHashRing QueryUbPortHealth QueryObjectInfo" },
     { "WorkerWorkerOCService", RpcAuthPolicy::NONE,
       "NotifyRemoteGet" },
     { "WorkerWorkerTransportService", RpcAuthPolicy::NONE,

@@ -75,6 +75,7 @@
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/service/service_execution_policy.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/worker_request_manager.h"
 #include "datasystem/worker/object_cache/worker_worker_oc_api.h"
 #include "datasystem/worker/object_cache/worker_worker_oc_gather_layout.h"
@@ -551,6 +552,8 @@ Status WorkerOcServiceGetImpl::GetDataFromL2CacheForPrimaryCopy(const std::strin
     if (!queryMetas.empty()) {
         const auto &queryMeta = queryMetas.front();
         const auto &meta = queryMeta.meta();
+        // An Append object is neither spilled nor written to the L2 cache.
+        CHECK_FAIL_RETURN_STATUS(!meta.is_append(), K_NOT_SUPPORTED, "Append objects require an Append read");
         const auto &address = queryMeta.address();
         ObjectKV objectKV(objectKey, *safeEntry);
         RETURN_IF_NOT_OK_PRINT_ERROR_MSG(SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *safeEntry),
@@ -675,7 +678,8 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromLocal(std::shared_ptr<GetRequest>
             objectInfo.rc = Status(K_NOT_FOUND, FormatString("ObjectKey %s in rollback", objectKey));
         } else {
             ReadKey readKey(objectKey, objectInfo.offsetInfo);
-            status = PreProcessGetObject(readKey, objectInfo, remoteObjectKeys, !request->RequiresPerReaderFetch());
+            status = PreProcessGetObject(readKey, objectInfo, remoteObjectKeys, !request->RequiresPerReaderFetch(),
+                                         request.get());
             if (status.IsError()) {
                 objectInfo.rc = status;
                 LOG(ERROR) << "PreProcessGetObject failed:" << status.GetMsg();
@@ -697,7 +701,7 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromLocal(std::shared_ptr<GetRequest>
         lastRc = rc.IsError() ? rc : lastRc;
     }
     if (lastRc.IsError()) {
-        static std::set<StatusCode> bypassCode{ K_OUT_OF_MEMORY, K_OUT_OF_RANGE };
+        static std::set<StatusCode> bypassCode{ K_OUT_OF_MEMORY, K_OUT_OF_RANGE, K_NOT_SUPPORTED };
         lastRc = CheckAndResetStatus(lastRc, bypassCode);
     }
     SubmitAsyncAddEvictTask(std::move(needEvictKeys));
@@ -894,13 +898,14 @@ void WorkerOcServiceGetImpl::DeleteObjectsMetaUnacked(
 }
 
 Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info,
-                                                   std::set<ReadKey> &remoteObjectKeys, bool allowPrimaryRefill)
+                                                   std::set<ReadKey> &remoteObjectKeys, bool allowPrimaryRefill,
+                                                   const GetRequest *request)
 {
     INJECT_POINT("worker.PreProcessGetObject.begin");
     // use RLock instead of WLock try get from memory.
     bool objIsValidInMem = true;
     auto preSize = remoteObjectKeys.size();
-    Status memGetRes = RLockGetObjectFromMem(readKey, info, remoteObjectKeys, objIsValidInMem);
+    Status memGetRes = RLockGetObjectFromMem(readKey, info, remoteObjectKeys, objIsValidInMem, false, request);
     INJECT_POINT("set.objectIsInvalidInmem", [&objIsValidInMem]() {
         objIsValidInMem = false;
         return Status::OK();
@@ -913,30 +918,25 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
         return memGetRes;
     }
     std::shared_ptr<SafeObjType> entry;
-    // Fetch the object and lock it.
-    // If the object is not found, add it to the GetRemote list and return.
-    Status rc = objectTable_->Get(readKey.objectKey, entry);
-    RETURN_IF_NOT_OK_EXCEPT(rc, K_NOT_FOUND);
-    if (rc.GetCode() == K_NOT_FOUND) {
-        (void)remoteObjectKeys.emplace(readKey);
-        return Status::OK();
+    auto rc = objectTable_->Get(readKey.objectKey, entry);
+    if (rc.IsOk()) {
+        INJECT_POINT("worker.PreProcessGetObject.afterTableGetBeforeWLock");
+        INJECT_POINT("local.get.sleep");
+        rc = entry->WLock(true);
     }
-    INJECT_POINT("worker.PreProcessGetObject.afterTableGetBeforeWLock");
-    // If entry WLock is not found, it means the object is deleting locally.
-    // Try to get object from remote.
-    INJECT_POINT("local.get.sleep");
-    rc = entry->WLock(true);
     RETURN_IF_NOT_OK_EXCEPT(rc, K_NOT_FOUND);
     if (rc.GetCode() == K_NOT_FOUND) {
         (void)remoteObjectKeys.emplace(readKey);
         return Status::OK();
     }
     Raii unlock([&entry]() { entry->WUnlock(); });
-    if ((*entry).Get() == nullptr) {
+    if (entry->Get() != nullptr) {
+        INJECT_POINT("worker.PreProcessGetObject.afterWLockBeforeReadObjectKV");
+    }
+    if (entry->Get() == nullptr || (*entry)->IsAppend()) {
         (void)remoteObjectKeys.emplace(readKey);
         return Status::OK();
     }
-    INJECT_POINT("worker.PreProcessGetObject.afterWLockBeforeReadObjectKV");
     ReadObjectKV objectKV(readKey, *entry);
     INJECT_POINT("set.objectIsInComplete", [&entry]() {
         entry->Get()->stateInfo.SetIncompleted(true);
@@ -979,20 +979,14 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
 }
 
 Status WorkerOcServiceGetImpl::RLockGetObjectFromMem(const ReadKey &readKey, GetObjInfo &info,
-                                                     std::set<ReadKey> &remoteObjectKeys, bool &objIsValidInMem)
+                                                     std::set<ReadKey> &remoteObjectKeys, bool &objIsValidInMem,
+                                                     bool allowAppend, const GetRequest *request)
 {
     std::shared_ptr<SafeObjType> entry;
-    // Fetch the object and lock it.
-    // If the object is not found, add it to the GetRemote list and return.
-    Status rc = objectTable_->Get(readKey.objectKey, entry);
-    RETURN_IF_NOT_OK_EXCEPT(rc, K_NOT_FOUND);
-    if (rc.GetCode() == K_NOT_FOUND) {
-        (void)remoteObjectKeys.emplace(readKey);
-        return Status::OK();
+    auto rc = objectTable_->Get(readKey.objectKey, entry);
+    if (rc.IsOk()) {
+        rc = entry->RLock(true);
     }
-    // If entry RLock is not found, it means the object is deleting locally.
-    // Try to get object from remote.
-    rc = entry->RLock(true);
     RETURN_IF_NOT_OK_EXCEPT(rc, K_NOT_FOUND);
     if (rc.GetCode() == K_NOT_FOUND) {
         (void)remoteObjectKeys.emplace(readKey);
@@ -1003,37 +997,47 @@ Status WorkerOcServiceGetImpl::RLockGetObjectFromMem(const ReadKey &readKey, Get
         (void)remoteObjectKeys.emplace(readKey);
         return Status::OK();
     }
-    CHECK_FAIL_RETURN_STATUS((*entry)->IsBinary(), K_INVALID, "Not a Shm Unit");
-    if ((*entry)->IsPublished()) {
-        if (!(*entry)->stateInfo.IsCacheInvalid()) {
-            ReadObjectKV objectKV(readKey, *entry);
-            RETURN_IF_NOT_OK_PRINT_ERROR_MSG(objectKV.CheckReadOffset(), "Read offset verify failed");
-            // case 1: object exist in local node and complete, and it is the latest version.
-            if (!(*entry)->IsShmUnitExistsAndComplete()) {
-                objIsValidInMem = false;
-                RETURN_STATUS(K_NOT_FOUND, FormatString("[ObjectKey %s] not exist in memory.", readKey));
-            }
-            info.params = GetObjEntryParams::Create(readKey.objectKey, *entry);
-            return Status::OK();
+    if ((*entry)->IsAppend()) {
+        // A routed read can use a published local Append primary. A miss falls back to the directory.
+        CHECK_FAIL_RETURN_STATUS(allowAppend || (request && request->IsRoutedShmGet(readKey.objectKey)),
+                                 K_NOT_SUPPORTED, "Append objects require a routed read");
+        WorkerOcServiceAppendImpl::LocalRead read;
+        const auto readRc = WorkerOcServiceAppendImpl::ReadLocalAppendLocked(readKey.objectKey, *entry, read);
+        RETURN_IF_NOT_OK_EXCEPT(readRc, K_NO_AVAILABLE_WORKER);
+        if (readRc.GetCode() == K_NO_AVAILABLE_WORKER) {
+            (void)remoteObjectKeys.emplace(readKey);
         }
-        // case 2: object exist in local node,and it is the expired version.
+        info.params = std::move(read.snapshot);
+        return Status::OK();
+    }
+    CHECK_FAIL_RETURN_STATUS((*entry)->IsBinary(), K_INVALID, "Not a Shm Unit");
+    if (!(*entry)->IsPublished()) {
+        (void)remoteObjectKeys.emplace(readKey);
+        return Status::OK();
+    }
+    if ((*entry)->stateInfo.IsCacheInvalid()) {
         objIsValidInMem = false;
         RETURN_STATUS(K_NOT_FOUND, FormatString("[ObjectKey %s] exists locally but expired.", readKey));
-    } else {
-        // object didn't exist in local node, is not published yet.
-        (void)remoteObjectKeys.emplace(readKey);
     }
+    ReadObjectKV objectKV(readKey, *entry);
+    RETURN_IF_NOT_OK_PRINT_ERROR_MSG(objectKV.CheckReadOffset(), "Read offset verify failed");
+    if (!(*entry)->IsShmUnitExistsAndComplete()) {
+        objIsValidInMem = false;
+        RETURN_STATUS(K_NOT_FOUND, FormatString("[ObjectKey %s] not exist in memory.", readKey));
+    }
+    info.params = GetObjEntryParams::Create(readKey.objectKey, *entry);
     return Status::OK();
 }
 
 Status WorkerOcServiceGetImpl::TryAcquireLocalObject(const std::string &objectKey,
-                                                     std::unique_ptr<GetObjEntryParams> &params)
+                                                     std::unique_ptr<GetObjEntryParams> &params,
+                                                     bool allowAppend)
 {
     params.reset();
     GetObjInfo info;
     std::set<ReadKey> misses;
     bool validInMemory = true;
-    Status rc = RLockGetObjectFromMem(ReadKey(objectKey), info, misses, validInMemory);
+    Status rc = RLockGetObjectFromMem(ReadKey(objectKey), info, misses, validInMemory, allowAppend);
     if (rc.GetCode() == K_NOT_FOUND || !validInMemory || !misses.empty()) {
         return Status::OK();
     }
@@ -1063,9 +1067,8 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
     // request, to ensure the concurrent timing of the location (e.g. remove location when object was deleted by spill
     // manager), we need to lock here.
     point.RecordAndReset(PerfKey::WORKER_PROCESS_NOT_EXISTS_BATCH_LOCK);
-    Status lastRc;
     std::map<ReadKey, LockedEntity> lockedEntries;
-    lastRc = BatchLockForGet(objectsNeedGetRemote, lockedEntries, failedIds);
+    Status lastRc = BatchLockForGet(objectsNeedGetRemote, lockedEntries, failedIds);
     Raii unlockRaii([this, &failedIds, &lockedEntries]() {
         PerfPoint point(PerfKey::WORKER_PROCESS_NOT_EXISTS_BATCH_UNLOCK);
         BatchUnlockForGet(failedIds, lockedEntries);
@@ -1073,7 +1076,10 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
 
     // If a local publish or remote get finished before we lock the object, we will get a valid object here.
     point.RecordAndReset(PerfKey::WORKER_PROCESS_NOT_EXISTS_ATTEMPTE_LOCAL_GET);
-    AttemptGetObjectsLocally(request, lockedEntries);
+    AttemptGetObjectsLocally(request, lockedEntries, failedIds, lastRc);
+    if (lockedEntries.empty()) {
+        return lastRc;
+    }
 
     point.RecordAndReset(PerfKey::WORKER_PROCESS_NOT_EXISTS_COPY_IDS);
     std::vector<std::string> needRemoteGetObjects;
@@ -1140,11 +1146,9 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
     CollectFailedRemoteGetVersions(queryMetas, failedIds, failedKeyVersions);
     lastRc = getRet.IsError() ? getRet : lastRc;
     point.Record();
-    {
-        const uint64_t us = static_cast<uint64_t>(postQueryMetaPhase.ElapsedMicroSecond());
-        metrics::GetHistogram(static_cast<uint16_t>(metrics::KvMetricId::WORKER_GET_POST_QUERY_META_PHASE_LATENCY))
-            .Observe(us);
-    }
+    const uint64_t us = static_cast<uint64_t>(postQueryMetaPhase.ElapsedMicroSecond());
+    metrics::GetHistogram(static_cast<uint16_t>(metrics::KvMetricId::WORKER_GET_POST_QUERY_META_PHASE_LATENCY))
+        .Observe(us);
 
     VLOG(1) << "Get object data from remote node finish, lastRc:" << lastRc.ToString();
     return lastRc;
@@ -1912,10 +1916,37 @@ Status WorkerOcServiceGetImpl::RetrieveRemotePayload(
     return Status::OK();
 }
 
-void WorkerOcServiceGetImpl::AttemptGetObjectsLocally(const std::shared_ptr<GetRequest> &request,
-                                                      std::map<ReadKey, LockedEntity> &lockedEntries)
+namespace {
+void RejectUnroutedAppend(const std::string &key, const std::shared_ptr<GetRequest> &request,
+                          std::unordered_set<std::string> &failedIds, Status &lastRc)
 {
-    auto localGet = [this, request](const ReadKey &readKey, std::shared_ptr<SafeObjType> &entry) {
+    const Status status(K_NOT_SUPPORTED, "Append objects require a routed read");
+    if (request != nullptr) {
+        LOG_IF_ERROR(request->MarkFailed(key, status), "Mark Append read failed");
+    } else {
+        failedIds.emplace(key);
+        lastRc = status;
+    }
+}
+}  // namespace
+
+void WorkerOcServiceGetImpl::AttemptGetObjectsLocally(const std::shared_ptr<GetRequest> &request,
+                                                      std::map<ReadKey, LockedEntity> &lockedEntries,
+                                                      std::unordered_set<std::string> &failedIds, Status &lastRc)
+{
+    auto localGet = [this, &request, &failedIds, &lastRc](const ReadKey &readKey, std::shared_ptr<SafeObjType> &entry) {
+        if (entry->Get() != nullptr && entry->Get()->IsAppend()) {
+            if (request && request->IsRoutedShmGet(readKey.objectKey)) {
+                WorkerOcServiceAppendImpl::LocalRead read;
+                RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::ReadLocalAppendLocked(readKey.objectKey, *entry, read));
+                RETURN_IF_NOT_OK(request->MarkSuccess(readKey.objectKey, std::move(read.snapshot)));
+                entry->WUnlock();
+                return Status::OK();
+            }
+            entry->WUnlock();
+            RejectUnroutedAppend(readKey.objectKey, request, failedIds, lastRc);
+            return Status::OK();
+        }
         if ((entry->Get() != nullptr) && entry->Get()->IsBinary() && !entry->Get()->stateInfo.IsCacheInvalid()
             && entry->Get()->IsGetDataEnablelFromLocal()) {
             ReadObjectKV objectKV(readKey, *entry);
@@ -2217,7 +2248,28 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhere(std::vector<master::QueryM
 {
     PerfPoint totalPoint(PerfKey::WORKER_GET_OBJECTS_FROM_ANYWHERE);
     PerfPoint stagePoint(PerfKey::WORKER_GET_OBJECTS_FROM_ANYWHERE_BATCH);
-    return GetObjectsFromAnywhereBatched(queryMetas, request, payloads, lockedEntries, failedIds, needRetryIds);
+    std::map<std::string, uint64_t> rejected;
+    queryMetas.erase(std::remove_if(queryMetas.begin(), queryMetas.end(), [&](const auto &item) {
+        const auto &meta = item.meta();
+        if (meta.is_append()) {
+            rejected.emplace(meta.object_key(), meta.version());
+        }
+        return meta.is_append();
+    }), queryMetas.end());
+    BatchUnlockForGet(rejected, lockedEntries);
+    Status lastRc;
+    for (const auto &[key, version] : rejected) {
+        if (request && request->IsRoutedShmGet(key)) {
+            const Status status(K_NO_AVAILABLE_WORKER, "Relocate the Append primary");
+            // Do not turn another item into a relocation when it relies on last_rc.
+            LOG_IF_ERROR(request->MarkFailed(key, status, false), "Mark Append read for relocation");
+        } else {
+            RejectUnroutedAppend(key, request, failedIds, lastRc);
+        }
+    }
+    RETURN_IF_NOT_OK(
+        GetObjectsFromAnywhereBatched(queryMetas, request, payloads, lockedEntries, failedIds, needRetryIds));
+    return lastRc;
 }
 
 Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereSerially(const std::vector<master::QueryMetaInfoPb> &queryMetas,
@@ -3009,7 +3061,7 @@ Status WorkerOcServiceGetImpl::GetMapOfObjectKeys(const std::vector<std::basic_s
 
 Status WorkerOcServiceGetImpl::QueryObjectLocations(
     const std::vector<std::string> &objectKeys,
-    std::unordered_map<std::string, master::ObjectLocationInfoPb> &locations)
+    std::unordered_map<std::string, QueryAndGetLocationInfoPb> &locations)
 {
     locations.clear();
     if (objectKeys.empty()) {
@@ -3031,17 +3083,30 @@ Status WorkerOcServiceGetImpl::QueryObjectLocations(
         const auto &meta = queryMeta.meta();
         CHECK_FAIL_RETURN_STATUS(requestedKeys.find(meta.object_key()) != requestedKeys.end(), K_RUNTIME_ERROR,
                                  "PureQueryMeta returned an unexpected object key");
-        master::ObjectLocationInfoPb location;
+        QueryAndGetLocationInfoPb location;
         location.set_object_key(meta.object_key());
-        location.set_object_size(meta.data_size());
+        location.set_object_size(meta.is_append() ? 0 : meta.data_size());
         location.set_topology_version(queryMeta.topology_version());
+        location.set_is_append(meta.is_append());
         if (!meta.primary_address().empty()) {
             location.add_object_locations(meta.primary_address());
         }
-        if (!queryMeta.address().empty() && queryMeta.address() != meta.primary_address()) {
+        // An Append object is read on its primary Worker only.
+        if (!meta.is_append() && !queryMeta.address().empty() && queryMeta.address() != meta.primary_address()) {
             location.add_object_locations(queryMeta.address());
         }
         locations[meta.object_key()] = std::move(location);
+    }
+
+    if (std::any_of(queryMetas.begin(), queryMetas.end(), [](const auto &meta) { return meta.meta().is_append(); })) {
+        std::unordered_map<std::string, uint64_t> exactSizes;
+        (void)WorkerOcServiceAppendImpl::QuerySizes(*objectTable_, localAddress_, queryMetas, exactSizes);
+        for (const auto &[key, size] : exactSizes) {
+            auto &location = locations.at(key);
+            if (location.is_append()) {
+                location.set_object_size(size);
+            }
+        }
     }
     return Status::OK();
 }
@@ -3118,7 +3183,7 @@ Status WorkerOcServiceGetImpl::FillLocalObjectLocations(
     misses.reserve(objectKeys.size());
     for (const auto &objectKey : objectKeys) {
         std::unique_ptr<GetObjEntryParams> params;
-        RETURN_IF_NOT_OK(TryAcquireLocalObject(objectKey, params));
+        RETURN_IF_NOT_OK(TryAcquireLocalObject(objectKey, params, false));
         if (params == nullptr) {
             misses.emplace_back(objectKey);
             continue;
@@ -3166,27 +3231,19 @@ Status WorkerOcServiceGetImpl::QuerySize(const QuerySizeReqPb &req, QuerySizeRsp
                                     : worker::Authenticate(requestAuthenticator_, req, tenantId);
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(authRc, "Authenticate failed.");
     auto objectKeys = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_keys());
-    QueryMetadataFromMasterResult queryMetaResult;
-    std::vector<master::QueryMetaInfoPb> &queryMetas = queryMetaResult.queryMetas;
-    int64_t subTimeout = 0;
-    Status lastRc = QueryMetadataFromMaster(objectKeys, subTimeout, queryMetaResult);
     std::unordered_map<std::string, uint64_t> result;
-    result.reserve(queryMetas.size());
-    for (auto queryIt = queryMetas.begin(); queryIt != queryMetas.end(); ++queryIt) {
-        const auto &queryMeta = *queryIt;
-        const auto &meta = queryMeta.meta();
-        const auto dataSize = meta.data_size();
-        const auto objectKey = meta.object_key();
-        result.emplace(objectKey, dataSize);
+    const auto unresolvedKeys = WorkerOcServiceAppendImpl::CollectLocalSizes(*objectTable_, objectKeys, result);
+    QueryMetadataFromMasterResult queryMetaResult;
+    auto lastRc = unresolvedKeys.empty() ? Status::OK() : QueryMetadataFromMaster(unresolvedKeys, 0, queryMetaResult);
+    const auto appendSizesRc =
+        WorkerOcServiceAppendImpl::QuerySizes(*objectTable_, localAddress_, queryMetaResult.queryMetas, result);
+    if (appendSizesRc.IsError()) {
+        lastRc = appendSizesRc;
     }
 
     for (const auto &objectKey : objectKeys) {
-        auto it = result.find(objectKey);
-        if (it != result.end()) {
-            rsp.add_sizes(it->second);
-        } else {
-            rsp.add_sizes(0);
-        }
+        const auto it = result.find(objectKey);
+        rsp.add_sizes(it == result.end() ? 0 : it->second);
     }
 
     rsp.mutable_last_rc()->set_error_code(lastRc.GetCode());

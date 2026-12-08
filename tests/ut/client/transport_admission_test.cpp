@@ -41,6 +41,7 @@
 #include "datasystem/client/object_cache/transport/common/deadline_retry.h"
 #include "datasystem/client/object_cache/transport/object_buffer_internal.h"
 #include "datasystem/client/object_cache/transport/object_read/replica_reader.h"
+#include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/client/object_cache/transport/transport_layer.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
@@ -108,10 +109,10 @@ TransportSetParam MakeSetParam()
     return param;
 }
 
-master::ObjectLocationInfoPb MakeReplicaLocation(const std::string &key, uint64_t size,
-                                                 const std::vector<HostPort> &addresses)
+QueryAndGetLocationInfoPb MakeReplicaLocation(const std::string &key, uint64_t size,
+                                              const std::vector<HostPort> &addresses)
 {
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     location.set_object_key(key);
     location.set_object_size(size);
     for (const auto &address : addresses) {
@@ -590,7 +591,7 @@ TEST(ReplicaReaderAdmissionTest, BatchChecksUnavailableEndpointOnceAndContinuesH
                        ? Status(K_URMA_DATA_WORKER_UNAVAILABLE, "read source unavailable")
                        : Status::OK();
         });
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("bad-a", 1, { failedProvider }),
         MakeReplicaLocation("bad-b", 1, { failedProvider }),
         MakeReplicaLocation("good", 1, { healthyProvider }),
@@ -626,7 +627,7 @@ TEST(ReplicaReaderAdmissionTest, ClientReadSourceDeniedFallsBackToSameProviderTc
                        ? Status(K_URMA_READ_SOURCE_DENIED, "client denied read source")
                        : Status::OK();
         });
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("denied-a", 1, { failedProvider }),
         MakeReplicaLocation("denied-b", 1, { failedProvider }),
         MakeReplicaLocation("good", 1, { healthyProvider }),

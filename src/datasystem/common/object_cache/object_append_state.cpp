@@ -232,6 +232,18 @@ Status ObjectAppendState::PublishRecord(const AppendRecordPb &record)
     return Status::OK();
 }
 
+Status ObjectAppendState::ReadSnapshot(std::vector<AppendRecordPb> &records, uint64_t &size) const
+{
+    bthread::RWLockRdGuard lock(recordsLock_);
+    try {
+        records = records_;
+    } catch (const std::bad_alloc &) {
+        RETURN_STATUS(K_OUT_OF_MEMORY, "Cannot allocate Append read snapshot");
+    }
+    size = dataSize_.load(std::memory_order_relaxed);
+    return Status::OK();
+}
+
 void ObjectAppendState::MarkExpired()
 {
     expiryNotified_ = true;

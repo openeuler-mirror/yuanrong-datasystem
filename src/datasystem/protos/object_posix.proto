@@ -292,6 +292,8 @@ message GetRspPb {
     int32 pipeline_done_step = 16;
     HixlRegionPb hixl_region = 17;
     oneof source { uint32 hixl_source_index = 18; } // Index in this response's hixl_sources.
+    repeated AppendRecordPb append_record = 19;
+    ErrorInfoPb error = 20;
   }
   message PayloadInfoPb {
   	string object_key = 1;
@@ -761,6 +763,7 @@ message QueryAndGetLocationInfoPb {
   repeated string object_locations = 2;
   uint64 object_size = 3;
   uint64 topology_version = 4;
+  bool is_append = 5;
 }
 
 message QueryAndGetShmInfoPb {
@@ -774,6 +777,7 @@ message QueryAndGetShmInfoPb {
   uint32 write_mode = 8;
   uint32 consistency_type = 9;
   reserved 10;
+  repeated AppendRecordPb append_record = 11;
 }
 
 message QueryAndGetDataResultPb {

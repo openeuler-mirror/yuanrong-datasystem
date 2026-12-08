@@ -311,7 +311,7 @@ TEST(DeadlineRetryTest, RechecksAdmissionAfterBackoff)
     EXPECT_EQ(checkCount, 2);
 }
 
-ReplicaReadRequest MakeReplicaReadRequest(const master::ObjectLocationInfoPb *location, ObjectReadItemResult *result)
+ReplicaReadRequest MakeReplicaReadRequest(const QueryAndGetLocationInfoPb *location, ObjectReadItemResult *result)
 {
     return { location, result, MakeReadContext() };
 }
@@ -379,10 +379,10 @@ QueryAndGetResultPb *AddLocation(QueryAndGetRspPb &response, const std::string &
     return result;
 }
 
-master::ObjectLocationInfoPb MakeReplicaLocation(const std::string &key, uint64_t size,
-                                                 const std::vector<HostPort> &addresses)
+QueryAndGetLocationInfoPb MakeReplicaLocation(const std::string &key, uint64_t size,
+                                              const std::vector<HostPort> &addresses)
 {
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     location.set_object_key(key);
     location.set_object_size(size);
     for (const auto &address : addresses) {
@@ -1496,7 +1496,7 @@ public:
     {
     }
 
-    Status Read(const master::ObjectLocationInfoPb &location, ObjectReadItemResult &result,
+    Status Read(const QueryAndGetLocationInfoPb &location, ObjectReadItemResult &result,
                 std::shared_ptr<const TransportReadContext> context, bool traceEnabled) override
     {
         EXPECT_NE(context, nullptr);
@@ -1538,7 +1538,7 @@ public:
         return hasSuccess ? Status::OK() : firstError;
     }
 
-    Status FillResult(const master::ObjectLocationInfoPb &location, ObjectReadItemResult &result)
+    Status FillResult(const QueryAndGetLocationInfoPb &location, ObjectReadItemResult &result)
     {
         if (statusHandler) {
             Status status = statusHandler(location.object_key());
@@ -8392,7 +8392,7 @@ TEST(UbTransporterTest, GetReturnsAllocationErrorWithoutRpcWhenUbBufferUnavailab
     EXPECT_TRUE(rpcClient->getObjectRequests.empty());
 }
 
-TEST(UbTransporterTest, GetRejectsTcpPayloadResponseForUbRequest)
+TEST(UbTransporterTest, GetAcceptsTcpFallbackPayload)
 {
     auto rpcClient = std::make_shared<FakeWorkerRpcClient>();
     rpcClient->getObjectDataSize = 8;
@@ -8401,23 +8401,33 @@ TEST(UbTransporterTest, GetRejectsTcpPayloadResponseForUbRequest)
     UbTransporter transporter(rpcClient, std::make_shared<FakeUbConnection>(), bufferProvider);
     DataGetResult result;
 
-    EXPECT_EQ(transporter.Get({ "key", 8 }, result).GetCode(), K_URMA_ERROR);
+    ASSERT_TRUE(transporter.Get({ "key", 8 }, result).IsOk());
     ASSERT_EQ(rpcClient->getObjectRequests.size(), 1u);
     EXPECT_TRUE(rpcClient->getObjectRequests[0].has_urma_info());
-    EXPECT_EQ(result.kind, AccessTransportKind::UNKNOWN);
+    ASSERT_EQ(result.rpcPayloads.size(), 1u);
+    EXPECT_EQ(result.rpcPayloads.front().Size(), 8u);
+    EXPECT_EQ(result.kind, AccessTransportKind::TCP);
 }
 
-TEST(UbTransporterTest, GetRejectsUnsupportedReceiveSizeWithoutRpc)
+TEST(UbTransporterTest, GetProbesUnknownSizeAndRejectsOversize)
 {
     auto rpcClient = std::make_shared<FakeWorkerRpcClient>();
     auto bufferProvider = std::make_shared<FakeUbBufferProvider>();
     UbTransporter transporter(rpcClient, std::make_shared<FakeUbConnection>(), bufferProvider);
     DataGetResult result;
 
-    EXPECT_EQ(transporter.Get({ "zero", 0 }, result).GetCode(), K_URMA_ERROR);
     EXPECT_EQ(transporter.Get({ "oversize", bufferProvider->maxGetSize + 1 }, result).GetCode(), K_URMA_ERROR);
     EXPECT_EQ(bufferProvider->allocateCount, 0);
     EXPECT_EQ(rpcClient->getObjectCount, 0);
+
+    rpcClient->getObjectDataSize = 8;
+    ASSERT_TRUE(transporter.Get({ "unknown", 0 }, result).IsOk());
+    ASSERT_EQ(rpcClient->getObjectRequests.size(), 2u);
+    EXPECT_EQ(rpcClient->getObjectRequests[0].data_size(), 0u);
+    EXPECT_EQ(rpcClient->getObjectRequests[0].read_size(), 0u);
+    EXPECT_EQ(rpcClient->getObjectRequests[1].data_size(), 8u);
+    EXPECT_EQ(rpcClient->getObjectRequests[1].read_size(), 0u);
+    EXPECT_EQ(result.externalSize, 8u);
 }
 
 TEST(UbTransporterTest, GetReallocatesOnceForChangedObjectSize)
@@ -8738,30 +8748,44 @@ TEST(UbTransporterTest, BatchGetAggregateSplitsByAlignedMaxGetSizeBeforeAllocati
     }
 }
 
-TEST(UbTransporterTest, BatchGetAggregateKeepsPartialSuccessWithZeroSizeItem)
+TEST(UbTransporterTest, BatchGetAggregateKeepsPartialSuccessWhenSizeProbeFails)
 {
     auto rpcClient = std::make_shared<FakeWorkerRpcClient>();
-    rpcClient->getObjectDataSize = 0;
-    rpcClient->batchGetObjectResponses = {
-        MakeBatchGetResponse(K_OK, 8, DataTransferSource::DATA_ALREADY_TRANSFERRED),
-        MakeBatchGetResponse(K_OK, 8, DataTransferSource::DATA_ALREADY_TRANSFERRED)
+    rpcClient->batchGetHandler = [](BatchGetObjectRemoteReqPb &request, BatchGetObjectRemoteRspPb &response,
+                                    std::vector<RpcMessage> &) {
+        for (const auto &itemRequest : request.requests()) {
+            auto *item = response.add_responses();
+            if (itemRequest.data_size() == 0) {
+                item->mutable_error()->set_error_code(K_NO_AVAILABLE_WORKER);
+                continue;
+            }
+            *item = MakeBatchGetResponse(K_OK, static_cast<int64_t>(itemRequest.data_size()),
+                                         DataTransferSource::DATA_ALREADY_TRANSFERRED);
+        }
+        return Status::OK();
     };
     auto bufferProvider = std::make_shared<FakeUbBufferProvider>();
     bufferProvider->maxGetSize = 32;
     UbTransporter transporter(rpcClient, std::make_shared<FakeUbConnection>(), bufferProvider);
     DataGetBatchResult results(1);
 
-    ASSERT_TRUE(transporter
-                    .BatchGet({ { "one", 8 }, { "two", 8 }, { "zero", 0 }, { "three", 8 }, { "four", 8 } }, results)
-                    .IsOk());
+    const DataGetBatchRequest request{ { "one", 8 }, { "two", 8 }, { "zero", 0 }, { "three", 8 }, { "four", 8 } };
+    const auto status = transporter.BatchGet(request, results);
+    ASSERT_TRUE(status.IsOk()) << status.ToString();
 
-    EXPECT_EQ(rpcClient->batchGetObjectCount, 2);
+    ASSERT_EQ(rpcClient->batchGetObjectRequests.size(), 3u);
     EXPECT_EQ(rpcClient->getObjectCount, 0);
+    const auto &probeBatch = rpcClient->batchGetObjectRequests[1];
+    ASSERT_EQ(probeBatch.requests_size(), 2);
+    EXPECT_EQ(probeBatch.requests(0).object_key(), "zero");
+    EXPECT_EQ(probeBatch.requests(0).data_size(), 0u);
+    EXPECT_EQ(probeBatch.requests(1).object_key(), "three");
     ASSERT_EQ(results.size(), 5u);
     EXPECT_TRUE(results[0].status.IsOk());
     EXPECT_TRUE(results[1].status.IsOk());
-    EXPECT_EQ(results[2].status.GetCode(), K_URMA_ERROR);
-    EXPECT_EQ(results[2].data.kind, AccessTransportKind::UNKNOWN);
+    EXPECT_EQ(results[2].status.GetCode(), K_NO_AVAILABLE_WORKER);
+    EXPECT_EQ(results[2].data.externalOwner, nullptr);
+    EXPECT_TRUE(results[2].data.rpcPayloads.empty());
     EXPECT_TRUE(results[3].status.IsOk());
     EXPECT_TRUE(results[4].status.IsOk());
 }
@@ -8849,6 +8873,7 @@ TEST(UbTransporterTest, BatchGetAggregateRejectsRemoteOffsetOverflowBeforeRpc)
 TEST(UbTransporterTest, BatchGetAggregateParsesDirectPayloadAndSizeChangeInOrder)
 {
     auto rpcClient = std::make_shared<FakeWorkerRpcClient>();
+    rpcClient->getObjectDataSize = 12;
     rpcClient->batchGetObjectResponses = {
         MakeBatchGetResponse(K_OK, 8, DataTransferSource::DATA_ALREADY_TRANSFERRED),
         MakeBatchGetResponse(K_OK, 7, DataTransferSource::DATA_IN_PAYLOAD),
@@ -8872,9 +8897,12 @@ TEST(UbTransporterTest, BatchGetAggregateParsesDirectPayloadAndSizeChangeInOrder
     EXPECT_EQ(std::string(static_cast<const char *>(results[1].data.rpcPayloads[0].Data()),
                           results[1].data.rpcPayloads[0].Size()),
               "payload");
-    EXPECT_EQ(results[2].status.GetCode(), K_OC_REMOTE_GET_NOT_ENOUGH);
+    EXPECT_TRUE(results[2].status.IsOk());
     EXPECT_EQ(results[2].data.response.data_size(), 12);
-    EXPECT_EQ(results[2].data.externalOwner, nullptr);
+    EXPECT_NE(results[2].data.externalOwner, nullptr);
+    ASSERT_EQ(rpcClient->getObjectRequests.size(), 1u);
+    EXPECT_EQ(rpcClient->getObjectRequests[0].object_key(), "changed");
+    EXPECT_EQ(rpcClient->getObjectRequests[0].read_size(), 12u);
 }
 
 TEST(UbTransporterTest, BatchGetAggregateRejectsResponseCountMismatch)
@@ -9934,7 +9962,7 @@ TEST(ReplicaReaderTest, BatchUsesNewestLocationVersionForSharedEndpoint)
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(1));
     const HostPort newWorker = MakeAddress(31);
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("new-version", 4, { newWorker }), MakeReplicaLocation("old-version", 4, { newWorker })
     };
     locations.front().set_topology_version(locationTopologyVersion);
@@ -9956,7 +9984,7 @@ TEST(ReplicaReaderTest, TriesNextLocationWithoutRefreshingMetadata)
     manager->transporterGetStatuses = { { Status(K_WORKER_PULL_OBJECT_NOT_FOUND, "missing") }, { Status::OK() } };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(1));
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     location.set_object_key("key");
     location.set_object_size(4);
     location.add_object_locations(MakeAddress(31).ToString());
@@ -10148,7 +10176,7 @@ TEST(ReplicaReaderTest, StopsOnNotFoundWithoutTryingNextLocation)
     manager->transporterGetStatuses = { { Status(K_NOT_FOUND, "missing") }, { Status::OK() } };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(1));
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     location.set_object_key("key");
     location.set_object_size(4);
     location.add_object_locations(MakeAddress(33).ToString());
@@ -10167,7 +10195,7 @@ TEST(ReplicaReaderTest, AllReplicasNotFoundFastFailsAsDeleted)
                                         { Status(K_WORKER_PULL_OBJECT_NOT_FOUND, "missing") } };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(1));
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     location.set_object_key("key");
     location.set_object_size(4);
     location.add_object_locations(MakeAddress(31).ToString());
@@ -10189,7 +10217,7 @@ TEST(ReplicaReaderTest, StartsAnotherRoundWithoutRefreshingMetadata)
                                         { Status(K_RPC_CANCELLED, "second") } };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(1));
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     location.set_object_key("key");
     location.set_object_size(4);
     location.add_object_locations(MakeAddress(35).ToString());
@@ -10207,7 +10235,7 @@ TEST(ReplicaReaderTest, BatchSameAddressUsesOneBatchAndPreservesCallerOrder)
     auto manager = std::make_shared<FakeDataPlaneManager>();
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> locations(3);
+    std::vector<QueryAndGetLocationInfoPb> locations(3);
     std::vector<ObjectReadItemResult> results(3);
     ReplicaReadBatch requests;
     for (size_t i = 0; i < locations.size(); ++i) {
@@ -10253,7 +10281,7 @@ TEST(ReplicaReaderTest, BatchDifferentAddressesExecuteConcurrentlyWithDisjointRe
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("a0", 1, { MakeAddress(41) }), MakeReplicaLocation("a1", 1, { MakeAddress(41) }),
         MakeReplicaLocation("b0", 1, { MakeAddress(42) }), MakeReplicaLocation("b1", 1, { MakeAddress(42) })
     };
@@ -10292,7 +10320,7 @@ TEST(ReplicaReaderTest, BatchEndpointFailureDoesNotDiscardPeerSuccess)
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("bad-0", 1, { MakeAddress(43) }), MakeReplicaLocation("bad-1", 1, { MakeAddress(43) }),
         MakeReplicaLocation("good-0", 1, { MakeAddress(44) }), MakeReplicaLocation("good-1", 1, { MakeAddress(44) })
     };
@@ -10322,7 +10350,7 @@ TEST(ReplicaReaderTest, BatchRetryableItemsRegroupAtNextReplicaAndSuccessfulPeer
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(3));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("retry-a", 1, { MakeAddress(45), MakeAddress(48) }),
         MakeReplicaLocation("retry-b", 1, { MakeAddress(46), MakeAddress(48) }),
         MakeReplicaLocation("done", 1, { MakeAddress(47) })
@@ -10376,7 +10404,7 @@ TEST(ReplicaReaderTest, BatchSizeChangeRetriesSameReplicaWithUpdatedExpectedSize
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("changed", 4, { MakeAddress(49) }),
         MakeReplicaLocation("peer", 4, { MakeAddress(49) })
     };
@@ -10447,7 +10475,7 @@ TEST(ReplicaReaderTest, BatchChunksByObjectCountAndExpectedBytesAndUsesUnaryForS
     auto manager = std::make_shared<FakeDataPlaneManager>();
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> countLocations;
+    std::vector<QueryAndGetLocationInfoPb> countLocations;
     std::vector<ObjectReadItemResult> countResults(1025);
     ReplicaReadBatch countRequests;
     countLocations.reserve(1025);
@@ -10465,7 +10493,7 @@ TEST(ReplicaReaderTest, BatchChunksByObjectCountAndExpectedBytesAndUsesUnaryForS
     auto byteExecutor = std::make_shared<DataPlaneExecutor>(byteManager, std::make_shared<TransportAdvisor>());
     ReplicaReader byteReader(byteExecutor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
     const uint64_t mib = 1024ULL * 1024ULL;
-    std::vector<master::ObjectLocationInfoPb> byteLocations = {
+    std::vector<QueryAndGetLocationInfoPb> byteLocations = {
         MakeReplicaLocation("large", 60 * mib, { MakeAddress(53) }),
         MakeReplicaLocation("medium", 50 * mib, { MakeAddress(53) }),
         MakeReplicaLocation("small", 1, { MakeAddress(53) })
@@ -10488,7 +10516,7 @@ TEST(ReplicaReaderTest, BatchObjectLargerThanByteCapFormsUnaryChunk)
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
     const uint64_t mib = 1024ULL * 1024ULL;
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("oversized", 101 * mib, { MakeAddress(71) }),
         MakeReplicaLocation("small-a", 1, { MakeAddress(71) }),
         MakeReplicaLocation("small-b", 1, { MakeAddress(71) })
@@ -10527,7 +10555,7 @@ TEST(ReplicaReaderTest, BatchMixedItemStatusesTransitionIndependently)
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("success", 1, { MakeAddress(72) }),
         MakeReplicaLocation("retry", 1, { MakeAddress(72), MakeAddress(73) }),
         MakeReplicaLocation("terminal", 1, { MakeAddress(72), MakeAddress(74) })
@@ -10550,7 +10578,7 @@ TEST(ReplicaReaderTest, BatchInvalidItemsDoNotCorruptValidPeer)
     auto manager = std::make_shared<FakeDataPlaneManager>();
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(1));
-    master::ObjectLocationInfoPb emptyLocation;
+    QueryAndGetLocationInfoPb emptyLocation;
     auto validLocation = MakeReplicaLocation("valid", 1, { MakeAddress(54) });
     ObjectReadItemResult emptyResult;
     ObjectReadItemResult validResult;
@@ -10810,7 +10838,7 @@ TEST(ReplicaReaderTest, BatchBacksOffOnceAfterAllUnresolvedItemsCompleteReplicaR
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ControlledReplicaReader reader(executor, std::make_shared<ThreadPool>(4));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("a", 1, { MakeAddress(61), MakeAddress(62) }),
         MakeReplicaLocation("b", 1, { MakeAddress(63), MakeAddress(64) })
     };
@@ -10849,7 +10877,7 @@ TEST(ReplicaReaderTest, BatchDifferingReplicaCountsShareBackoffAfterLongestRound
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ControlledReplicaReader reader(executor, std::make_shared<ThreadPool>(3));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("short", 1, { MakeAddress(75) }),
         MakeReplicaLocation("long", 1, { MakeAddress(76), MakeAddress(77) })
     };
@@ -10947,7 +10975,7 @@ TEST(ReplicaReaderTest, BatchNonPositiveSizeChangeAdvancesWithoutUnsignedConvers
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(2));
-    std::vector<master::ObjectLocationInfoPb> locations = {
+    std::vector<QueryAndGetLocationInfoPb> locations = {
         MakeReplicaLocation("zero", 4, { MakeAddress(67), MakeAddress(68) }),
         MakeReplicaLocation("negative", 4, { MakeAddress(67), MakeAddress(68) })
     };
@@ -10984,7 +11012,7 @@ TEST(ReplicaReaderTest, BatchSameEndpointChunksRunSequentiallyInOneTask)
     };
     auto executor = std::make_shared<DataPlaneExecutor>(manager, std::make_shared<TransportAdvisor>());
     ReplicaReader reader(executor, std::make_shared<DeadlineRetry>(), std::make_shared<ThreadPool>(4));
-    std::vector<master::ObjectLocationInfoPb> locations;
+    std::vector<QueryAndGetLocationInfoPb> locations;
     std::vector<ObjectReadItemResult> results(1025);
     ReplicaReadBatch requests;
     locations.reserve(1025);

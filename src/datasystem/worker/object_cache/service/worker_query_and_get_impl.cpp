@@ -38,6 +38,7 @@
 #include "datasystem/worker/client_manager/client_manager.h"
 #include "datasystem/common/scheduling/worker_read_bandwidth_tracker.h"
 #include "datasystem/worker/object_cache/cache_hit_info.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -60,14 +61,6 @@ void LogQueryAndGetObjectPhase(const char *phase, size_t objectIndex, uint64_t d
         INFO, config.processSlowerThanUs > 0 && elapsedUs >= config.processSlowerThanUs, 1,
         "[QUERY_AND_GET_PHASE] phase=" << phase << ", objectIndex=" << objectIndex << ", dataSize=" << dataSize
                                        << ", costUs=" << elapsedUs << ", status=" << status.ToString());
-}
-
-void FillLocation(const master::ObjectLocationInfoPb &source, QueryAndGetLocationInfoPb &target)
-{
-    target.set_object_key(source.object_key());
-    target.set_object_size(source.object_size());
-    target.set_topology_version(source.topology_version());
-    *target.mutable_object_locations() = source.object_locations();
 }
 
 void DelayReleaseUbBufferIfNeeded(const std::shared_ptr<ShmUnit> &shmUnit, const Status &status)
@@ -352,7 +345,8 @@ Status WorkerQueryAndGetImpl::EncodeLocalHits(RequestState &state)
             state.tcpPayloadSize = tcpPayloadSize;
             auto *result = state.response.mutable_results(i);
             result->clear_data_result();
-            if (rc.IsError()) {
+            if (rc.IsError() && !params->isAppend) {
+                // An Append primary stays readable in phase two even when its inline encoding failed.
                 result->clear_location();
                 state.misses.emplace_back(objectKey);
             }
@@ -375,9 +369,16 @@ Status WorkerQueryAndGetImpl::EncodeLocalHits(RequestState &state)
 Status WorkerQueryAndGetImpl::EncodeLocalHit(RequestState &state, size_t index,
                                              const GetObjEntryParams &params, bool &encoded, uint64_t &shmBytes)
 {
-    INJECT_POINT("worker.QueryAndGet.EncodeLocalHitFailure");
     const auto &request = state.request;
     auto &result = *state.response.mutable_results(static_cast<int>(index));
+    // A complete local object remains readable in phase two when the inline buffer is too small or the
+    // inline encoding fails. The Append primary is needed there in both cases.
+    auto *location = result.mutable_location();
+    location->set_object_key(request.object_keys(static_cast<int>(index)));
+    location->add_object_locations(localAddress_.ToString());
+    location->set_object_size(params.dataSize);
+    location->set_is_append(params.isAppend);
+    INJECT_POINT("worker.QueryAndGet.EncodeLocalHitFailure");
     if (request.data_request().has_tcp()) {
         RETURN_IF_NOT_OK(EncodeTcp(params, *result.mutable_data_result(), state, encoded));
     } else if (request.data_request().has_ub()) {
@@ -389,11 +390,6 @@ Status WorkerQueryAndGetImpl::EncodeLocalHit(RequestState &state, size_t index,
         EncodeShm(request.data_request().shm(), index, params, *result.mutable_data_result(), state, shmBytes);
         encoded = true;
     }
-    // A complete local object remains readable in phase two when the inline buffer is too small.
-    auto *location = result.mutable_location();
-    location->set_object_key(request.object_keys(static_cast<int>(index)));
-    location->add_object_locations(localAddress_.ToString());
-    location->set_object_size(params.dataSize);
     return Status::OK();
 }
 
@@ -405,12 +401,18 @@ Status WorkerQueryAndGetImpl::EncodeTcp(const GetObjEntryParams &params, QueryAn
         || params.dataSize > QUERY_AND_GET_MAX_TCP_PAYLOAD_SIZE - state.tcpPayloadSize) {
         return Status::OK();
     }
-    ShmGuard shmGuard(params.shmUnit, params.dataSize, params.metaSize);
-    if (WorkerOcServiceCrudCommonApi::ShmEnable()) {
-        RETURN_IF_NOT_OK(shmGuard.TryRLatch());
-    }
     const size_t firstIndex = state.payloads.size();
-    RETURN_IF_NOT_OK(shmGuard.TransferTo(state.payloads, 0, params.dataSize));
+    if (params.isAppend) {
+        RpcMessage payload;
+        RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::BuildTcpPayload(params, payload));
+        state.payloads.emplace_back(std::move(payload));
+    } else {
+        ShmGuard shmGuard(params.shmUnit, params.dataSize, params.metaSize);
+        if (WorkerOcServiceCrudCommonApi::ShmEnable()) {
+            RETURN_IF_NOT_OK(shmGuard.TryRLatch());
+        }
+        RETURN_IF_NOT_OK(shmGuard.TransferTo(state.payloads, 0, params.dataSize));
+    }
     for (size_t i = firstIndex; i < state.payloads.size(); ++i) {
         CHECK_FAIL_RETURN_STATUS(i <= std::numeric_limits<uint32_t>::max(), K_RUNTIME_ERROR,
                                  "QueryAndGet TCP payload index exceeds protocol limits");
@@ -423,24 +425,26 @@ Status WorkerQueryAndGetImpl::EncodeTcp(const GetObjEntryParams &params, QueryAn
     return Status::OK();
 }
 
-Status WorkerQueryAndGetImpl::EncodeUb(const QueryAndGetUbDataReqPb &request, size_t index,
-                                       const GetObjEntryParams &params, QueryAndGetResultPb &result,
-                                       bool &encoded) const
+namespace {
+Status LatchInlineRead(const GetObjEntryParams &params, size_t index, std::optional<ShmGuard> &guard)
 {
-    encoded = false;
-    if (params.dataSize > request.buffer_size()) {
+    if (params.isAppend || !WorkerOcServiceCrudCommonApi::ShmEnable()) {
         return Status::OK();
     }
-    if (ubAdmission_ != nullptr) {
-        RETURN_IF_NOT_OK(ubAdmission_->CheckWriteTarget(localAddress_, UbOperationKind::CLIENT_GET_WRITEBACK));
-    }
-    const auto &remote = request.buffer_infos(static_cast<int>(index));
-    ShmGuard shmGuard(params.shmUnit, params.dataSize, params.metaSize);
-    if (WorkerOcServiceCrudCommonApi::ShmEnable()) {
-        const auto latchStartUs = GetSteadyTimeUs();
-        auto latchRc = shmGuard.TryRLatch();
-        LogQueryAndGetObjectPhase("shmReadLatch", index, params.dataSize, GetSteadyTimeUs() - latchStartUs, latchRc);
-        RETURN_IF_NOT_OK(latchRc);
+    guard.emplace(params.shmUnit, params.dataSize, params.metaSize);
+    const auto start = GetSteadyTimeUs();
+    auto rc = guard->TryRLatch();
+    LogQueryAndGetObjectPhase("shmReadLatch", index, params.dataSize, GetSteadyTimeUs() - start, rc);
+    return rc;
+}
+
+Status WriteInlineUb(const GetObjEntryParams &params, const UrmaRemoteAddrPb &remote,
+                     UrmaWriteFailure &failure, const std::optional<UrmaLateCompletionContext> &lateCompletionContext)
+{
+    if (params.isAppend) {
+        uint64_t bytesWritten = 0;
+        return WorkerOcServiceAppendImpl::WriteToUb(params, remote, params.dataSize, bytesWritten, &failure,
+                                                   lateCompletionContext);
     }
     const uint64_t base = reinterpret_cast<uint64_t>(params.shmUnit->GetPointer());
     uint64_t segmentAddress = 0;
@@ -449,6 +453,29 @@ Status WorkerQueryAndGetImpl::EncodeUb(const QueryAndGetUbDataReqPb &request, si
     const uint8_t srcChipId = NumaIdToChipId(params.shmUnit->GetNumaId());
     const uint8_t dstChipId = remote.has_chip_id() ? static_cast<uint8_t>(remote.chip_id()) : INVALID_CHIP_ID;
     std::vector<uint64_t> eventKeys;
+    return UrmaWritePayload(remote, segmentAddress, segmentSize, base, 0, params.dataSize, params.metaSize,
+                            srcChipId, dstChipId, true, eventKeys, nullptr, &failure, lateCompletionContext);
+}
+}  // namespace
+
+Status WorkerQueryAndGetImpl::EncodeUb(const QueryAndGetUbDataReqPb &request, size_t index,
+                                       const GetObjEntryParams &params, QueryAndGetResultPb &result,
+                                       bool &encoded) const
+{
+    encoded = false;
+    if (params.dataSize > request.buffer_size()) {
+        if (params.isAppend) {
+            // The client enlarges its receive buffer once, to the reported length, and reads again.
+            result.mutable_status()->set_error_code(K_OC_REMOTE_GET_NOT_ENOUGH);
+        }
+        return Status::OK();
+    }
+    if (ubAdmission_ != nullptr) {
+        RETURN_IF_NOT_OK(ubAdmission_->CheckWriteTarget(localAddress_, UbOperationKind::CLIENT_GET_WRITEBACK));
+    }
+    const auto &remote = request.buffer_infos(static_cast<int>(index));
+    std::optional<ShmGuard> guard;
+    RETURN_IF_NOT_OK(LatchInlineRead(params, index, guard));
     UrmaWriteFailure failure;
     auto lateCompletionContext =
         ubAdmission_ == nullptr
@@ -457,9 +484,7 @@ Status WorkerQueryAndGetImpl::EncodeUb(const QueryAndGetUbDataReqPb &request, si
     auto &readBwTracker = scheduling::WorkerReadBandwidthTracker::Instance();
     auto readBwToken = readBwTracker.BeginRead();
     const auto writeStartUs = GetSteadyTimeUs();
-    Status rc = UrmaWritePayload(remote, segmentAddress, segmentSize, base, 0, params.dataSize, params.metaSize,
-                                 srcChipId, dstChipId, true, eventKeys, nullptr, &failure,
-                                 std::move(lateCompletionContext));
+    auto rc = WriteInlineUb(params, remote, failure, lateCompletionContext);
     LogQueryAndGetObjectPhase("urmaWritePayloadTotal", index, params.dataSize, GetSteadyTimeUs() - writeStartUs, rc);
     readBwTracker.CompleteRead(readBwToken, params.dataSize, rc.IsOk());
     if (rc.IsError()) {
@@ -474,7 +499,10 @@ Status WorkerQueryAndGetImpl::EncodeUb(const QueryAndGetUbDataReqPb &request, si
                                       failure.cqeStatus);
         result.mutable_status()->set_error_code(rc.GetCode());
         result.mutable_status()->set_error_msg(rc.GetMsg());
-        DelayReleaseUbBufferIfNeeded(params.shmUnit, rc);
+        if (!params.isAppend) {
+            // The Append write keeps the block itself when the transport may still read it.
+            DelayReleaseUbBufferIfNeeded(params.shmUnit, rc);
+        }
         return rc;
     }
     METRIC_ADD(metrics::KvMetricId::WORKER_TO_CLIENT_GET_URMA_TOTAL_BYTES, params.dataSize);
@@ -504,6 +532,10 @@ void WorkerQueryAndGetImpl::EncodeShm(const QueryAndGetShmDataReqPb &request, si
     info->set_shm_id(params.shmUnit->id.ToString());
     info->set_write_mode(static_cast<uint32_t>(params.objectMode.GetWriteMode()));
     info->set_consistency_type(static_cast<uint32_t>(params.objectMode.GetConsistencyType()));
+    if (params.isAppend) {
+        // The client copies the fragments in publication order from the block of this object.
+        info->mutable_append_record()->Add(params.appendRecords.begin(), params.appendRecords.end());
+    }
     shmBytes += params.dataSize;
     INJECT_POINT_NO_RETURN("worker.QueryAndGet.EncodeShm");
 }
@@ -513,7 +545,7 @@ Status WorkerQueryAndGetImpl::FillMissLocations(RequestState &state) const
     if (!state.misses.empty()) {
         INJECT_POINT_NO_RETURN("worker.QueryAndGet.QueryMissMetadata");
     }
-    std::unordered_map<std::string, master::ObjectLocationInfoPb> locations;
+    std::unordered_map<std::string, QueryAndGetLocationInfoPb> locations;
     RETURN_IF_NOT_OK(getProc_->QueryObjectLocations(state.misses, locations));
     for (int i = 0; i < state.request.object_keys_size(); ++i) {
         auto *result = state.response.mutable_results(i);
@@ -525,7 +557,7 @@ Status WorkerQueryAndGetImpl::FillMissLocations(RequestState &state) const
         auto location = locations.find(objectKey);
         const bool noAliveReplica = location == locations.end() || location->second.object_locations_size() == 0;
         if (location != locations.end()) {
-            FillLocation(location->second, *result->mutable_location());
+            result->mutable_location()->CopyFrom(location->second);
         }
         if (noAliveReplica && state.request.has_data_request()) {
             ++state.pendingMisses;

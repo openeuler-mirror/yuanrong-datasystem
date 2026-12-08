@@ -64,6 +64,7 @@ namespace datasystem {
 namespace client {
 namespace {
 constexpr uint64_t UB_BATCH_SLICE_ALIGNMENT = 16;
+constexpr uint64_t UB_SIZE_QUERY_BUFFER_BYTES = 1;
 constexpr size_t UB_BATCH_MAX_OBJECT_COUNT = 1024;
 constexpr uint32_t UB_FAILURE_PRIORITY_TRANSIENT = 1;
 constexpr uint32_t UB_FAILURE_PRIORITY_TIMEOUT = 2;
@@ -110,6 +111,17 @@ Status AlignUbBatchSlice(uint64_t size, uint64_t &alignedSize)
                              "UB batch slice alignment overflows uint64");
     alignedSize = (size + mask) & ~mask;
     return Status::OK();
+}
+
+void FillUbGetRequest(const DataGetRequest &input, uint64_t size, bool includeReadSize, GetObjectRemoteReqPb &request)
+{
+    request.set_object_key(input.objectKey);
+    request.set_try_lock(true);
+    request.set_read_offset(0);
+    request.set_data_size(size);
+    if (includeReadSize) {
+        request.set_read_size(size);
+    }
 }
 
 Status AddUbBatchSize(uint64_t lhs, uint64_t rhs, uint64_t &sum)
@@ -280,9 +292,10 @@ Status UbTransporter::GetLocked(const DataGetRequest &input, DataGetResult &outp
         return Status(K_URMA_NEED_CONNECT, "UB connection not alive");
     }
     uint64_t actualSize = input.expectedSize;
-    Status rc = GetOnce(input, input.expectedSize, output, actualSize);
-    const bool retryWithActualSize = rc.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH && actualSize > 0
-                                     && actualSize != input.expectedSize;
+    const bool includeReadSize = input.expectedSize != 0;
+    Status rc = GetOnce(input, input.expectedSize, includeReadSize, output, actualSize);
+    const bool retryWithActualSize = rc.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH && actualSize > 0 &&
+                                     actualSize != input.expectedSize;
     LOG_IF(WARNING, input.expectedSize == 0 || rc.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH)
         << "[TransportGet][UB] First Get result, key=" << input.objectKey << ", expectedSize=" << input.expectedSize
         << ", actualSize=" << actualSize << ", status=" << rc.ToString()
@@ -291,7 +304,7 @@ Status UbTransporter::GetLocked(const DataGetRequest &input, DataGetResult &outp
     if (!retryWithActualSize) {
         return rc;
     }
-    return GetOnce(input, actualSize, output, actualSize);
+    return GetOnce(input, actualSize, includeReadSize, output, actualSize);
 }
 
 Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchResult &outputs)
@@ -302,11 +315,10 @@ Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchRe
     CHECK_FAIL_RETURN_STATUS(!inputs.empty(), K_INVALID, "Batch get request is empty");
     if (inputs.size() == 1) {
         DataGetItemResult item;
-        Status status = GetLocked(inputs.front(), item.data);
-        if (status.IsError() && static_cast<StatusCode>(item.data.response.error().error_code()) == K_OK) {
-            return status;
+        item.status = GetLocked(inputs.front(), item.data);
+        if (item.status.IsError() && static_cast<StatusCode>(item.data.response.error().error_code()) == K_OK) {
+            return item.status;
         }
-        item.status = status;
         outputs.emplace_back(std::move(item));
         return Status::OK();
     }
@@ -324,7 +336,8 @@ Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchRe
     for (const auto &input : inputs) {
         CHECK_FAIL_RETURN_STATUS(!input.objectKey.empty(), K_INVALID, "Object key is empty");
         uint64_t alignedSize = 0;
-        RETURN_IF_NOT_OK(AlignUbBatchSlice(input.expectedSize, alignedSize));
+        const auto capacity = input.expectedSize == 0 ? UB_SIZE_QUERY_BUFFER_BYTES : input.expectedSize;
+        RETURN_IF_NOT_OK(AlignUbBatchSlice(capacity, alignedSize));
         RETURN_IF_NOT_OK(AddUbBatchSize(totalSize, alignedSize, totalSize));
         alignedSizes.emplace_back(alignedSize);
     }
@@ -355,10 +368,10 @@ Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchRe
 
         const bool preserveUnary = alignedSizes[begin] == 0 || alignedSizes[begin] > maxGetSize;
         if (end - begin == 1 && preserveUnary) {
-            DataGetItemResult item;
-            Status status = GetLocked(inputs[begin], item.data);
-            item.status = status;
-            pendingOutputs[begin] = std::move(item);
+            auto &item = pendingOutputs[begin];
+            const auto &input = inputs[begin];
+            uint64_t actualSize = input.expectedSize;
+            item.status = GetOnce(input, input.expectedSize, input.expectedSize != 0, item.data, actualSize);
         } else {
             RETURN_IF_NOT_OK(BatchGetAggregateAdaptive(inputs, alignedSizes, begin, end, chunkSize, pendingOutputs,
                                                        tcpFallbackIndexes, allocationPressureObserved,
@@ -381,8 +394,7 @@ Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchRe
         Status fallbackStatus = tcpTransporter.BatchGet(fallbackInputs, fallbackOutputs);
         if (fallbackStatus.IsError()) {
             for (size_t index : tcpFallbackIndexes) {
-                pendingOutputs[index] = DataGetItemResult{};
-                pendingOutputs[index].status = fallbackStatus;
+                pendingOutputs[index] = { fallbackStatus, {} };
             }
         } else {
             CHECK_FAIL_RETURN_STATUS(fallbackOutputs.size() == tcpFallbackIndexes.size(), K_RUNTIME_ERROR,
@@ -393,8 +405,25 @@ Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchRe
         }
     }
 
+    RetryBatchGetWithReportedSizes(inputs, pendingOutputs);
+
     outputs = std::move(pendingOutputs);
     return Status::OK();
+}
+
+void UbTransporter::RetryBatchGetWithReportedSizes(const DataGetBatchRequest &inputs, DataGetBatchResult &outputs)
+{
+    // Retry items that need a receive buffer sized to the length reported by the Worker.
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const auto &input = inputs[i];
+        auto &item = outputs[i];
+        const auto reported = item.data.response.data_size();
+        if (item.status.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH && reported > 0 &&
+            static_cast<uint64_t>(reported) != input.expectedSize) {
+            auto actualSize = static_cast<uint64_t>(reported);
+            item.status = GetOnce(input, actualSize, input.expectedSize != 0, item.data, actualSize);
+        }
+    }
 }
 
 Status UbTransporter::BatchGetAggregateAdaptive(const DataGetBatchRequest &inputs,
@@ -524,11 +553,8 @@ Status UbTransporter::BatchGetAggregateOnce(const DataGetBatchRequest &inputs,
     uint64_t sliceOffset = 0;
     for (size_t i = begin; i < end; ++i) {
         auto *itemRequest = request.add_requests();
-        itemRequest->set_object_key(inputs[i].objectKey);
-        itemRequest->set_data_size(inputs[i].expectedSize);
-        itemRequest->set_try_lock(true);
-        itemRequest->set_read_offset(0);
-        itemRequest->set_read_size(inputs[i].expectedSize);
+        const auto &input = inputs[i];
+        FillUbGetRequest(input, input.expectedSize, input.expectedSize != 0, *itemRequest);
 
         UrmaRemoteAddrPb itemRemoteAddr = buffer.remoteAddr;
         uint64_t itemRemoteOffset = 0;
@@ -647,20 +673,18 @@ Status UbTransporter::PrepareReceiveBuffer(const std::string &objectKey, uint64_
     return prepareRc;
 }
 
-Status UbTransporter::GetOnce(const DataGetRequest &input, uint64_t expectedSize, DataGetResult &output,
-                              uint64_t &actualSize)
+Status UbTransporter::GetOnce(const DataGetRequest &input, uint64_t dataSize, bool includeReadSize,
+                              DataGetResult &output, uint64_t &actualSize)
 {
     output = DataGetResult{};
     output.kind = AccessTransportKind::UNKNOWN;
+    // A size query keeps a valid UB descriptor for the existing connection checks.
+    const auto capacity = dataSize == 0 ? UB_SIZE_QUERY_BUFFER_BYTES : dataSize;
     UbReceiveBuffer buffer;
-    RETURN_IF_NOT_OK(PrepareReceiveBuffer(input.objectKey, expectedSize, buffer));
+    RETURN_IF_NOT_OK(PrepareReceiveBuffer(input.objectKey, capacity, buffer));
 
     GetObjectRemoteReqPb request;
-    request.set_object_key(input.objectKey);
-    request.set_data_size(expectedSize);
-    request.set_try_lock(true);
-    request.set_read_offset(0);
-    request.set_read_size(expectedSize);
+    FillUbGetRequest(input, dataSize, includeReadSize, request);
     *request.mutable_urma_info() = buffer.remoteAddr;
     request.set_urma_instance_id(buffer.transportInstanceId);
 
@@ -677,21 +701,18 @@ Status UbTransporter::GetOnce(const DataGetRequest &input, uint64_t expectedSize
     }
     const auto providerFailureStatus = GetProviderUbFailureStatus(output.response);
     if (!delayReleaseAdded && providerFailureStatus.has_value()) {
-        delayReleaseAdded =
-            bufferProvider_->DelayReleaseIfNeeded(buffer, *providerFailureStatus, "GetObjectRemote",
-                                                  "provider_ub_failure_detail");
+        bufferProvider_->DelayReleaseIfNeeded(buffer, *providerFailureStatus, "GetObjectRemote",
+                                              "provider_ub_failure_detail");
     }
     RETURN_IF_NOT_OK(responseStatus);
-    if (output.response.data_source() == DataTransferSource::DATA_IN_PAYLOAD) {
-        LOG(ERROR) << "[TransportGet][UB] Unexpected TCP payload response, key=" << input.objectKey
-                   << ", expectedSize=" << expectedSize << ", actualSize=" << actualSize
-                   << ", payloadCount=" << output.rpcPayloads.size();
-        Status invalidSourceStatus(K_URMA_ERROR, "UB GetObjectRemote unexpectedly returned TCP payload");
-        if (!delayReleaseAdded) {
-            bufferProvider_->DelayReleaseIfNeeded(
-                buffer, invalidSourceStatus, "GetObjectRemote", "invalid_data_source");
-        }
-        return invalidSourceStatus;
+    return FinishUbGetResponse(actualSize, buffer, output);
+}
+
+Status UbTransporter::FinishUbGetResponse(uint64_t actualSize, UbReceiveBuffer &buffer, DataGetResult &output)
+{
+    if (output.response.data_source() == DATA_IN_PAYLOAD) {
+        output.kind = AccessTransportKind::TCP;
+        return Status::OK();
     }
     CHECK_FAIL_RETURN_STATUS(output.response.data_source() == DataTransferSource::DATA_ALREADY_TRANSFERRED,
                              K_RUNTIME_ERROR, "UB GetObjectRemote returned an invalid data source");

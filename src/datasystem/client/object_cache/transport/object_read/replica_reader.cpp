@@ -73,12 +73,14 @@ struct TcpFallbackAttempt {
 
 // Success retains quota in ticket. Transient quota refusal rewrites denyStatus;
 // policy and payload-size refusal leave the original denial intact.
-TcpFallbackAttempt TryAcquireTcpFallback(Status &denyStatus, uint64_t bytes, UrmaFallbackTcpLimiter::Ticket &ticket)
+TcpFallbackAttempt TryAcquireTcpFallback(Status &denyStatus, uint64_t bytes, bool isAppend,
+                                         UrmaFallbackTcpLimiter::Ticket &ticket)
 {
     if (denyStatus.GetCode() != K_URMA_READ_SOURCE_DENIED) {
         return {};
     }
-    if (!FLAGS_enable_transport_fallback || bytes >= UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes) {
+    if (!FLAGS_enable_transport_fallback || (isAppend && bytes == 0) ||
+        bytes >= UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes) {
         return { std::nullopt, true };
     }
     auto allowance = UrmaFallbackTcpLimiter::TryAcquireProcessScope(bytes, denyStatus, "worker->client", ticket);
@@ -97,8 +99,13 @@ bool IsReadSourceUnavailableStatus(const Status &status)
     return IsNonRetryableRpcError(status);
 }
 
+bool HasReportedUbSize(const QueryAndGetLocationInfoPb &location, const Status &status)
+{
+    return location.object_size() > 0 && status.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH;
+}
+
 struct ReadState {
-    const master::ObjectLocationInfoPb *location = nullptr;
+    const QueryAndGetLocationInfoPb *location = nullptr;
     ObjectReadItemResult *result = nullptr;
     std::shared_ptr<const TransportReadContext> context;
     size_t inputIndex = 0;
@@ -278,18 +285,65 @@ bool IsLastUnavailableReplica(const Status &status, int replicaIndex, int replic
     return IsReadSourceUnavailable(status) && replicaIndex + 1 >= replicaCount;
 }
 
-void LogReplicaReadFailure(const master::ObjectLocationInfoPb &location, const HostPort &workerAddr, size_t round,
+void LogReplicaReadFailure(const std::string &objectKey, const HostPort &workerAddr, size_t round,
                            const Status &status, bool retryable)
 {
     if (!retryable) {
-        LOG(ERROR) << "[TransportGet][Data] Replica read failed without retry, key: " << location.object_key()
+        LOG(ERROR) << "[TransportGet][Data] Replica read failed without retry, key: " << objectKey
             << ", worker: " << workerAddr.ToString() << ", round: " << round << ", status: " << status.ToString();
         return;
     }
-    SLOW_LOG(WARNING) << "[TransportGet][Data] Replica read failed, try another replica, key: "
-        << location.object_key() << ", worker: " << workerAddr.ToString() << ", round: " << round
-        << ", status: " << status.ToString();
+    SLOW_LOG(WARNING) << "[TransportGet][Data] Replica read failed, try another replica, key: " << objectKey
+        << ", worker: " << workerAddr.ToString() << ", round: " << round << ", status: " << status.ToString();
 }
+bool ShouldRelocateAfterRead(const QueryAndGetLocationInfoPb &location, const Status &status)
+{
+    return status.GetCode() == K_NO_AVAILABLE_WORKER ||
+           (location.is_append() && status.GetCode() == K_WORKER_PULL_OBJECT_NOT_FOUND);
+}
+
+bool HandleBatchReadFailure(ReadState &state, const Status &itemStatus, const DataGetResult *data,
+                            bool deterministicDenial)
+{
+    // Keep the terminal status order-independent when a round mixes failures: a
+    // not-found answer alone is a weak signal, so it must not overwrite the more
+    // diagnostic error of an earlier replica.
+    if (itemStatus.GetCode() != K_WORKER_PULL_OBJECT_NOT_FOUND) {
+        state.lastStatus = itemStatus;
+    }
+    // The primary of an Append object is not readable right now. The caller locates the object again.
+    if (ShouldRelocateAfterRead(*state.location, itemStatus)) {
+        state.result->status = MakeStaleTransportSnapshotStatus(itemStatus);
+        state.completed = true;
+        return true;
+    }
+    if (IsTransportSnapshotStaleLocation(itemStatus) || IsWorkerDrainingForScaleIn(itemStatus)) {
+        RecordRefreshableLocation(itemStatus, state.refreshableLocation);
+        AdvanceRetryableReplica(state, itemStatus);
+        return true;
+    }
+    if (deterministicDenial || IsReadSourceUnavailable(itemStatus)) {
+        RecordUnavailableReplicaLocation(itemStatus, state.location->object_locations_size(),
+                                         state.refreshableLocation);
+        AdvanceUnavailableReplica(state, itemStatus);
+        return true;
+    }
+    // The Worker reports the exact length of an Append object. The caller repeats the read with it.
+    if (state.location->is_append() && itemStatus.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH) {
+        state.result->status = itemStatus;
+        state.completed = true;
+        return true;
+    }
+    if (itemStatus.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH && data != nullptr) {
+        const int64_t actualSize = data->response.data_size();
+        if (actualSize > 0 && static_cast<uint64_t>(actualSize) != state.expectedSize) {
+            state.expectedSize = static_cast<uint64_t>(actualSize);
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 ReplicaReader::ReplicaReader(std::shared_ptr<DataPlaneExecutor> executor, std::shared_ptr<DeadlineRetry> retry,
@@ -358,19 +412,24 @@ Status ReplicaReader::ReadReplicaOnce(const ReplicaReadRequest &request, int rep
     AccessTransportKind attemptedKind = AccessTransportKind::SHM;
     Status admissionStatus = readAdmissionCheck_ ? readAdmissionCheck_(workerAddr, attemptedKind) : Status::OK();
     UrmaFallbackTcpLimiter::Ticket fallbackTicket;
-    const auto fallback = TryAcquireTcpFallback(admissionStatus, location.object_size(), fallbackTicket);
+    const auto sizeHint = location.object_size();
+    DataGetRequest dataRequest{ location.object_key(), sizeHint, request.context };
+    const auto fallback = TryAcquireTcpFallback(admissionStatus, sizeHint, location.is_append(), fallbackTicket);
     deterministicDenial = fallback.deterministicDenial;
     DataGetResult data;
     Status rc = admissionStatus;
     if (admissionStatus.IsOk() || fallback.hint.has_value()) {
-        DataGetRequest dataRequest{ location.object_key(), location.object_size(), request.context };
+        auto transportHint = fallback.hint;
+        if (!transportHint.has_value() && HasReportedUbSize(location, result.status)) {
+            transportHint = TransportHint::UB_CANDIDATE;
+        }
         rc = executor_->ExecuteForDataLocation(
             workerAddr, location.topology_version(),
             [&dataRequest, &data, &attemptedKind](IDataTransporter &transporter) {
                 attemptedKind = MergeTransportKind(attemptedKind, transporter.Kind());
                 return transporter.Get(dataRequest, data);
             },
-            traceEnabled, fallback.hint);
+            traceEnabled, transportHint);
         if (readOutcomeReport_) {
             readOutcomeReport_(workerAddr, data.response);
         }
@@ -391,7 +450,7 @@ Status ReplicaReader::ReadReplicaOnce(const ReplicaReadRequest &request, int rep
     return Status::OK();
 }
 
-Status ReplicaReader::Read(const master::ObjectLocationInfoPb &location, ObjectReadItemResult &result,
+Status ReplicaReader::Read(const QueryAndGetLocationInfoPb &location, ObjectReadItemResult &result,
                            std::shared_ptr<const TransportReadContext> context, bool traceEnabled)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(executor_);
@@ -421,8 +480,12 @@ Status ReplicaReader::Read(const master::ObjectLocationInfoPb &location, ObjectR
             if (rc.IsOk()) {
                 return Status::OK();
             }
+            // The primary of an Append object is not readable right now. The caller locates the object again.
+            if (ShouldRelocateAfterRead(location, rc)) {
+                return MakeStaleTransportSnapshotStatus(rc);
+            }
             const bool retryable = IsRetryableLocationError(rc);
-            LogReplicaReadFailure(location, workerAddr, round, rc, retryable);
+            LogReplicaReadFailure(location.object_key(), workerAddr, round, rc, retryable);
             if (!retryable) {
                 return rc;
             }
@@ -445,9 +508,6 @@ Status ReplicaReader::Read(const master::ObjectLocationInfoPb &location, ObjectR
                 return HasRefreshableLocation(refreshableLocation)
                            ? GetRefreshableLocationStatus(refreshableLocation)
                            : rc;
-            }
-            if (IsReadSourceUnavailable(rc)) {
-                continue;
             }
         }
         if (notFoundReplicas == location.object_locations_size()) {
@@ -497,7 +557,9 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
         } else {
             state.expectedSize = request.location->object_size();
             request.result->objectKey = request.location->object_key();
-            request.result->status = Status(K_NOT_READY, "Object data is not read");
+            if (!HasReportedUbSize(*request.location, request.result->status)) {
+                request.result->status = Status(K_NOT_READY, "Object data is not read");
+            }
         }
         states.emplace_back(std::move(state));
     }
@@ -534,19 +596,24 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
             endpointWork.locationTopologyVersion =
                 std::max(endpointWork.locationTopologyVersion, state.location->topology_version());
             auto &chunks = endpointWork.chunks;
-            const bool exceedsByteCap = !chunks.empty() && !chunks.back().requests.empty()
-                                        && (chunks.back().expectedBytes >= MAX_BATCH_EXPECTED_BYTES
-                                            || state.expectedSize
-                                                   > MAX_BATCH_EXPECTED_BYTES - chunks.back().expectedBytes);
-            const bool needsNewChunk = chunks.empty() || chunks.back().stateIndexes.size() >= MAX_BATCH_OBJECT_COUNT
-                                       || exceedsByteCap;
+            const auto expectedSize = state.expectedSize;
+            const bool exceedsByteCap = !chunks.empty() && !chunks.back().requests.empty() &&
+                                        (chunks.back().expectedBytes >= MAX_BATCH_EXPECTED_BYTES ||
+                                         expectedSize > MAX_BATCH_EXPECTED_BYTES - chunks.back().expectedBytes);
+            // Each chunk is dispatched with one transport hint.
+            const auto *first = chunks.empty() ? nullptr : &states[chunks.back().stateIndexes.front()];
+            const bool differentTransportHint = first != nullptr &&
+                HasReportedUbSize(*first->location, first->result->status) !=
+                    HasReportedUbSize(*state.location, state.result->status);
+            const bool needsNewChunk = chunks.empty() || chunks.back().stateIndexes.size() >= MAX_BATCH_OBJECT_COUNT ||
+                                       exceedsByteCap || differentTransportHint;
             if (needsNewChunk) {
                 chunks.emplace_back();
             }
             chunks.back().stateIndexes.emplace_back(state.inputIndex);
-            chunks.back().requests.push_back({ state.location->object_key(), state.expectedSize, state.context });
-            if (state.expectedSize <= std::numeric_limits<uint64_t>::max() - chunks.back().expectedBytes) {
-                chunks.back().expectedBytes += state.expectedSize;
+            chunks.back().requests.push_back({ state.location->object_key(), expectedSize, state.context });
+            if (expectedSize <= std::numeric_limits<uint64_t>::max() - chunks.back().expectedBytes) {
+                chunks.back().expectedBytes += expectedSize;
             } else {
                 chunks.back().expectedBytes = std::numeric_limits<uint64_t>::max();
             }
@@ -562,8 +629,8 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
             const Status admissionStatus =
                 readAdmissionCheck_ ? readAdmissionCheck_(work.address, deniedKind) : Status::OK();
             auto *endpointWork = &work;
-            futures.emplace_back(taskPool_->Submit([this, endpointWork, admissionStatus, deniedKind, remainingUs,
-                                                    dispatchTime, traceContext, traceEnabled]() {
+            futures.emplace_back(taskPool_->Submit([this, endpointWork, &states, admissionStatus, deniedKind,
+                                                    remainingUs, dispatchTime, traceContext, traceEnabled]() {
                 TraceGuard traceGuard = Trace::Instance().SetTraceContext(traceContext);
                 Status dispatchStatus = InitTimeoutsFromDispatch(remainingUs, dispatchTime);
                 bool outcomeReported = false;
@@ -574,9 +641,11 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
                     std::vector<UrmaFallbackTcpLimiter::Ticket> fallbackTickets;
                     if (chunkAdmissionStatus.GetCode() == K_URMA_READ_SOURCE_DENIED) {
                         fallbackTickets.reserve(chunk.requests.size());
-                        for (const auto &request : chunk.requests) {
+                        for (const auto stateIndex : chunk.stateIndexes) {
                             UrmaFallbackTcpLimiter::Ticket ticket;
-                            auto fallback = TryAcquireTcpFallback(chunkAdmissionStatus, request.expectedSize, ticket);
+                            const auto &state = states[stateIndex];
+                            auto fallback = TryAcquireTcpFallback(chunkAdmissionStatus, state.expectedSize,
+                                                                  state.location->is_append(), ticket);
                             transportHint = fallback.hint;
                             chunk.deterministicDenial = fallback.deterministicDenial;
                             if (!fallback.hint.has_value()) {
@@ -595,6 +664,10 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
                     if (dispatchStatus.IsError()) {
                         chunk.endpointStatus = dispatchStatus;
                         continue;
+                    }
+                    const auto &first = states[chunk.stateIndexes.front()];
+                    if (!transportHint.has_value() && HasReportedUbSize(*first.location, first.result->status)) {
+                        transportHint = TransportHint::UB_CANDIDATE;
                     }
                     chunk.attempted = true;
                     if (chunk.requests.size() == 1) {
@@ -671,30 +744,8 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
                         continue;
                     }
 
-                    // Keep the terminal status order-independent when a round mixes failures: a
-                    // not-found answer alone is a weak signal, so it must not overwrite the more
-                    // diagnostic error of an earlier replica.
-                    if (itemStatus.GetCode() != K_WORKER_PULL_OBJECT_NOT_FOUND) {
-                        state.lastStatus = itemStatus;
-                    }
-                    if (IsTransportSnapshotStaleLocation(itemStatus)
-                        || IsWorkerDrainingForScaleIn(itemStatus)) {
-                        RecordRefreshableLocation(itemStatus, state.refreshableLocation);
-                        AdvanceRetryableReplica(state, itemStatus);
+                    if (HandleBatchReadFailure(state, itemStatus, data, chunk.deterministicDenial)) {
                         continue;
-                    }
-                    if (chunk.deterministicDenial || IsReadSourceUnavailable(itemStatus)) {
-                        RecordUnavailableReplicaLocation(itemStatus, state.location->object_locations_size(),
-                                                         state.refreshableLocation);
-                        AdvanceUnavailableReplica(state, itemStatus);
-                        continue;
-                    }
-                    if (itemStatus.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH && data != nullptr) {
-                        const int64_t actualSize = data->response.data_size();
-                        if (actualSize > 0 && static_cast<uint64_t>(actualSize) != state.expectedSize) {
-                            state.expectedSize = static_cast<uint64_t>(actualSize);
-                            continue;
-                        }
                     }
                     if (!IsRetryableLocationError(itemStatus)
                         && itemStatus.GetCode() != K_OC_REMOTE_GET_NOT_ENOUGH) {
