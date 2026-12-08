@@ -417,20 +417,22 @@ Status WorkerOcServiceMultiPublishImpl::RetryCreateMultiMeta(std::shared_ptr<Wor
     }
 
     CreateMultiMetaRspPb finalResponse;
-    RETURN_IF_NOT_OK(FollowCreateMultiMetaRedirects(api, req, rsp, finalResponse, versionsByKey));
+    RETURN_IF_NOT_OK(FollowCreateMultiMetaRedirects(api, req, rsp, finalResponse, versionsByKey, 0));
     rsp = std::move(finalResponse);
     return Status::OK();
 }
 
 Status WorkerOcServiceMultiPublishImpl::FollowCreateMultiMetaRedirects(
     const std::shared_ptr<WorkerMasterOCApi> &api, const CreateMultiMetaReqPb &req, const CreateMultiMetaRspPb &rsp,
-    CreateMultiMetaRspPb &finalResponse, std::unordered_map<std::string, uint64_t> &versionsByKey)
+    CreateMultiMetaRspPb &finalResponse, std::unordered_map<std::string, uint64_t> &versionsByKey,
+    size_t redirectHops)
 {
     CreateMultiMetaReqPb localRequest;
     std::unordered_map<HostPort, CreateMultiMetaReqPb> redirectRequests;
     RETURN_IF_NOT_OK(PartitionCreateMultiMetaRedirects(req, rsp, localRequest, redirectRequests));
     if (localRequest.metas_size() != 0) {
-        RETURN_IF_NOT_OK(SendCreateMultiMetaSubRequest(api, localRequest, finalResponse, versionsByKey));
+        RETURN_IF_NOT_OK(
+            SendCreateMultiMetaSubRequest(api, localRequest, finalResponse, versionsByKey, redirectHops));
     }
     CHECK_FAIL_RETURN_STATUS(workerMasterApiManager_ != nullptr, K_RUNTIME_ERROR,
                              "worker master api manager is nullptr");
@@ -440,7 +442,8 @@ Status WorkerOcServiceMultiPublishImpl::FollowCreateMultiMetaRedirects(
         }
         std::shared_ptr<WorkerMasterOCApi> targetApi;
         RETURN_IF_NOT_OK(workerMasterApiManager_->GetWorkerMasterApi(targetAddress, targetApi));
-        RETURN_IF_NOT_OK(SendCreateMultiMetaSubRequest(targetApi, targetRequest, finalResponse, versionsByKey));
+        RETURN_IF_NOT_OK(
+            SendCreateMultiMetaSubRequest(targetApi, targetRequest, finalResponse, versionsByKey, redirectHops));
     }
     return Status::OK();
 }
@@ -458,7 +461,7 @@ Status WorkerOcServiceMultiPublishImpl::PartitionCreateMultiMetaRedirects(
     redirectedKeys.reserve(req.metas_size());
     localRequest.CopyFrom(req);
     localRequest.clear_metas();
-    localRequest.set_redirect(false);
+    localRequest.set_redirect(true);
     redirectRequests.reserve(rsp.info_size());
     for (const auto &redirectInfo : rsp.info()) {
         HostPort targetAddress;
@@ -467,7 +470,7 @@ Status WorkerOcServiceMultiPublishImpl::PartitionCreateMultiMetaRedirects(
         if (inserted) {
             iter->second.CopyFrom(req);
             iter->second.clear_metas();
-            iter->second.set_redirect(false);
+            iter->second.set_redirect(true);
         }
         for (const auto &objectKey : redirectInfo.change_meta_ids()) {
             auto meta = metasByKey.find(objectKey);
@@ -487,11 +490,12 @@ Status WorkerOcServiceMultiPublishImpl::PartitionCreateMultiMetaRedirects(
 
 Status WorkerOcServiceMultiPublishImpl::SendCreateMultiMetaSubRequest(
     const std::shared_ptr<WorkerMasterOCApi> &api, CreateMultiMetaReqPb &req, CreateMultiMetaRspPb &finalResponse,
-    std::unordered_map<std::string, uint64_t> &versionsByKey)
+    std::unordered_map<std::string, uint64_t> &versionsByKey, size_t redirectHops)
 {
     CHECK_FAIL_RETURN_STATUS(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime() > 0,
                              K_RPC_DEADLINE_EXCEEDED, "Rpc timeout");
     CHECK_FAIL_RETURN_STATUS(api != nullptr, K_RUNTIME_ERROR, "worker master api is nullptr");
+    static constexpr size_t MAX_SUB_REQUEST_REDIRECT_HOPS = 5;
     CreateMultiMetaRspPb response;
     do {
         response.Clear();
@@ -505,8 +509,13 @@ Status WorkerOcServiceMultiPublishImpl::SendCreateMultiMetaSubRequest(
             SleepForMetaMovingRetry(std::min<int64_t>(RETRY_INTERNAL_MS_META_MOVING, remainingTimeMs));
         }
     } while (response.meta_is_moving());
-    CHECK_FAIL_RETURN_STATUS(response.info().empty(), K_RUNTIME_ERROR,
-                             "CreateMultiMeta returned an unexpected redirect for a non-redirect request");
+    if (!response.info().empty()) {
+        // The master contract aborts the whole sub-request whenever it answers with redirect info, so no
+        // key in it was executed: re-dispatch it instead of recording unexecuted keys as successful.
+        CHECK_FAIL_RETURN_STATUS(redirectHops < MAX_SUB_REQUEST_REDIRECT_HOPS, K_TRY_AGAIN,
+                                 "CreateMultiMeta redirect hop budget exhausted");
+        return FollowCreateMultiMetaRedirects(api, req, response, finalResponse, versionsByKey, redirectHops + 1);
+    }
     finalResponse.mutable_failed_object_keys()->Add(response.failed_object_keys().begin(),
                                                     response.failed_object_keys().end());
     finalResponse.mutable_existing_object_keys()->Add(response.existing_object_keys().begin(),
@@ -547,17 +556,8 @@ Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaToDistributedMasterNtx(
         int64_t remainingMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();
         const bool attemptLimitReached = attemptCount >= CREATE_MULTI_META_MAX_ATTEMPTS;
         if (remainingMs <= CREATE_MULTI_META_ROUTE_RETRY_INTERVAL_MS || attemptLimitReached) {
-            Status exhaustedRc = attemptResult.lastRetryRc.IsError()
-                                     ? attemptResult.lastRetryRc
-                                     : Status(attemptLimitReached ? K_TRY_AGAIN : K_RPC_DEADLINE_EXCEEDED,
-                                              "CreateMultiMeta retry budget exhausted");
-            LOG(WARNING) << "CreateMultiMeta retries exhausted, attempts: " << attemptCount
-                         << ", pending object count: " << attemptResult.retryIndexes.size()
-                         << ", last error: " << exhaustedRc;
-            SetLastError(exhaustedRc, totalResp);
-            for (const auto index : attemptResult.retryIndexes) {
-                totalResp.add_failed_object_keys(objectKeys[index]);
-            }
+            FinalizeExhaustedCreateMultiMeta(objectKeys, attemptResult.retryIndexes, attemptResult.lastRetryRc,
+                                             attemptLimitReached, attemptCount, totalResp);
             return Status::OK();
         }
         pendingIndexes = std::move(attemptResult.retryIndexes);
@@ -568,6 +568,22 @@ Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaToDistributedMasterNtx(
     return Status::OK();
 }
 
+void WorkerOcServiceMultiPublishImpl::FinalizeExhaustedCreateMultiMeta(
+    const std::vector<std::string> &objectKeys, const std::vector<size_t> &retryIndexes, const Status &lastRetryRc,
+    bool attemptLimitReached, uint32_t attemptCount, CreateMultiMetaRspPb &totalResp)
+{
+    Status exhaustedRc = lastRetryRc.IsError()
+                             ? lastRetryRc
+                             : Status(attemptLimitReached ? K_TRY_AGAIN : K_RPC_DEADLINE_EXCEEDED,
+                                      "CreateMultiMeta retry budget exhausted");
+    LOG(WARNING) << "CreateMultiMeta retries exhausted, attempts: " << attemptCount
+                 << ", pending object count: " << retryIndexes.size() << ", last error: " << exhaustedRc;
+    SetLastError(exhaustedRc, totalResp);
+    for (const auto index : retryIndexes) {
+        totalResp.add_failed_object_keys(objectKeys[index]);
+    }
+}
+
 Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaAttempt(
     const std::vector<std::string> &objectKeys, const std::vector<std::shared_ptr<SafeObjType>> &entries,
     const std::vector<size_t> &originalIndexes, const MultiPublishReqPb &pubReq, CreateMultiMetaRspPb &totalResp,
@@ -575,7 +591,9 @@ Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaAttempt(
 {
     PerfPoint point(PerfKey::WORKER_CREATE_MULTI_META_ROUTER);
     CHECK_FAIL_RETURN_STATUS(metadataRouteResolver_ != nullptr, K_NOT_READY, "Metadata route resolver is unavailable");
-    auto grouped = metadataRouteResolver_->GroupIndexedNewMetaOwners(objectKeys);
+    // Group by the committed owner first: the authoritative holder executes existing keys (NX and overwrite
+    // semantics included) and redirects only missing keys to their batch-final home.
+    auto grouped = metadataRouteResolver_->GroupIndexedOwners(objectKeys);
     std::unordered_map<std::string, size_t> keyIndexes;
     keyIndexes.reserve(objectKeys.size());
     for (size_t i = 0; i < objectKeys.size(); ++i) {
@@ -612,15 +630,46 @@ Status WorkerOcServiceMultiPublishImpl::CreateMultiMetaAttempt(
     return Status::OK();
 }
 
+void WorkerOcServiceMultiPublishImpl::PreserveConfirmedCreateMultiMetaVersions(
+    const CreateMultiMetaResult &result, const std::vector<std::pair<std::string, size_t>> &objects,
+    const std::vector<size_t> &originalIndexes, std::vector<uint64_t> &versions,
+    std::vector<std::pair<std::string, size_t>> &unconfirmed)
+{
+    // Keys with a recorded version were committed by an earlier sub-request in this chain; replaying them
+    // (NX answers existing) would roll back the worker payload while the master-side metadata survives.
+    unconfirmed.clear();
+    unconfirmed.reserve(objects.size());
+    for (const auto &object : objects) {
+        auto version = result.versionsByKey.find(object.first);
+        if (version == result.versionsByKey.end()) {
+            unconfirmed.emplace_back(object);
+            continue;
+        }
+        versions[originalIndexes[object.second]] = version->second;
+    }
+}
+
 void WorkerOcServiceMultiPublishImpl::MergeCreateMultiMetaResult(
     const CreateMultiMetaResult &result, const ObjGroupMap &objGroup, const std::vector<size_t> &originalIndexes,
     CreateMultiMetaRspPb &totalResp, std::vector<uint64_t> &versions,
     CreateMultiMetaAttemptResult &attemptResult)
 {
     const auto &objects = objGroup.at(result.masterAddr);
+    std::vector<std::pair<std::string, size_t>> unconfirmed;
+    if (!result.rsp.info().empty()) {
+        // Defensive: the dispatch layer follows redirect info until none remains; leftover info means an
+        // unexecuted sub-request, so unconfirmed keys stay pending instead of recording phantom successes.
+        PreserveConfirmedCreateMultiMetaVersions(result, objects, originalIndexes, versions, unconfirmed);
+        for (const auto &object : unconfirmed) {
+            attemptResult.retryIndexes.emplace_back(originalIndexes[object.second]);
+        }
+        attemptResult.lastRetryRc = Status(K_TRY_AGAIN, "CreateMultiMeta sub-request answered with redirect info");
+        return;
+    }
     if (result.rc.IsError()) {
         LOG(WARNING) << "CreateMultiMeta attempt failed: " << result.rc.ToString();
-        for (const auto &object : objects) {
+        PreserveConfirmedCreateMultiMetaVersions(result, objects, originalIndexes, versions, unconfirmed);
+        for (const auto &object : unconfirmed) {
             if (IsCreateMultiMetaRetryable(result.rc)) {
                 attemptResult.retryIndexes.emplace_back(originalIndexes[object.second]);
                 attemptResult.lastRetryRc = result.rc;
@@ -636,6 +685,17 @@ void WorkerOcServiceMultiPublishImpl::MergeCreateMultiMetaResult(
         responseRc = Status(static_cast<StatusCode>(result.rsp.last_rc().error_code()),
                             result.rsp.last_rc().error_msg());
     }
+    MergeCreateMultiMetaSuccess(result, objects, originalIndexes, totalResp, versions, responseRc, attemptResult);
+    if (responseRc.IsError() && !IsCreateMultiMetaRetryable(responseRc)) {
+        *totalResp.mutable_last_rc() = result.rsp.last_rc();
+    }
+}
+
+void WorkerOcServiceMultiPublishImpl::MergeCreateMultiMetaSuccess(
+    const CreateMultiMetaResult &result, const std::vector<std::pair<std::string, size_t>> &objects,
+    const std::vector<size_t> &originalIndexes, CreateMultiMetaRspPb &totalResp,
+    std::vector<uint64_t> &versions, const Status &responseRc, CreateMultiMetaAttemptResult &attemptResult)
+{
     const bool retryResponse = responseRc.IsError() && IsCreateMultiMetaRetryable(responseRc);
     std::unordered_set<std::string> failedKeys(result.rsp.failed_object_keys().begin(),
                                                result.rsp.failed_object_keys().end());
@@ -657,9 +717,6 @@ void WorkerOcServiceMultiPublishImpl::MergeCreateMultiMetaResult(
                 version == result.versionsByKey.end() ? result.rsp.version() : version->second;
         }
     }
-    if (responseRc.IsError() && !retryResponse) {
-        *totalResp.mutable_last_rc() = result.rsp.last_rc();
-    }
 }
 
 void WorkerOcServiceMultiPublishImpl::ConstructCreateReqCommon(SafeObjType &entry, const MultiPublishReqPb &pubReq,
@@ -669,6 +726,7 @@ void WorkerOcServiceMultiPublishImpl::ConstructCreateReqCommon(SafeObjType &entr
     req.set_life_state(static_cast<uint32_t>(ObjectLifeState::OBJECT_PUBLISHED));
     req.set_ttl_second(pubReq.ttl_second());
     req.set_existence(static_cast<::datasystem::ExistenceOptPb>(pubReq.existence()));
+    req.set_redirect(true);
     ConfigPb *configPb = req.mutable_config();
     configPb->set_write_mode(static_cast<uint32_t>(entry->modeInfo.GetWriteMode()));
     configPb->set_data_format(static_cast<uint32_t>(entry->stateInfo.GetDataFormat()));

@@ -875,7 +875,28 @@ Status OCMetadataManager::CreateMultiMeta(const CreateMultiMetaReqPb &req, Creat
     }
     LOG(INFO) << FormatString("Processing CreateMultiMeta objectKeys: %s, source: %s", VectorToString(objectKeys),
                               req.address());
-    RETURN_IF_NOT_OK(FillObjectRedirectResponses(rsp, objectKeys, req.redirect()));
+    // Genuinely-new keys whose batch-final ring home is this member are created here instead of bouncing to the
+    // committed owner; see the matching gate in CreateMeta.
+    std::vector<std::string> redirectEvalKeys = objectKeys;
+    if (req.redirect()) {
+        const auto *placement = placement_.load(std::memory_order_acquire);
+        if (placement != nullptr) {
+            redirectEvalKeys.clear();
+            for (const auto &objectKey : objectKeys) {
+                bool isFinalOwner = false;
+                if (placement->IsLocalBatchFinalOwner(objectKey, isFinalOwner).IsOk() && isFinalOwner
+                    && !MetaIsFound(objectKey) && !ItemIsMigrating(objectKey)) {
+                    continue;
+                }
+                redirectEvalKeys.emplace_back(objectKey);
+            }
+        }
+    }
+    // An empty evaluation set means every key is locally final: skip the batch redirect check (it rejects
+    // empty inputs) and let the keys execute here directly.
+    if (!redirectEvalKeys.empty()) {
+        RETURN_IF_NOT_OK(FillObjectRedirectResponses(rsp, redirectEvalKeys, req.redirect()));
+    }
     RETURN_OK_IF_TRUE(rsp.meta_is_moving() || !rsp.info().empty());
     const Status capacityStatus = CheckMetadataCapacity(objectKeys.size());
     if (capacityStatus.IsError()) {
@@ -1146,6 +1167,17 @@ Status OCMetadataManager::CreateMeta(const CreateMetaReqPb &request, CreateMetaR
                                          "CreateMeta: Cannot CreateMeta with empty objectKey or server address.");
     if (request.meta().is_append()) {
         return CreateAppendMeta(request, response);
+    }
+    // A genuinely-new key whose batch-final ring home is this member is created here instead of bouncing to the
+    // committed owner: during a ScaleOut handoff both sides otherwise redirect to each other on every hop. The
+    // committed owner never redirects existing keys, so a local miss here means the key is really new.
+    if (redirect) {
+        const auto *placement = placement_.load(std::memory_order_acquire);
+        bool isFinalOwner = false;
+        if (placement != nullptr && placement->IsLocalBatchFinalOwner(objectKey, isFinalOwner).IsOk()
+            && isFinalOwner && !MetaIsFound(objectKey) && !ItemIsMigrating(objectKey)) {
+            redirect = false;
+        }
     }
     RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, objectKey, redirect));
     RETURN_OK_IF_TRUE(redirect);

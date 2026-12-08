@@ -47,6 +47,11 @@ public:
     Status LocateProspectiveOwner(const cluster::TopologySnapshot &snapshot, uint32_t token,
                                   const cluster::Member *&owner) const override
     {
+        auto iter = prospectiveByToken_.find(token);
+        if (iter != prospectiveByToken_.end()) {
+            owner = &iter->second;
+            return Status::OK();
+        }
         return LocateOwner(snapshot, token, owner);
     }
 
@@ -62,10 +67,28 @@ public:
         ownerByToken_[iter->second] = std::move(member);
     }
 
+    void SetHandoffOwner(const std::string &key, cluster::MemberIdentity committed,
+                         cluster::MemberState committedState, cluster::MemberIdentity prospective)
+    {
+        auto [iter, inserted] = tokenByKey_.emplace(key, nextToken_);
+        if (inserted) {
+            ++nextToken_;
+        }
+        cluster::Member committedMember;
+        committedMember.identity = std::move(committed);
+        committedMember.state = committedState;
+        ownerByToken_[iter->second] = std::move(committedMember);
+        cluster::Member prospectiveMember;
+        prospectiveMember.identity = std::move(prospective);
+        prospectiveMember.state = cluster::MemberState::ACTIVE;
+        prospectiveByToken_[iter->second] = std::move(prospectiveMember);
+    }
+
     void Clear()
     {
         tokenByKey_.clear();
         ownerByToken_.clear();
+        prospectiveByToken_.clear();
         nextToken_ = 1;
     }
 
@@ -73,6 +96,7 @@ private:
     uint32_t nextToken_{ 1 };
     std::unordered_map<std::string, uint32_t> tokenByKey_;
     std::unordered_map<uint32_t, cluster::Member> ownerByToken_;
+    std::unordered_map<uint32_t, cluster::Member> prospectiveByToken_;
 };
 
 class TestPlacementFacade final {

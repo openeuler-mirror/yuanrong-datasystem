@@ -2294,6 +2294,118 @@ TEST_F(WorkerOcServiceImplTest, PublishSetsFirstHopRedirectOnCreateMeta)
     EXPECT_TRUE(firstHopRedirect);
 }
 
+TEST_F(WorkerOcServiceImplTest, PublishCreateMetaNxRejectsAtCommittedOwnerDuringHandoff)
+{
+    ScopedRequestContext requestContext;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    const std::string objectKey = "create-metadata-nx-committed-reject-key";
+    const HostPort sourceAddress("127.0.0.1", 18487);
+    const std::string facadeLocal = "127.0.0.1:1";
+    TestRoutingAlgorithm algorithm;
+    algorithm.SetHandoffOwner(objectKey, { std::string(16, 'p'), sourceAddress.ToString() },
+                              cluster::MemberState::LEAVING, { std::string(16, 'l'), facadeLocal });
+    cluster::TopologyState topology;
+    topology.version = 2;
+    topology.clusterHasInit = true;
+    topology.activeBatch = cluster::ActiveBatch{ cluster::TopologyChangeType::SCALE_IN, 2 };
+    topology.members = {
+        cluster::Member{ { std::string(16, 'l'), facadeLocal }, cluster::MemberState::ACTIVE, { 10, 100 } },
+        cluster::Member{ { std::string(16, 'p'), sourceAddress.ToString() }, cluster::MemberState::LEAVING, { 50 } },
+    };
+    std::shared_ptr<const cluster::TopologySnapshot> snapshot;
+    DS_ASSERT_OK(cluster::TopologySnapshot::Create(topology, 2, std::string(64, 'a'), snapshot));
+    cluster::TopologySnapshotState snapshots;
+    cluster::SnapshotUpdateOutcome outcome;
+    DS_ASSERT_OK(snapshots.Publish(snapshot, outcome));
+    cluster::PlacementFacade placement(snapshots, algorithm, facadeLocal);
+    worker::MetadataRouteResolver resolver(&placement);
+
+    // The create routes to the committed owner first: it holds the authoritative record, so NX is enforced
+    // by its own existence check (CheckExistenceOpt) instead of a worker-side pre-query.
+    auto sourceApi = std::make_shared<FakeWorkerMasterOCApi>(sourceAddress);
+    sourceApi->SetCreateMetaHandler([](master::CreateMetaReqPb &req, master::CreateMetaRspPb &) {
+        EXPECT_TRUE(req.redirect());
+        return Status(K_OC_KEY_ALREADY_EXIST, "object exists at the committed owner");
+    });
+    auto finalOwnerApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, resolver);
+    apiManager->SetApi(sourceAddress, sourceApi);
+    apiManager->SetApi(finalOwnerApi);
+    WorkerOcServiceCrudParam param = MakeCrudParam(apiManager, &resolver);
+    WorkerOcServicePublishImpl publish(param, std::make_shared<ThreadPool>(1), requestAuthenticator_, localAddress_);
+    auto safeObj = MakeMetadataFailureObject(ObjectLifeState::OBJECT_INVALID);
+    ObjectKV objectKV(objectKey, *safeObj);
+    const std::vector<std::string> nestedKeys;
+    const WorkerOcServicePublishImpl::PublishParams params{
+        ObjectLifeState::OBJECT_PUBLISHED, nestedKeys, false, 0, ExistenceOptPb::NX
+    };
+
+    auto rc = publish.RequestingToMasterCore(objectKV, params);
+
+    EXPECT_EQ(rc.GetCode(), K_OC_KEY_ALREADY_EXIST);
+    EXPECT_EQ(sourceApi->CreateMetaCallCount(), 1);
+    EXPECT_EQ(finalOwnerApi->CreateMetaCallCount(), 0);
+}
+
+TEST_F(WorkerOcServiceImplTest, PublishCreateMetaNxProceedsViaCommittedOwnerRedirect)
+{
+    ScopedRequestContext requestContext;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    const std::string objectKey = "create-metadata-nx-committed-miss-key";
+    const HostPort sourceAddress("127.0.0.1", 18488);
+    const std::string facadeLocal = "127.0.0.1:1";
+    TestRoutingAlgorithm algorithm;
+    algorithm.SetHandoffOwner(objectKey, { std::string(16, 'p'), sourceAddress.ToString() },
+                              cluster::MemberState::LEAVING, { std::string(16, 'l'), facadeLocal });
+    cluster::TopologyState topology;
+    topology.version = 2;
+    topology.clusterHasInit = true;
+    topology.activeBatch = cluster::ActiveBatch{ cluster::TopologyChangeType::SCALE_IN, 2 };
+    topology.members = {
+        cluster::Member{ { std::string(16, 'l'), facadeLocal }, cluster::MemberState::ACTIVE, { 10, 100 } },
+        cluster::Member{ { std::string(16, 'p'), sourceAddress.ToString() }, cluster::MemberState::LEAVING, { 50 } },
+    };
+    std::shared_ptr<const cluster::TopologySnapshot> snapshot;
+    DS_ASSERT_OK(cluster::TopologySnapshot::Create(topology, 2, std::string(64, 'a'), snapshot));
+    cluster::TopologySnapshotState snapshots;
+    cluster::SnapshotUpdateOutcome outcome;
+    DS_ASSERT_OK(snapshots.Publish(snapshot, outcome));
+    cluster::PlacementFacade placement(snapshots, algorithm, facadeLocal);
+    worker::MetadataRouteResolver resolver(&placement);
+
+    // A missing key at the committed owner answers with redirect info to the batch-final home; the worker
+    // follows the target, which executes the create there.
+    auto sourceApi = std::make_shared<FakeWorkerMasterOCApi>(sourceAddress);
+    sourceApi->SetCreateMetaHandler([&facadeLocal](master::CreateMetaReqPb &req, master::CreateMetaRspPb &rsp) {
+        EXPECT_TRUE(req.redirect());
+        rsp.mutable_info()->set_redirect_meta_address(facadeLocal);
+        return Status::OK();
+    });
+    auto finalOwnerApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    finalOwnerApi->SetCreateMetaHandler([](master::CreateMetaReqPb &req, master::CreateMetaRspPb &rsp) {
+        EXPECT_TRUE(req.redirect());
+        rsp.set_version(21);
+        return Status::OK();
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, resolver);
+    apiManager->SetApi(sourceAddress, sourceApi);
+    apiManager->SetApi(finalOwnerApi);
+    WorkerOcServiceCrudParam param = MakeCrudParam(apiManager, &resolver);
+    WorkerOcServicePublishImpl publish(param, std::make_shared<ThreadPool>(1), requestAuthenticator_, localAddress_);
+    auto safeObj = MakeMetadataFailureObject(ObjectLifeState::OBJECT_INVALID);
+    ObjectKV objectKV(objectKey, *safeObj);
+    const std::vector<std::string> nestedKeys;
+    const WorkerOcServicePublishImpl::PublishParams params{
+        ObjectLifeState::OBJECT_PUBLISHED, nestedKeys, false, 0, ExistenceOptPb::NX
+    };
+
+    auto rc = publish.RequestingToMasterCore(objectKV, params);
+
+    EXPECT_EQ(rc, Status::OK());
+    EXPECT_EQ(sourceApi->CreateMetaCallCount(), 1);
+    EXPECT_EQ(finalOwnerApi->CreateMetaCallCount(), 1);
+}
+
 TEST_F(WorkerOcServiceImplTest, PublishRearmsFirstHopRedirectOnRouteRefreshRetry)
 {
     ScopedRequestContext requestContext;
@@ -2317,7 +2429,7 @@ TEST_F(WorkerOcServiceImplTest, PublishRearmsFirstHopRedirectOnRouteRefreshRetry
     auto targetApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
     int targetCalls = 0;
     targetApi->SetCreateMetaHandler([&targetCalls](master::CreateMetaReqPb &req, master::CreateMetaRspPb &rsp) {
-        EXPECT_FALSE(req.redirect());
+        EXPECT_TRUE(req.redirect());
         if (++targetCalls == 1) {
             return Status(K_RPC_UNAVAILABLE, "target master unavailable");
         }
@@ -2439,7 +2551,7 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaFollowsRedirectToTarg
     auto targetApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
     targetApi->SetCreateMultiMetaHandler([&objectKey](master::CreateMultiMetaReqPb &request,
                                                       master::CreateMultiMetaRspPb &response) {
-        EXPECT_FALSE(request.redirect());
+        EXPECT_TRUE(request.redirect());
         EXPECT_EQ(request.metas_size(), 1);
         EXPECT_EQ(request.metas(0).object_key(), objectKey);
         response.set_version(42);
@@ -2513,8 +2625,8 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPartitionsLocalAndMul
     auto sourceApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
     sourceApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
                                              master::CreateMultiMetaRspPb &response) {
-        if (!request.redirect()) {
-            EXPECT_EQ(request.metas_size(), 1);
+        EXPECT_TRUE(request.redirect());
+        if (request.metas_size() == 1) {
             EXPECT_EQ(request.metas(0).object_key(), localKey);
             response.set_version(100);
             return Status::OK();
@@ -2531,7 +2643,7 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPartitionsLocalAndMul
     auto targetAApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
     targetAApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
                                               master::CreateMultiMetaRspPb &response) {
-        EXPECT_FALSE(request.redirect());
+        EXPECT_TRUE(request.redirect());
         EXPECT_EQ(request.metas_size(), 1);
         EXPECT_EQ(request.metas(0).object_key(), targetAKey);
         response.set_version(101);
@@ -2540,7 +2652,7 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPartitionsLocalAndMul
     auto targetBApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
     targetBApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
                                               master::CreateMultiMetaRspPb &response) {
-        EXPECT_FALSE(request.redirect());
+        EXPECT_TRUE(request.redirect());
         EXPECT_EQ(request.metas_size(), 2);
         EXPECT_EQ(request.metas(0).object_key(), targetBKey);
         EXPECT_EQ(request.metas(1).object_key(), existingKey);
@@ -2569,7 +2681,7 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPartitionsLocalAndMul
 
     ASSERT_EQ(sourceApi->CreateMultiMetaRequests().size(), 2U);
     EXPECT_TRUE(sourceApi->CreateMultiMetaRequests()[0].redirect());
-    EXPECT_FALSE(sourceApi->CreateMultiMetaRequests()[1].redirect());
+    EXPECT_TRUE(sourceApi->CreateMultiMetaRequests()[1].redirect());
     EXPECT_EQ(targetAApi->CreateMultiMetaRequests().size(), 1U);
     EXPECT_EQ(targetBApi->CreateMultiMetaRequests().size(), 1U);
     ASSERT_EQ(response.existing_object_keys_size(), 1);
@@ -2600,25 +2712,48 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPreservesSuccessAcros
         GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
         const std::string &failedKey = rejectLocal ? localKey : targetKey;
         const std::string &successKey = rejectLocal ? targetKey : localKey;
-        auto handler = [&](master::CreateMultiMetaReqPb &request, master::CreateMultiMetaRspPb &response) {
-            if (request.redirect()) {
+        // The real master contract validates ownership per key even when redirect=true: a batch is answered
+        // with redirect info only for keys this node does not own. The source owns localKey and redirects
+        // targetKey; the target owns targetKey. (A responder that always redirected on redirect=true would
+        // contradict that contract and make every hop loop.)
+        auto sourceHandler = [&](master::CreateMultiMetaReqPb &request, master::CreateMultiMetaRspPb &response) {
+            bool hasTargetKey = false;
+            for (const auto &meta : request.metas()) {
+                hasTargetKey = hasTargetKey || meta.object_key() == targetKey;
+            }
+            if (request.redirect() && hasTargetKey) {
                 auto *info = response.add_info();
                 info->set_redirect_meta_address(targetAddress.ToString());
                 info->add_change_meta_ids(targetKey);
-            } else if (request.metas_size() == 1 && request.metas(0).object_key() == failedKey) {
+                return Status::OK();
+            }
+            EXPECT_EQ(request.metas_size(), 1);
+            if (request.metas(0).object_key() == failedKey) {
                 response.add_failed_object_keys(failedKey);
                 response.mutable_last_rc()->set_error_code(K_OUT_OF_MEMORY);
                 response.mutable_last_rc()->set_error_msg("Metadata capacity exceeded");
             } else {
-                EXPECT_EQ(request.metas_size(), 1);
                 EXPECT_EQ(request.metas(0).object_key(), successKey);
                 response.set_version(42);
                 response.mutable_last_rc()->set_error_code(K_OK);
             }
             return Status::OK();
         };
-        sourceApi->SetCreateMultiMetaHandler(handler);
-        targetApi->SetCreateMultiMetaHandler(handler);
+        auto targetHandler = [&](master::CreateMultiMetaReqPb &request, master::CreateMultiMetaRspPb &response) {
+            EXPECT_EQ(request.metas_size(), 1);
+            if (request.metas(0).object_key() == failedKey) {
+                response.add_failed_object_keys(failedKey);
+                response.mutable_last_rc()->set_error_code(K_OUT_OF_MEMORY);
+                response.mutable_last_rc()->set_error_msg("Metadata capacity exceeded");
+            } else {
+                EXPECT_EQ(request.metas(0).object_key(), successKey);
+                response.set_version(42);
+                response.mutable_last_rc()->set_error_code(K_OK);
+            }
+            return Status::OK();
+        };
+        sourceApi->SetCreateMultiMetaHandler(sourceHandler);
+        targetApi->SetCreateMultiMetaHandler(targetHandler);
         master::CreateMultiMetaReqPb request;
         request.set_redirect(true);
         request.add_metas()->set_object_key(localKey);
@@ -2654,7 +2789,7 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaRetriesTargetWhenMovi
     int targetCallCount = 0;
     targetApi->SetCreateMultiMetaHandler([&targetCallCount](master::CreateMultiMetaReqPb &request,
                                                             master::CreateMultiMetaRspPb &response) {
-        EXPECT_FALSE(request.redirect());
+        EXPECT_TRUE(request.redirect());
         if (++targetCallCount == 1) {
             response.set_meta_is_moving(true);
             return Status::OK();
@@ -2718,6 +2853,171 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaRetriesWholeBatchWhen
     EXPECT_EQ(sourceApi->CreateMultiMetaRequests().size(), 2U);
     EXPECT_EQ(sourceApi->CreateMultiMetaRequests()[1].metas_size(), 2);
     EXPECT_TRUE(versionsByKey.empty());
+}
+
+TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaReDispatchesUnexecutedSubRequestOnNestedRedirect)
+{
+    ScopedRequestContext requestContext;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    const HostPort targetAddress("127.0.0.1", 18483);
+    const HostPort pendingAddress("127.0.0.1", 18485);
+    const std::string localKey = "scale-out-nested-local-key";
+    const std::string pendingKey = "scale-out-nested-pending-key";
+    auto sourceApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    sourceApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
+                                              master::CreateMultiMetaRspPb &response) {
+        EXPECT_TRUE(request.redirect());
+        auto *info = response.add_info();
+        info->set_redirect_meta_address(targetAddress.ToString());
+        info->add_change_meta_ids(localKey);
+        info->add_change_meta_ids(pendingKey);
+        return Status::OK();
+    });
+    // Real master contract: any redirect info in a sub-request means the WHOLE sub-request was not
+    // executed (default version 0, no per-key successes). Here the target keeps one key for itself and
+    // re-directs the other one.
+    auto targetApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    targetApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
+                                              master::CreateMultiMetaRspPb &response) {
+        EXPECT_TRUE(request.redirect());
+        if (request.metas_size() == 2) {
+            auto *info = response.add_info();
+            info->set_redirect_meta_address(pendingAddress.ToString());
+            info->add_change_meta_ids(pendingKey);
+            return Status::OK();
+        }
+        EXPECT_EQ(request.metas_size(), 1);
+        EXPECT_EQ(request.metas(0).object_key(), localKey);
+        response.set_version(7);
+        return Status::OK();
+    });
+    auto pendingApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    pendingApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
+                                               master::CreateMultiMetaRspPb &response) {
+        EXPECT_TRUE(request.redirect());
+        EXPECT_EQ(request.metas_size(), 1);
+        EXPECT_EQ(request.metas(0).object_key(), pendingKey);
+        response.set_version(8);
+        return Status::OK();
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, metadataRoute_);
+    apiManager->SetApi(targetAddress, targetApi);
+    apiManager->SetApi(pendingAddress, pendingApi);
+    WorkerOcServiceCrudParam param = MakeCrudParam(apiManager);
+    auto memCpyThreadPool = std::make_shared<ThreadPool>(1);
+    auto notifyThreadPool = std::make_shared<ThreadPool>(1);
+    WorkerOcServiceMultiPublishImpl multiPublish(param, memCpyThreadPool, notifyThreadPool, requestAuthenticator_,
+                                                 localAddress_);
+    master::CreateMultiMetaReqPb request;
+    request.set_redirect(true);
+    request.add_metas()->set_object_key(localKey);
+    request.add_metas()->set_object_key(pendingKey);
+    master::CreateMultiMetaRspPb response;
+    std::unordered_map<std::string, uint64_t> versionsByKey;
+
+    DS_ASSERT_OK(multiPublish.RetryCreateMultiMetaForTest(sourceApi, request, response, versionsByKey));
+
+    // The unexecuted sub-request was re-dispatched with redirect=true so the target re-evaluated ownership:
+    // the kept key executed locally at the target and the redirected key executed at its new home. Both keys
+    // have non-zero results and no leftover redirect info reports an unexecuted key as successful.
+    EXPECT_EQ(targetApi->CreateMultiMetaRequests().size(), 2U);
+    EXPECT_TRUE(targetApi->CreateMultiMetaRequests()[0].redirect());
+    EXPECT_TRUE(targetApi->CreateMultiMetaRequests()[1].redirect());
+    EXPECT_EQ(pendingApi->CreateMultiMetaRequests().size(), 1U);
+    EXPECT_EQ(versionsByKey.at(localKey), 7U);
+    EXPECT_EQ(versionsByKey.at(pendingKey), 8U);
+    EXPECT_EQ(response.info_size(), 0);
+}
+
+// Reviewer scenario: partition A's sub-request commits first, then partition B exhausts the redirect hop
+// budget. A's confirmed version must be kept (exactly one execution, payload preserved) and only B is
+// retried; replaying A would answer NX with existing and roll back locally-committed payload data. B's
+// retry request must also carry B's own blob sizes: its pending index (0) differs from its original index
+// (1), so a request built from the pending index would read A's device layout.
+TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaPreservesConfirmedKeysWhenHopsExhausted)
+{
+    ScopedRequestContext requestContext;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    const HostPort sourceAddress("127.0.0.1", 18481);
+    const HostPort targetAddress("127.0.0.1", 18483);
+    const std::string confirmedKey = "scale-in-confirmed-partition-key";
+    const std::string pendingKey = "scale-in-hop-exhausted-partition-key";
+    placement_.SetOwner(confirmedKey, sourceAddress);
+    placement_.SetOwner(pendingKey, sourceAddress);
+    AddObject(confirmedKey);
+    AddObject(pendingKey);
+    std::vector<std::shared_ptr<SafeObjType>> entries;
+    for (const auto &key : { confirmedKey, pendingKey }) {
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        entries.emplace_back(std::move(entry));
+    }
+    auto sourceApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    sourceApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
+                                              master::CreateMultiMetaRspPb &response) {
+        EXPECT_TRUE(request.redirect());
+        if (request.metas_size() == 2) {
+            auto *info = response.add_info();
+            info->set_redirect_meta_address(targetAddress.ToString());
+            info->add_change_meta_ids(pendingKey);
+            return Status::OK();
+        }
+        EXPECT_EQ(request.metas_size(), 1);
+        if (request.metas(0).object_key() == confirmedKey) {
+            response.set_version(100);
+        } else {
+            response.set_version(200);
+        }
+        return Status::OK();
+    });
+    auto targetApi = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    targetApi->SetCreateMultiMetaHandler([&](master::CreateMultiMetaReqPb &request,
+                                              master::CreateMultiMetaRspPb &response) {
+        EXPECT_EQ(request.metas_size(), 1);
+        EXPECT_EQ(request.metas(0).object_key(), pendingKey);
+        auto *info = response.add_info();
+        info->set_redirect_meta_address(targetAddress.ToString());
+        info->add_change_meta_ids(pendingKey);
+        return Status::OK();
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, metadataRoute_);
+    apiManager->SetApi(sourceAddress, sourceApi);
+    apiManager->SetApi(targetAddress, targetApi);
+    WorkerOcServiceCrudParam param = MakeCrudParam(apiManager);
+    auto memCpyThreadPool = std::make_shared<ThreadPool>(1);
+    auto notifyThreadPool = std::make_shared<ThreadPool>(1);
+    WorkerOcServiceMultiPublishImpl multiPublish(param, memCpyThreadPool, notifyThreadPool, requestAuthenticator_,
+                                                 localAddress_);
+    MultiPublishReqPb pubReq;
+    auto *confirmedInfo = pubReq.add_object_info();
+    confirmedInfo->set_object_key(confirmedKey);
+    confirmedInfo->add_blob_sizes(8);
+    auto *pendingInfo = pubReq.add_object_info();
+    pendingInfo->set_object_key(pendingKey);
+    pendingInfo->add_blob_sizes(32);
+    const std::vector<std::string> objectKeys{ confirmedKey, pendingKey };
+    master::CreateMultiMetaRspPb totalResp;
+    std::vector<uint64_t> versions(objectKeys.size(), 0);
+
+    DS_ASSERT_OK(multiPublish.CreateMultiMetaToDistributedMasterNtxForTest(objectKeys, entries, { 0, 1 }, pubReq,
+                                                                           totalResp, versions));
+
+    const auto sourceRequests = sourceApi->CreateMultiMetaRequests();
+    ASSERT_EQ(sourceRequests.size(), 3U);
+    EXPECT_EQ(sourceRequests[0].metas_size(), 2);
+    EXPECT_EQ(sourceRequests[1].metas_size(), 1);
+    EXPECT_EQ(sourceRequests[1].metas(0).object_key(), confirmedKey);
+    ASSERT_EQ(sourceRequests[1].metas(0).device_info().blob_sizes_size(), 1);
+    EXPECT_EQ(sourceRequests[1].metas(0).device_info().blob_sizes(0), 8U);
+    EXPECT_EQ(sourceRequests[2].metas_size(), 1);
+    EXPECT_EQ(sourceRequests[2].metas(0).object_key(), pendingKey);
+    ASSERT_EQ(sourceRequests[2].metas(0).device_info().blob_sizes_size(), 1);
+    EXPECT_EQ(sourceRequests[2].metas(0).device_info().blob_sizes(0), 32U);
+    EXPECT_GE(targetApi->CreateMultiMetaRequests().size(), 2U);
+    EXPECT_EQ(versions[0], 100U);
+    EXPECT_EQ(versions[1], 200U);
+    EXPECT_EQ(totalResp.failed_object_keys_size(), 0);
+    EXPECT_EQ(totalResp.existing_object_keys_size(), 0);
 }
 
 TEST_F(WorkerOcServiceImplTest, SingleMetaMovingWithoutRedirectInfoRetries)
@@ -6252,6 +6552,158 @@ TEST_F(WorkerOcServiceImplTest, ValidateWorkerStateReturnsDrainingWhenScaleInExi
 
     EXPECT_TRUE(client::IsWorkerDrainingForScaleIn(rc));
     DS_ASSERT_OK(SetHealthy());
+}
+
+TEST_F(WorkerOcServiceImplTest, RedirectChainFollowsEveryHopKeepingRedirectIntent)
+{
+    const HostPort leavingPeer("127.0.0.1", 18483);
+    const HostPort finalPeer("127.0.0.1", 18484);
+    TestDistributedTopology topology(localAddress_, leavingPeer);
+    DS_ASSERT_OK(topology.InitStatus());
+    auto api = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    auto leavingApi = std::make_shared<FakeWorkerMasterOCApi>(leavingPeer);
+    auto finalApi = std::make_shared<FakeWorkerMasterOCApi>(finalPeer);
+    auto redirectTo = [](master::CreateMetaRspPb &rsp, const HostPort &target, uint64_t version) {
+        auto *info = rsp.mutable_info();
+        info->set_redirect_meta_address(target.ToString());
+        info->set_topology_version(version);
+    };
+    api->SetCreateMetaHandler([&](master::CreateMetaReqPb &, master::CreateMetaRspPb &rsp) {
+        redirectTo(rsp, leavingPeer, 2);
+        return Status::OK();
+    });
+    leavingApi->SetCreateMetaHandler([&](master::CreateMetaReqPb &, master::CreateMetaRspPb &rsp) {
+        redirectTo(rsp, finalPeer, 2);
+        return Status::OK();
+    });
+    bool finalHopKeptRedirectIntent = false;
+    finalApi->SetCreateMetaHandler([&](master::CreateMetaReqPb &req, master::CreateMetaRspPb &rsp) {
+        finalHopKeptRedirectIntent = req.redirect();
+        rsp.set_version(42);
+        return Status::OK();
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, *topology.Route());
+    apiManager->SetApi(api);
+    apiManager->SetApi(leavingPeer, leavingApi);
+    apiManager->SetApi(finalPeer, finalApi);
+    auto param = MakeCrudParam(apiManager, topology.Route(), topology.EndpointPolicy());
+    TestWorkerOcServiceCrudCommonApi common(param);
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(5'000);
+
+    master::CreateMetaReqPb req;
+    req.set_redirect(true);
+    master::CreateMetaRspPb rsp;
+    std::shared_ptr<worker::WorkerMasterOCApi> apiPtr = api;
+    std::function<Status(master::CreateMetaReqPb &, master::CreateMetaRspPb &)> fun =
+        [&apiPtr](master::CreateMetaReqPb &request, master::CreateMetaRspPb &response) {
+            return apiPtr->CreateMeta(request, response);
+        };
+    DS_ASSERT_OK(common.RedirectRetryWhenMetaMoving(req, rsp, apiPtr, fun));
+    EXPECT_EQ(rsp.version(), 42U);
+    EXPECT_TRUE(finalHopKeptRedirectIntent);
+    EXPECT_EQ(api->CreateMetaCallCount(), 1);
+    EXPECT_EQ(leavingApi->CreateMetaCallCount(), 1);
+    EXPECT_EQ(finalApi->CreateMetaCallCount(), 1);
+}
+
+TEST_F(WorkerOcServiceImplTest, RedirectChainStopsAtHopBudgetWithoutReturningSuccess)
+{
+    const HostPort peerA("127.0.0.1", 18485);
+    const HostPort peerB("127.0.0.1", 18486);
+    TestDistributedTopology topology(localAddress_, peerA);
+    DS_ASSERT_OK(topology.InitStatus());
+    auto api = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    auto apiA = std::make_shared<FakeWorkerMasterOCApi>(peerA);
+    auto apiB = std::make_shared<FakeWorkerMasterOCApi>(peerB);
+    auto redirectTo = [](master::CreateMetaRspPb &rsp, const HostPort &target) {
+        auto *info = rsp.mutable_info();
+        info->set_redirect_meta_address(target.ToString());
+        info->set_topology_version(2);
+    };
+    api->SetCreateMetaHandler([&](master::CreateMetaReqPb &, master::CreateMetaRspPb &rsp) {
+        redirectTo(rsp, peerA);
+        return Status::OK();
+    });
+    apiA->SetCreateMetaHandler([&](master::CreateMetaReqPb &, master::CreateMetaRspPb &rsp) {
+        redirectTo(rsp, peerB);
+        return Status::OK();
+    });
+    apiB->SetCreateMetaHandler([&](master::CreateMetaReqPb &, master::CreateMetaRspPb &rsp) {
+        redirectTo(rsp, peerA);
+        return Status::OK();
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, *topology.Route());
+    apiManager->SetApi(api);
+    apiManager->SetApi(peerA, apiA);
+    apiManager->SetApi(peerB, apiB);
+    auto param = MakeCrudParam(apiManager, topology.Route(), topology.EndpointPolicy());
+    TestWorkerOcServiceCrudCommonApi common(param);
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(5'000);
+
+    master::CreateMetaReqPb req;
+    req.set_redirect(true);
+    master::CreateMetaRspPb rsp;
+    std::shared_ptr<worker::WorkerMasterOCApi> apiPtr = api;
+    std::function<Status(master::CreateMetaReqPb &, master::CreateMetaRspPb &)> fun =
+        [&apiPtr](master::CreateMetaReqPb &request, master::CreateMetaRspPb &response) {
+            return apiPtr->CreateMeta(request, response);
+        };
+    const auto rc = common.RedirectRetryWhenMetaMoving(req, rsp, apiPtr, fun);
+    EXPECT_EQ(rc.GetCode(), K_TRY_AGAIN) << rc.ToString();
+    EXPECT_EQ(api->CreateMetaCallCount(), 1);
+    EXPECT_EQ(apiA->CreateMetaCallCount(), 3);
+    EXPECT_EQ(apiB->CreateMetaCallCount(), 2);
+}
+
+TEST_F(WorkerOcServiceImplTest, RedirectChainRevisitsStaleOwnerThenSettlesAfterViewRefresh)
+{
+    const HostPort peer("127.0.0.1", 18487);
+    TestDistributedTopology topology(localAddress_, peer);
+    DS_ASSERT_OK(topology.InitStatus());
+    auto api = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    auto peerApi = std::make_shared<FakeWorkerMasterOCApi>(peer);
+    auto redirectTo = [](master::CreateMetaRspPb &rsp, const HostPort &target, uint64_t version) {
+        auto *info = rsp.mutable_info();
+        info->set_redirect_meta_address(target.ToString());
+        info->set_topology_version(version);
+    };
+    api->SetCreateMetaHandler([&](master::CreateMetaReqPb &, master::CreateMetaRspPb &rsp) {
+        redirectTo(rsp, peer, 2);
+        return Status::OK();
+    });
+    int peerCalls = 0;
+    peerApi->SetCreateMetaHandler([&](master::CreateMetaReqPb &req, master::CreateMetaRspPb &rsp) {
+        ++peerCalls;
+        EXPECT_TRUE(req.redirect());
+        if (peerCalls == 1) {
+            redirectTo(rsp, localAddress_, 1);
+            return Status::OK();
+        }
+        rsp.set_version(7);
+        return Status::OK();
+    });
+    auto apiManager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, *topology.Route());
+    apiManager->SetApi(api);
+    apiManager->SetApi(peer, peerApi);
+    auto param = MakeCrudParam(apiManager, topology.Route(), topology.EndpointPolicy());
+    TestWorkerOcServiceCrudCommonApi common(param);
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(5'000);
+
+    master::CreateMetaReqPb req;
+    req.set_redirect(true);
+    master::CreateMetaRspPb rsp;
+    std::shared_ptr<worker::WorkerMasterOCApi> apiPtr = api;
+    std::function<Status(master::CreateMetaReqPb &, master::CreateMetaRspPb &)> fun =
+        [&apiPtr](master::CreateMetaReqPb &request, master::CreateMetaRspPb &response) {
+            return apiPtr->CreateMeta(request, response);
+        };
+    DS_ASSERT_OK(common.RedirectRetryWhenMetaMoving(req, rsp, apiPtr, fun));
+    EXPECT_EQ(rsp.version(), 7U);
+    EXPECT_EQ(peerCalls, 2);
+    EXPECT_EQ(api->CreateMetaCallCount(), 2);
 }
 }  // namespace ut
 }  // namespace datasystem

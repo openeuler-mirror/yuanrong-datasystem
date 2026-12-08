@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "cluster/topology_token_helper.h"
 #include "common.h"
@@ -107,6 +108,28 @@ std::vector<std::string> KeysOf(const std::vector<HashedKey> &hashedKeys)
     }
     return keys;
 }
+
+// Clears a pause() injection when the test body exits for any reason (a failed ASSERT returns early),
+// so a leaked pause cannot leave the leaving worker hanging at the drain point into the next test.
+class InjectPauseGuard {
+public:
+    explicit InjectPauseGuard(std::function<void()> clear) : clear_(std::move(clear)) {}
+
+    ~InjectPauseGuard()
+    {
+        if (clear_ != nullptr) {
+            clear_();
+        }
+    }
+
+    void Release()
+    {
+        clear_ = nullptr;
+    }
+
+private:
+    std::function<void()> clear_;
+};
 }  // namespace
 
 class LEVEL1_OCScaleDownMigrateTargetTest : public OCClientCommon, public CommonDistributedExt {
@@ -378,6 +401,10 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         LEVEL1_OCScaleDownMigrateTargetTest::SetClusterSetupOptions(opts);
+        // Pin the runtime transport to TCP so the drain inject point matches the runtime selection even in
+        // URMA-enabled builds, and keep GET from backfilling memory copies out of L2 so the first read after
+        // the scale-down verifies the migrated payload instead of an L2 recovery.
+        opts.workerGflagParams += " -enable_urma=false -enable_l2_cache_fallback=false";
         if (GetParam() == "obs") {
             opts.numOBS = 1;
         } else {
@@ -388,14 +415,23 @@ public:
     }
 };
 
-TEST_P(LEVEL1_OCL2ScaleDownTest, DISABLED_WriteBackScaleDownPreservesSingleAndReplicatedPayloads)
+// Regression for the writeback L2 + voluntary scale-in race: a concurrent create whose metadata lands
+// on the leaving master after the one-shot metadata scan used to be accepted locally, die with the
+// process, and leave the post-scale-in GET reporting "Can not found some objects". The CreateMeta/
+// UpdateMeta exit gate must redirect such creates to the surviving owner.
+TEST_P(LEVEL1_OCL2ScaleDownTest, WriteBackScaleDownPreservesSingleAndReplicatedPayloads)
 {
     ASSERT_TRUE(WaitForRingStable(3, RING_STABLE_TIMEOUT_MS));
     ClusterTopologyPb ring;
     DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
-    std::vector<HashedKey> ownerKeys;
-    GenKeysHashToWorker(ring, WORKER0, KEYS_PER_TOKEN_RANGE, ownerKeys, 2);
-    ASSERT_EQ(ownerKeys.size(), 2u);
+    std::vector<HashedKey> leavingRangeKeys;
+    GenKeysHashToWorker(ring, WORKER0, KEYS_PER_TOKEN_RANGE, leavingRangeKeys, 8);
+    ASSERT_GE(leavingRangeKeys.size(), 4u) << "not enough keys hash to the leaving worker";
+    std::vector<HashedKey> ownerKeys(leavingRangeKeys.begin(), leavingRangeKeys.begin() + 2);
+    std::vector<HashedKey> concurrentKeys(leavingRangeKeys.begin() + 2, leavingRangeKeys.end());
+    if (concurrentKeys.size() > 4u) {
+        concurrentKeys.resize(4);
+    }
     const std::string payload(KEY_VALUE_SIZE, 'w');
     std::shared_ptr<KVClient> source;
     std::shared_ptr<KVClient> replica;
@@ -420,7 +456,35 @@ TEST_P(LEVEL1_OCL2ScaleDownTest, DISABLED_WriteBackScaleDownPreservesSingleAndRe
     source.reset();
     client0_.reset();
     const pid_t leavingPid = cluster_->GetWorkerPid(WORKER0);
+    // Pause the drain's data-migration transport so the scale-in stays in flight (and the leaving
+    // worker stays alive) while the concurrent writeback creates race the drain window. The fixture pins
+    // the runtime transport to TCP, so the inject point must match the runtime selection, not the
+    // USE_URMA compile macro.
+    const std::string drainDelayPoint = "TcpMigrateTransport.MigrateDataToRemote.delay";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, WORKER0, drainDelayPoint, "pause()"));
+    InjectPauseGuard injectGuard([this, drainDelayPoint]() {
+        (void)cluster_->ClearInjectAction(WORKER, WORKER0, drainDelayPoint);
+    });
     VoluntaryScaleDownInject(static_cast<int>(WORKER0));
+    ASSERT_TRUE(WaitFor([&] {
+        uint64_t count = 0;
+        return cluster_->GetInjectActionExecuteCount(WORKER, WORKER0, drainDelayPoint, count).IsOk() && count > 0;
+    }, META_CONVERGE_TIMEOUT_MS)) << "PRECONDITION: drain data migration never started on the leaving worker";
+    // Fresh writeback creates for keys owned by the leaving worker's range; the writer sits on a
+    // survivor so worker write admission stays open for the whole race.
+    std::vector<std::future<Status>> concurrentSets;
+    for (const auto &key : concurrentKeys) {
+        concurrentSets.emplace_back(std::async(std::launch::async, [&replica, &payload, key]() -> Status {
+            datasystem::SetParam setParam;
+            setParam.writeMode = WriteMode::WRITE_BACK_L2_CACHE;
+            return replica->Set(key.key, payload, setParam);
+        }));
+    }
+    for (auto &request : concurrentSets) {
+        DS_ASSERT_OK(request.get());
+    }
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, WORKER0, drainDelayPoint));
+    injectGuard.Release();
     ASSERT_TRUE(WaitFor([&] {
         int status = 0;
         return waitpid(leavingPid, &status, WNOHANG) != 0;
@@ -429,6 +493,13 @@ TEST_P(LEVEL1_OCL2ScaleDownTest, DISABLED_WriteBackScaleDownPreservesSingleAndRe
     for (const auto &key : ownerKeys) {
         std::string actual;
         DS_ASSERT_OK(reader->Get(key.key, actual));
+        EXPECT_EQ(actual, payload);
+    }
+    for (const auto &key : concurrentKeys) {
+        std::string actual;
+        const Status rc = reader->Get(key.key, actual);
+        EXPECT_EQ(rc.GetCode(), StatusCode::K_OK) << "REGRESSION: concurrent key lost after scale-in; key="
+                                                  << key.key << " status=" << rc.ToString();
         EXPECT_EQ(actual, payload);
     }
 }
@@ -693,6 +764,76 @@ TEST_F(LEVEL1_OCScaleDownPrimaryHandoffTest, ConsecutiveScaleDownWithConcurrentK
 TEST_F(LEVEL1_OCScaleDownPrimaryHandoffTest, ConsecutiveScaleDownWithConcurrentKvTcp)
 {
     RunConsecutiveScaleDown(true);
+}
+
+// Reviewer scenario: the overwrite must race the window BEFORE the takeover owner receives the old
+// record. Pausing at the data-migration transport is too late (metadata has already been handed over, so
+// even a buggy direct-to-takeover route would invalidate the old replica there). Instead pause the
+// source's metadata-batch migration ahead of the handover RPC: the old replica is already registered and
+// the takeover owner has no record yet.
+TEST_F(LEVEL1_OCScaleDownPrimaryHandoffTest, OverwriteBeforeTakeoverHandoffInvalidatesStaleReplica)
+{
+    ASSERT_TRUE(WaitForRingStable(3, RING_STABLE_TIMEOUT_MS)) << CurrentRingDebugString();
+    ClusterTopologyPb ring;
+    DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
+    std::vector<HashedKey> leavingRangeKeys;
+    GenKeysHashToWorker(ring, WORKER0, KEYS_PER_TOKEN_RANGE, leavingRangeKeys, 8);
+    ASSERT_GE(leavingRangeKeys.size(), 1u) << "not enough keys hash to the leaving worker";
+    const std::string key = leavingRangeKeys.front().key;
+    const std::string oldValue(64, 'o');
+    const std::string newValue(64, 'n');
+
+    std::shared_ptr<KVClient> source;
+    InitTestKVClient(WORKER0, source);
+    DS_ASSERT_OK(source->Set(key, oldValue));
+    source.reset();
+    // R keeps a live replica of the old value; the overwriter sits on the other survivor and has no local
+    // copy, so its Set takes the create route.
+    std::shared_ptr<KVClient> replicaHolder;
+    InitTestKVClient(WORKER1, replicaHolder);
+    std::string warmed;
+    DS_ASSERT_OK(replicaHolder->Get(key, warmed));
+    EXPECT_EQ(warmed, oldValue);
+    std::shared_ptr<KVClient> overwriter;
+    InitTestKVClient(WORKER2, overwriter);
+
+    // The batch is paused before the RPC to the takeover owner: the record is still on the leaving worker
+    // (already marked migrating) and the takeover owner has received nothing.
+    const std::string metaDelayPoint = "BatchMigrateMetadata.delay";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, WORKER0, metaDelayPoint, "pause()"));
+    InjectPauseGuard injectGuard([this, metaDelayPoint]() {
+        (void)cluster_->ClearInjectAction(WORKER, WORKER0, metaDelayPoint);
+    });
+    VoluntaryScaleDownInject(static_cast<int>(WORKER0));
+    ASSERT_TRUE(WaitFor([&] {
+        uint64_t count = 0;
+        return cluster_->GetInjectActionExecuteCount(WORKER, WORKER0, metaDelayPoint, count).IsOk() && count > 0;
+    }, META_CONVERGE_TIMEOUT_MS)) << "PRECONDITION: metadata migration never reached its pre-takeover batch";
+
+    // The record is migrating at the source, so the overwrite can only block in the meta-moving retry
+    // loop until the handover completes. Launch it async and prove it entered that window by observing
+    // the request is still pending under the pause.
+    auto overwrite = std::async(std::launch::async, [&overwriter, &key, &newValue]() -> Status {
+        return overwriter->Set(key, newValue);
+    });
+    EXPECT_EQ(overwrite.wait_for(std::chrono::seconds(1)), std::future_status::timeout)
+        << "overwrite completed while the handover was paused; it never raced the pre-takeover window";
+
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, WORKER0, metaDelayPoint));
+    injectGuard.Release();
+    DS_ASSERT_OK(overwrite.get());
+
+    const pid_t leavingPid = cluster_->GetWorkerPid(WORKER0);
+    ASSERT_TRUE(WaitFor([&] {
+        int status = 0;
+        return waitpid(leavingPid, &status, WNOHANG) != 0;
+    }, WORKER_EXIT_TIMEOUT_MS)) << "WORKER0 did not exit after the metadata-migration pause was released";
+    ASSERT_TRUE(WaitForRingStable(2, RING_STABLE_TIMEOUT_MS)) << CurrentRingDebugString();
+
+    overwriter.reset();
+    std::string actual;
+    DS_ASSERT_OK(replicaHolder->Get(key, actual));
+    EXPECT_EQ(actual, newValue) << "REGRESSION: stale replica survived an overwrite issued before the handoff";
 }
 
 // Disabled: with the takeover targets preloaded past the FIRST-stage ratio gate, the source's MigrateData

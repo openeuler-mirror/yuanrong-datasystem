@@ -95,6 +95,24 @@ Status PlacementFacade::LocateSurvivingOwnerBatch(const std::vector<std::string_
     return Status::OK();
 }
 
+Status PlacementFacade::IsLocalBatchFinalOwner(std::string_view placementKey, bool &isFinalOwner) const
+{
+    isFinalOwner = false;
+    std::shared_ptr<const TopologySnapshot> snapshot;
+    RETURN_IF_NOT_OK(snapshots_.Load(snapshot));
+    const auto &batch = snapshot->GetActiveBatch();
+    if (!batch.has_value()
+        || (batch->type != TopologyChangeType::SCALE_OUT && batch->type != TopologyChangeType::SCALE_IN)) {
+        return Status::OK();
+    }
+    const Member *prospective = nullptr;
+    RETURN_IF_NOT_OK(algorithm_.LocateProspectiveOwner(*snapshot, algorithm_.Hash(placementKey), prospective));
+    CHECK_FAIL_RETURN_STATUS(prospective != nullptr, K_RUNTIME_ERROR,
+                             "routing algorithm returned a null prospective owner");
+    isFinalOwner = prospective->identity.address == localAddress_;
+    return Status::OK();
+}
+
 Status PlacementFacade::LocateSurvivingInSnapshot(const TopologySnapshot &snapshot, std::string_view placementKey,
                                                   PlacementDecision &decision) const
 {
@@ -139,28 +157,41 @@ Status PlacementFacade::EvaluateRedirectInSnapshot(const TopologySnapshot &snaps
                                                     RedirectDecision &decision) const
 {
     const uint32_t token = algorithm_.Hash(placementKey);
-    PlacementDecision placement;
-    RETURN_IF_NOT_OK(LocateInSnapshot(snapshot, token, placement));
+    const Member *owner = nullptr;
+    RETURN_IF_NOT_OK(algorithm_.LocateOwner(snapshot, token, owner));
+    CHECK_FAIL_RETURN_STATUS(owner != nullptr, K_RUNTIME_ERROR, "routing algorithm returned a null owner");
     RedirectDecision built;
-    built.topologyVersion = placement.topologyVersion;
-    built.committedOwnerAddress = std::move(placement.committedOwnerAddress);
+    built.topologyVersion = snapshot.Version();
+    built.committedOwnerAddress = owner->identity.address;
     built.action = built.committedOwnerAddress == localAddress_ ? RedirectAction::LOCAL : RedirectAction::REDIRECT;
     const auto &batch = snapshot.GetActiveBatch();
     const bool isOrdinaryBatch =
         batch.has_value()
         && (batch->type == TopologyChangeType::SCALE_OUT || batch->type == TopologyChangeType::SCALE_IN);
-    if (isOrdinaryBatch && built.action == RedirectAction::LOCAL) {
+    const bool ownerLeaving = owner->state == MemberState::LEAVING;
+    if (isOrdinaryBatch && (built.action == RedirectAction::LOCAL || ownerLeaving)) {
         built.batchEpoch = batch->epoch;
         const Member *prospective = nullptr;
         RETURN_IF_NOT_OK(algorithm_.LocateProspectiveOwner(snapshot, token, prospective));
         CHECK_FAIL_RETURN_STATUS(prospective != nullptr, K_RUNTIME_ERROR,
                                  "routing algorithm returned a null prospective owner");
-        if (prospective->identity.address != built.committedOwnerAddress) {
+        // A LEAVING prospective owner (overlapping ScaleIn batches) keeps the committed-owner decision, the same
+        // fallback LocateSurvivingInSnapshot uses: redirecting there would point foreground traffic at another
+        // exiting node and let members on one topology version disagree.
+        if (prospective->identity.address != built.committedOwnerAddress
+            && prospective->state != MemberState::LEAVING) {
             built.redirectTargetAddress = prospective->identity.address;
             if (batch->type == TopologyChangeType::SCALE_OUT) {
+                // A LEAVING owner during a ScaleOut batch can only come from overlapping batches; waiting is the
+                // conservative answer there because the prospective ring is not the committed destination yet.
                 built.action = RedirectAction::WAIT;
             } else {
-                built.action = RedirectAction::REDIRECT;
+                // A LEAVING committed owner must never receive redirected foreground traffic: the committed-owner
+                // fallback (GetRedirectTargetAddress) sends creates back to the exiting node and loops with the
+                // worker-side surviving-owner reroute until the node disappears. Hand the traffic to the
+                // batch-final owner instead, locally when this member already is it.
+                built.action =
+                    built.redirectTargetAddress == localAddress_ ? RedirectAction::LOCAL : RedirectAction::REDIRECT;
             }
         }
     }

@@ -645,5 +645,118 @@ TEST(PlacementFacadeTest, KeepsPreLeavingOwnerWithoutBatch)
     EXPECT_EQ(decision.committedOwnerAddress, "127.0.0.1:2");
 }
 
+TEST(PlacementFacadeTest, RedirectAnswersProspectiveOwnerWhenCommittedOwnerIsLeaving)
+{
+    TopologySnapshotState snapshots;
+    DS_ASSERT_OK(PublishForTest(snapshots, MakeDrainingRingTopology(2, MemberState::LEAVING), 'a'));
+    DecimalTokenRoutingAlgorithm algorithm;
+    // A survivor that is not the batch-final owner still redirects to the final-ring owner, never to
+    // the committed (LEAVING) owner.
+    PlacementFacade facade(snapshots, algorithm, "127.0.0.1:2");
+
+    RedirectDecision redirect;
+    DS_ASSERT_OK(facade.EvaluateRedirect("75", redirect));
+    EXPECT_EQ(redirect.committedOwnerAddress, "127.0.0.1:3");
+    EXPECT_EQ(redirect.action, RedirectAction::REDIRECT);
+    EXPECT_EQ(redirect.redirectTargetAddress, "127.0.0.1:1");
+    EXPECT_EQ(redirect.batchEpoch, 2U);
+}
+
+TEST(PlacementFacadeTest, RedirectAnswersLocalWhenSurvivorIsProspectiveOwner)
+{
+    TopologySnapshotState snapshots;
+    DS_ASSERT_OK(PublishForTest(snapshots, MakeDrainingRingTopology(2, MemberState::LEAVING), 'a'));
+    DecimalTokenRoutingAlgorithm algorithm;
+    // This survivor already is the batch-final owner, so the create is served locally.
+    PlacementFacade facade(snapshots, algorithm, "127.0.0.1:1");
+
+    RedirectDecision redirect;
+    DS_ASSERT_OK(facade.EvaluateRedirect("75", redirect));
+    EXPECT_EQ(redirect.committedOwnerAddress, "127.0.0.1:3");
+    EXPECT_EQ(redirect.action, RedirectAction::LOCAL);
+    EXPECT_EQ(redirect.redirectTargetAddress, "127.0.0.1:1");
+}
+
+TEST(PlacementFacadeTest, RedirectWaitsWhileScaleOutProspectiveOwnerIsJoining)
+{
+    TopologyState topology = MakeDrainingRingTopology(2, MemberState::ACTIVE);
+    topology.members.push_back(
+        Member{ { std::string(16, 'd'), "127.0.0.1:4" }, MemberState::JOINING, { 51, 152 } });
+    topology.activeBatch = ActiveBatch{ TopologyChangeType::SCALE_OUT, 2 };
+    TopologySnapshotState snapshots;
+    DS_ASSERT_OK(PublishForTest(snapshots, topology, 'a'));
+    DecimalTokenRoutingAlgorithm algorithm;
+    // The local member is still the committed owner of "51", but the post-ScaleOut ring hands that key
+    // to the joining member, so the answer is WAIT instead of a redirect.
+    PlacementFacade facade(snapshots, algorithm, "127.0.0.1:3");
+
+    RedirectDecision redirect;
+    DS_ASSERT_OK(facade.EvaluateRedirect("51", redirect));
+    EXPECT_EQ(redirect.committedOwnerAddress, "127.0.0.1:3");
+    EXPECT_EQ(redirect.action, RedirectAction::WAIT);
+    EXPECT_EQ(redirect.redirectTargetAddress, "127.0.0.1:4");
+}
+
+TEST(PlacementFacadeTest, RedirectKeepsCommittedAnswerWhenEveryProspectiveOwnerIsLeaving)
+{
+    TopologyState topology = MakeDrainingRingTopology(2, MemberState::LEAVING);
+    for (auto &member : topology.members) {
+        member.state = MemberState::LEAVING;
+    }
+    TopologySnapshotState snapshots;
+    DS_ASSERT_OK(PublishForTest(snapshots, topology, 'a'));
+    DecimalTokenRoutingAlgorithm algorithm;
+    PlacementFacade facade(snapshots, algorithm, "127.0.0.1:1");
+
+    RedirectDecision redirect;
+    DS_ASSERT_OK(facade.EvaluateRedirect("75", redirect));
+    // With every member LEAVING the prospective ring falls back to the committed ring, so the
+    // decision keeps the committed answer instead of pointing traffic at another exiting node.
+    EXPECT_EQ(redirect.committedOwnerAddress, "127.0.0.1:3");
+    EXPECT_EQ(redirect.action, RedirectAction::REDIRECT);
+    EXPECT_TRUE(redirect.redirectTargetAddress.empty());
+}
+
+TEST(PlacementFacadeTest, BatchFinalOwnerFollowsActiveBatchOnly)
+{
+    {
+        TopologySnapshotState snapshots;
+        DS_ASSERT_OK(PublishForTest(snapshots, MakeDrainingRingTopology(2, MemberState::ACTIVE), 'a'));
+        DecimalTokenRoutingAlgorithm algorithm;
+        PlacementFacade facade(snapshots, algorithm, "127.0.0.1:1");
+        bool isFinalOwner = true;
+        DS_ASSERT_OK(facade.IsLocalBatchFinalOwner("75", isFinalOwner));
+        EXPECT_FALSE(isFinalOwner);
+    }
+    {
+        TopologySnapshotState snapshots;
+        DS_ASSERT_OK(PublishForTest(snapshots, MakeDrainingRingTopology(2, MemberState::LEAVING), 'a'));
+        DecimalTokenRoutingAlgorithm algorithm;
+        PlacementFacade survivorFacade(snapshots, algorithm, "127.0.0.1:1");
+        bool isFinalOwner = false;
+        DS_ASSERT_OK(survivorFacade.IsLocalBatchFinalOwner("75", isFinalOwner));
+        EXPECT_TRUE(isFinalOwner);
+        PlacementFacade leavingFacade(snapshots, algorithm, "127.0.0.1:3");
+        DS_ASSERT_OK(leavingFacade.IsLocalBatchFinalOwner("75", isFinalOwner));
+        EXPECT_FALSE(isFinalOwner);
+    }
+    {
+        TopologyState topology = MakeDrainingRingTopology(2, MemberState::ACTIVE);
+        topology.members.push_back(
+            Member{ { std::string(16, 'd'), "127.0.0.1:4" }, MemberState::JOINING, { 51, 152 } });
+        topology.activeBatch = ActiveBatch{ TopologyChangeType::SCALE_OUT, 2 };
+        TopologySnapshotState snapshots;
+        DS_ASSERT_OK(PublishForTest(snapshots, topology, 'a'));
+        DecimalTokenRoutingAlgorithm algorithm;
+        PlacementFacade committedFacade(snapshots, algorithm, "127.0.0.1:3");
+        bool isFinalOwner = false;
+        DS_ASSERT_OK(committedFacade.IsLocalBatchFinalOwner("51", isFinalOwner));
+        EXPECT_FALSE(isFinalOwner);
+        PlacementFacade joiningFacade(snapshots, algorithm, "127.0.0.1:4");
+        DS_ASSERT_OK(joiningFacade.IsLocalBatchFinalOwner("51", isFinalOwner));
+        EXPECT_TRUE(isFinalOwner);
+    }
+}
+
 }  // namespace
 }  // namespace datasystem::cluster
