@@ -61,6 +61,11 @@
   - new object metadata and worker object-entry construction admit only `BINARY` and `HETERO` formats. The legacy
     `HASH_MAP` numeric value remains reserved for decoding historical metadata, while an unset/unknown format maps to
     `DataFormat::UNKNOWN` instead of being interpreted as `HASH_MAP`.
+  - `OCMetadataManager::InitMetadataCapacity` reserves charged shared memory, 400 MiB base overhead and
+    128 MiB safety margin from the finite cgroup limit, then divides the remaining bytes by 2560 per object.
+    A 16 GiB limit with 14 GiB charged shared memory admits 622592 entries; less than one entry's budget
+    fails startup. The capacity is fixed at initialization and counts Master metadata entries, including recovered
+    entries. Source: `oc_metadata_manager.cpp`; regression suite: `OCMetadataCapacityTest` in `ds_ut_object`.
   - `CreateMultiMeta` reports capacity rejection through `failed_object_keys` and `last_rc`, with a successful RPC
     status. Redirect aggregation preserves successful keys and versions from other owners, and a later successful
     subresponse keeps any earlier error. Admission still counts the full request; this does not restore old values

@@ -232,9 +232,9 @@ Status OCMetadataManager::Init()
 Status OCMetadataManager::InitMetadataCapacity()
 {
     constexpr uint64_t MIB = 1024UL * 1024UL;
-    constexpr uint64_t BASE_MEMORY_BYTES = 300 * MIB;
-    constexpr uint64_t SAFETY_MARGIN_BYTES = 100 * MIB;
-    constexpr uint64_t PER_OBJECT_BYTES = 2 * 1024UL;
+    constexpr uint64_t BASE_MEMORY_BYTES = 400 * MIB;
+    constexpr uint64_t SAFETY_MARGIN_BYTES = 128 * MIB;
+    constexpr uint64_t PER_OBJECT_BYTES = 2560;
     const uint64_t sharedMemoryBytes = FLAGS_shared_memory_size_mb * MIB;
     CgroupMemoryInfo memoryInfo;
     const Status status = ReadCgroupMemoryInfo(memoryInfo);

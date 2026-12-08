@@ -146,14 +146,18 @@ global:
 显式大页由 `enableHugeTlb` 启用；cgroup v1 独立记账，v2 按挂载选项 `memory_hugetlb_accounting` 判断是否并账。
 
 ```text
-对象数量门限 K = floor((L - S - 400 MiB) / 2 KiB)
-启动要求：L ≥ S + 400 MiB + 2 KiB
+对象数量门限 K = floor((L - S - 528 MiB) / 2560 字节)
+启动要求：L ≥ S + 528 MiB + 2560 字节
 ```
 
-400 MiB 包含 300 MiB 基础开销和 100 MiB 安全余量；预算不足会导致整个 Worker 启动失败，包括同进程的 Stream Cache。
+528 MiB 包含 400 MiB 基础开销和 128 MiB 安全余量，每对象按 2.5 KiB 估算。
+16 GiB 普通内存限额、14 GiB 普通页共享内存对应的对象门限为 622592 条。
+预算不足会导致整个 Worker 启动失败，包括同进程的 Stream Cache。
 估算适用于普通单副本、`enableLocalCache=false` 且数据与权威元数据同 Worker 的部署；这些条件不作为启用开关。
 
 升级前核对每组 Worker 的 `limits.memory` 和 `sharedMemory`，包括 `global.multiSpec` 中的配置。
+重启后按新预算计算门限；恢复的元数据达到或超过门限时，受容量检查的创建请求会返回容量不足，
+删除对象使元数据数量降到门限以下后可恢复准入。
 预算不足时增加容器限额或减少共享内存，重启后检查 `Metadata capacity` 日志及就绪状态，再继续升级。
 需要回退时，按版本兼容要求恢复原镜像及配套配置；回退到引入该功能之前的版本会撤销此项校验。
 

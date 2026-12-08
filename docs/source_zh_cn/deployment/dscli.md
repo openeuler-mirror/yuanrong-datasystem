@@ -1427,10 +1427,12 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 启用 `enable_huge_tlb` 且大页独立记账时取 `S = 0`，记账规则见下方部署说明链接。
 
 ```text
-对象数量门限 K = floor((L - S - 400 MiB) / 2 KiB)
-启动要求：L ≥ S + 400 MiB + 2 KiB
+对象数量门限 K = floor((L - S - 528 MiB) / 2560 字节)
+启动要求：L ≥ S + 528 MiB + 2560 字节
 ```
 
+528 MiB 包含 400 MiB 基础开销和 128 MiB 安全余量，每对象按 2.5 KiB 估算。
+16 GiB 普通内存限额、14 GiB 普通页共享内存对应的对象门限为 622592 条。
 预算不足会导致 Worker 启动失败。升级前应核算预算，必要时增加运行环境的 cgroup 限额或降低 `shared_memory_size_mb`，
 重启后检查 `Metadata capacity` 日志。无内存上限或读取异常时不启用该限制，读取异常会记录 WARNING。
 估算适用范围、共进程影响及回退说明见[元数据容量限制与升级检查](k8s_configuration.md#元数据容量限制与升级检查)。
