@@ -269,6 +269,7 @@ bool ListenWorker::ProcessHeartbeatResult(bool workerReboot, bool clientRemoved,
         return true;
     }
     NotifyFirstHeartbeat(true);
+    workerTimeoutHandled_.store(false, std::memory_order_release);
     workerAvailable_ = !closeAdmissionOnScaleDown_ || !isWorkerVoluntaryScaleDown_;
     waitPost_->WaitForAndClear(intervalMs);
     remainTime = clientDeadTimeoutMs;
@@ -292,13 +293,22 @@ void ListenWorker::TryRecoverClientResources(WorkerRecoveryReason reason)
         return;
     }
     recoveryPending_ = false;
+    workerTimeoutHandled_.store(false, std::memory_order_release);
     workerAvailable_ = !closeAdmissionOnScaleDown_ || !isWorkerVoluntaryScaleDown_;
     LOG(INFO) << "Client resources recovered, reopen request admission.";
 }
 
 void ListenWorker::CheckAndSetClientTimeout(int64_t failureTime, int64_t nodeTimeoutMs, const Status &status)
 {
-    if (failureTime < nodeTimeoutMs || !workerAvailable_) {
+    if (failureTime < nodeTimeoutMs || stop_) {
+        return;
+    }
+    const bool scaleDownAdmissionClosed = closeAdmissionOnScaleDown_ && isWorkerVoluntaryScaleDown_;
+    if (!workerAvailable_ && (!scaleDownAdmissionClosed || recoveryPending_)) {
+        return;
+    }
+    bool timeoutHandled = false;
+    if (!workerTimeoutHandled_.compare_exchange_strong(timeoutHandled, true, std::memory_order_acq_rel)) {
         return;
     }
     LOG(WARNING) << FormatString(
