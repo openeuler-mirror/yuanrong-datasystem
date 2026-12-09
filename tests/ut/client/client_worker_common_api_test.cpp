@@ -101,6 +101,81 @@ public:
     std::vector<bool> removableValues_;
 };
 
+class ScaleDownThenUnavailableApi : public TestClientWorkerRemoteCommonApi {
+public:
+    ScaleDownThenUnavailableApi(HostPort hostPort, bool voluntaryScaleDown)
+        : client::IClientWorkerCommonApi(HostPort(hostPort), HeartbeatType::RPC_HEARTBEAT, false, nullptr),
+          TestClientWorkerRemoteCommonApi(std::move(hostPort)), voluntaryScaleDown_(voluntaryScaleDown)
+    {
+        connectTimeoutMs_ = 1000;
+        clientDeadTimeoutMs_ = 12;
+        heartBeatTimeoutMs_ = 5;
+        heartBeatIntervalMs_ = 1;
+    }
+
+    Status SendHeartbeat(bool &workerReboot, bool &clientRemoved, int64_t, bool &isWorkerVoluntaryScaleDown,
+                         const std::vector<int64_t> &, std::vector<int64_t> &) override
+    {
+        workerReboot = false;
+        clientRemoved = false;
+        if (heartbeatCount_++ == 0) {
+            isWorkerVoluntaryScaleDown = voluntaryScaleDown_;
+            return Status::OK();
+        }
+        failures.fetch_add(1, std::memory_order_relaxed);
+        return Status(K_RPC_UNAVAILABLE, "injected worker loss");
+    }
+
+    std::atomic<size_t> failures{ 0 };
+
+private:
+    bool voluntaryScaleDown_;
+    size_t heartbeatCount_{ 0 };
+};
+
+testing::AssertionResult ExpectWorkerTimeoutCleanup(bool voluntaryScaleDown)
+{
+    auto injectStatus = inject::Set("ListenWorker.CheckHeartbeat.interval", "call(1)");
+    if (injectStatus.IsError()) {
+        return testing::AssertionFailure() << injectStatus.ToString();
+    }
+    Raii clearInjection([] { (void)inject::Clear("ListenWorker.CheckHeartbeat.interval"); });
+    auto api = std::make_shared<ScaleDownThenUnavailableApi>(HostPort("127.0.0.1", 1), voluntaryScaleDown);
+    std::atomic<size_t> timeoutCount{ 0 };
+    client::ListenWorker listenWorker(api, HeartbeatType::RPC_HEARTBEAT, true);
+    listenWorker.SetWorkerTimeoutHandle([&timeoutCount] { timeoutCount.fetch_add(1, std::memory_order_relaxed); });
+
+    auto startStatus = listenWorker.StartListenWorker();
+    if (startStatus.IsError()) {
+        return testing::AssertionFailure() << startStatus.ToString();
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while ((timeoutCount.load(std::memory_order_relaxed) == 0 || api->failures.load(std::memory_order_relaxed) < 30)
+           && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    listenWorker.StopListenWorker(true);
+    const auto failureCount = api->failures.load(std::memory_order_relaxed);
+    const auto cleanupCount = timeoutCount.load(std::memory_order_relaxed);
+    if (failureCount < 30) {
+        return testing::AssertionFailure() << "Expected repeated heartbeat failures, got " << failureCount;
+    }
+    if (cleanupCount != 1) {
+        return testing::AssertionFailure() << "Expected one timeout cleanup callback, got " << cleanupCount;
+    }
+    return testing::AssertionSuccess();
+}
+
+TEST(ClientWorkerCommonApiTest, WorkerTimeoutCleanupRunsOnceAfterScaleDownAdmissionCloses)
+{
+    ASSERT_TRUE(ExpectWorkerTimeoutCleanup(true));
+}
+
+TEST(ClientWorkerCommonApiTest, WorkerTimeoutCleanupStillRunsForPassiveWorkerLoss)
+{
+    ASSERT_TRUE(ExpectWorkerTimeoutCleanup(false));
+}
+
 TEST(ClientWorkerCommonApiTest, NotifyClientRemovableRetriesTransientHeartbeatFailure)
 {
     constexpr int64_t expectedMaxAttemptTimeoutMs = 200;

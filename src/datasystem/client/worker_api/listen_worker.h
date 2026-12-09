@@ -106,6 +106,7 @@ private:
 
     std::shared_ptr<IClientWorkerCommonApi> clientCommonWorker_;
     std::atomic<bool> workerAvailable_{ true };
+    std::atomic<bool> workerTimeoutHandled_{ false };
     std::atomic<bool> stopActively_{ false };
     Thread workerListenedThread_;
     std::atomic<bool> workerListenedThreadJoined_{ false };

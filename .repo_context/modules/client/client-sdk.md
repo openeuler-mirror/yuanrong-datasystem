@@ -1,5 +1,20 @@
 # Client SDK
 
+## Bound Worker SHM cleanup after scale-in
+
+- The Object Client's registration listener closes request admission when a successful heartbeat reports voluntary
+  scale-down. Admission closure does not count as timeout cleanup: subsequent failed heartbeats still invoke the
+  Worker timeout cleanup once after the negotiated dead-timeout interval.
+- The listener owns the per-outage timeout marker. Successful ordinary heartbeats or successful resource recovery
+  reset it; pending recovery and explicit listener shutdown do not rearm cleanup. Existing recovery callbacks keep
+  queue teardown and mmap-table retirement serialized through the WorkerFailover recovery mutex.
+- Passive RPC heartbeat loss retains the same timeout cleanup path. Table retirement drops its owned references;
+  outstanding Buffers and pin tasks may retain entries, whose final destruction performs deferred unpin/munmap.
+- Sources: `src/datasystem/client/worker_api/listen_worker.{h,cpp}` and
+  `src/datasystem/client/object_cache/worker_failover.cpp`.
+- Regression: `ClientWorkerCommonApiTest.WorkerTimeoutCleanupRunsOnceAfterScaleDownAdmissionCloses` and
+  `WorkerTimeoutCleanupStillRunsForPassiveWorkerLoss` in `tests/ut/client/client_worker_common_api_test.cpp`.
+
 ## ObjectClient routing consolidation
 
 The target design is recorded in `docs/source_zh_cn/design_document/object_client_unified_routing.md` and its review
