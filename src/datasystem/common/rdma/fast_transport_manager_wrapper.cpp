@@ -361,16 +361,18 @@ Status UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddres
 
 Status UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos, bool blocking,
                        std::vector<uint64_t> &eventKeys,
-                       std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                       std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                       const UrmaRemoteAddrPb *urmaInfo)
 {
     (void)remoteInfo;
     (void)objInfos;
     (void)blocking;
     (void)eventKeys;
     (void)lateCompletionContext;
+    (void)urmaInfo;
 #ifdef USE_URMA
     RETURN_IF_NOT_OK(UrmaManager::Instance().UrmaGatherWrite(remoteInfo, objInfos, blocking, eventKeys,
-                                                             std::move(lateCompletionContext)));
+                                                             std::move(lateCompletionContext), urmaInfo));
 #endif
     return Status::OK();
 }

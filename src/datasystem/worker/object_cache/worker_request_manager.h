@@ -39,6 +39,7 @@
 #include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/common/util/memory.h"
 #include "datasystem/common/util/request_table.h"
+#include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/protos/worker_object.pb.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
@@ -62,6 +63,7 @@ struct GetObjEntryParams {
         params->objectState = objShmUnit->stateInfo;
         params->lifeState = objShmUnit->GetLifeState();
         params->shmUnit = safeObj->GetShmUnit();
+        params->isAppend = safeObj->IsAppend();
         params->version = safeObj->GetCreateTime();
         params->hixlLocation = objShmUnit->GetHixlLocationInfo();
 #ifdef BUILD_HETERO
@@ -83,6 +85,8 @@ struct GetObjEntryParams {
         params->objectState = objectState;
         params->lifeState = lifeState;
         params->shmUnit = shmUnit;
+        params->isAppend = isAppend;
+        params->appendRecords = appendRecords;
         params->version = version;
         params->remoteH2DHostInfo = remoteH2DHostInfo;
         return params;
@@ -95,6 +99,9 @@ struct GetObjEntryParams {
     StateInfo objectState;
     ObjectLifeState lifeState;
     std::shared_ptr<ShmUnit> shmUnit;
+    // An Append object is read through its ordered committed fragments instead of one payload range.
+    bool isAppend = false;
+    std::vector<AppendRecordPb> appendRecords;
     uint64_t version;
     std::shared_ptr<RemoteH2DHostInfoMap> remoteH2DHostInfo;
     std::shared_ptr<HixlReadLocationPb> hixlLocation;
@@ -154,14 +161,17 @@ public:
      * @return Status of this call.
      */
     Status MarkSuccess(const ObjectKey &objectKey, SafeObjType &safeObj);
+    // Complete the item with the already captured snapshot.
+    Status MarkSuccess(const ObjectKey &objectKey, std::unique_ptr<GetObjEntryParams> params);
 
     /**
      * @brief Mark object get failed, should be called in remote get logic.
      * @param[in] objectKey The object key.
      * @param[in] rc The failed reason.
+     * @param[in] updateLastRc Whether this item also contributes to the batch status.
      * @return Status of this call.
      */
-    Status MarkFailed(const ObjectKey &objectKey, const Status &rc);
+    Status MarkFailed(const ObjectKey &objectKey, const Status &rc, bool updateLastRc = true);
 
     /**
      * @brief Mark object get success and try return to client if all data has been obtained, should be called when
@@ -208,6 +218,8 @@ public:
     const std::string &GetClientCommUuid() const;
     const HixlReaderPb *HixlReader() const { return hixlReader_.get(); }
     bool RequiresPerReaderFetch() const { return hixlReader_ != nullptr; }
+    // Recognize a whole-object read on an existing routed SHM session.
+    bool IsRoutedShmGet(const ObjectKey &key) const;
     H2DChunkManager &GetH2DChunkManager();
 
     std::vector<ObjectKey> GetUniqueObjectkeys() const;
@@ -217,7 +229,6 @@ public:
                                        const ProviderUbFailureDetailPb &detail);
 
 private:
-    Status MarkSuccessImpl(const ObjectKey &objectKey, std::unique_ptr<GetObjEntryParams> params);
     Status ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::vector<RpcMessage> &payloads,
                              std::map<std::string, uint64_t> &needDeleteObjects);
     Status AddHixlObjectToResponse(size_t index, GetObjEntryParams &params, LocalHixlSources &localSources,
@@ -242,6 +253,8 @@ private:
     void SetNoShmObjectInfoPb(const ObjectKey &, size_t objectIndex, const GetObjInfo &objectInfo,
                               GetRspPb::PayloadInfoPb &info);
     void SetDefaultObjectInfoPb(const ObjectKey &, size_t objectIndex, GetRspPb::ObjectInfoPb &info);
+    // Keep local-only read failures on the item so other batch items can succeed.
+    bool SkipUnavailableRead(size_t index, bool shmEnabled, GetRspPb &response, Status &lastRc);
     bool Registered() const;
 
     // the mutex protect GetObjInfo and lastRc_

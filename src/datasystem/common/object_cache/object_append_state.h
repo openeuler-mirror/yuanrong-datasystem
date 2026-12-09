@@ -96,6 +96,8 @@ public:
 
     // Append the record, or extend the last one when physically adjacent, and advance the published length.
     Status PublishRecord(const AppendRecordPb &record);
+    // Capture the published layout and length under the same lock.
+    Status ReadSnapshot(std::vector<AppendRecordPb> &records, uint64_t &size) const;
     // Master has notified this Worker to expire the object; admitted writes may finish.
     void MarkExpired();
     // Whether this object has received a deletion notification from Master.

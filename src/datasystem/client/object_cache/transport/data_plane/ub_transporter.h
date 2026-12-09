@@ -151,7 +151,12 @@ private:
                        uint64_t fallbackBytes, TransportMSetResult &result);
     Status PrepareReceiveBuffer(const std::string &objectKey, uint64_t expectedSize, UbReceiveBuffer &buffer);
     Status GetLocked(const DataGetRequest &input, DataGetResult &output);
-    Status GetOnce(const DataGetRequest &input, uint64_t expectedSize, DataGetResult &output, uint64_t &actualSize);
+    // Retry items that reported a different receive size.
+    void RetryBatchGetWithReportedSizes(const DataGetBatchRequest &inputs, DataGetBatchResult &outputs);
+    Status GetOnce(const DataGetRequest &input, uint64_t dataSize, bool includeReadSize, DataGetResult &output,
+                    uint64_t &actualSize);
+    // Retain the UB receive buffer or consume the complete TCP fallback value.
+    Status FinishUbGetResponse(uint64_t actualSize, UbReceiveBuffer &buffer, DataGetResult &output);
     Status BuildMCreateBuffers(const HostPort &workerAddr, const std::vector<std::string> &keys,
                                const std::vector<uint64_t> &sizes, const TransportCreateParam &param,
                                const MultiCreateRspPb &response, uint32_t workerVersion,

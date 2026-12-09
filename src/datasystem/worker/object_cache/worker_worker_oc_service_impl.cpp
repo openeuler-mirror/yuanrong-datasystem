@@ -16,6 +16,8 @@
  */
 #include "datasystem/worker/object_cache/worker_worker_oc_service_impl.h"
 
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <thread>
@@ -37,6 +39,7 @@
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/metrics/kv_metrics.h"
 #include "datasystem/common/object_cache/provider_ub_failure_detail.h"
+#include "datasystem/common/object_cache/urma_fallback_tcp_limiter.h"
 #include "datasystem/common/object_cache/hixl_object_info.h"
 #include "datasystem/common/object_cache/hixl_source_table.h"
 #include "datasystem/common/object_cache/ub_health_summary_codec.h"
@@ -1031,6 +1034,99 @@ Status WorkerWorkerOCServiceImpl::LockEntryForRemoteGetWithTiming(const std::str
     return Status::OK();
 }
 
+namespace {
+// Release the payload and its TCP fallback quota together.
+struct AppendFallbackPayload {
+    UrmaFallbackTcpLimiter::Ticket ticket;
+    RpcMessage bytes;
+};
+
+Status BuildAppendFallbackPayload(const GetObjEntryParams &snapshot, const Status &reason,
+                                  std::vector<RpcMessage> &payload)
+{
+    auto owner = std::make_unique<AppendFallbackPayload>();
+    RETURN_IF_NOT_OK(UrmaFallbackTcpLimiter::TryAcquireProcessScope(snapshot.dataSize, reason, "worker->worker",
+                                                                   owner->ticket));
+    RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::BuildTcpPayload(snapshot, owner->bytes));
+    RpcMessage message;
+    auto release = [](void *, void *hint) { delete static_cast<AppendFallbackPayload *>(hint); };
+    RETURN_IF_NOT_OK(message.TransferOwnership(owner->bytes.Data(), owner->bytes.Size(), release, owner.get()));
+    (void)owner.release();
+    payload.emplace_back(std::move(message));
+    return Status::OK();
+}
+}  // namespace
+
+Status WorkerWorkerOCServiceImpl::ReadAppendObject(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
+                                                   std::vector<RpcMessage> &payload, BatchRh2dContext *batch,
+                                                   SafeObjType &lockedEntry, bool standardRead)
+{
+    if (!standardRead) {
+        lockedEntry.RUnlock();
+        RETURN_STATUS(K_NOT_SUPPORTED, "Append reads require the primary Worker and standard TCP or UB");
+    }
+    WorkerOcServiceAppendImpl::LocalRead read;
+    {
+        Raii unlock([&lockedEntry] { lockedEntry.RUnlock(); });
+        RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::ReadLocalAppendLocked(req.object_key(), lockedEntry, read));
+    }
+    const auto &snapshot = *read.snapshot;
+    RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::PrepareRemoteRead(snapshot, req, rsp, payload,
+                                                                 batch && batch->IsUrmaTcpFallback()));
+    RETURN_OK_IF_TRUE(!req.has_urma_info());
+    Status rc = batch && batch->IsUrmaTcpFallback() ? batch->urmaFallbackStatus
+                                                    : WriteAppendObjectToUb(req, snapshot, rsp, batch);
+    if (rc.IsOk() || !FLAGS_enable_transport_fallback) {
+        return rc;
+    }
+    RETURN_IF_NOT_OK(BuildAppendFallbackPayload(snapshot, rc, payload));
+    rsp.set_data_size(static_cast<int64_t>(snapshot.dataSize));
+    rsp.set_data_source(DATA_IN_PAYLOAD);
+    return Status::OK();
+}
+
+Status WorkerWorkerOCServiceImpl::WriteAppendObjectToUb(const GetObjectRemoteReqPb &req,
+                                                       const GetObjEntryParams &params, GetObjectRemoteRspPb &rsp,
+                                                       BatchRh2dContext *batch)
+{
+    const auto &address = req.urma_info().request_address();
+    const HostPort peer(address.host(), address.port());
+    auto *admission = ocClientWorkerSvc_->GetUbAdmission();
+    RETURN_IF_NOT_OK(CheckRemoteGetWriteTarget(admission, localAddress_, peer));
+    const auto lateContext =
+        admission == nullptr
+            ? std::nullopt
+            : admission->BuildLateCompletionContext(UbOperationKind::WORKER_REMOTE_GET_WRITEBACK, peer);
+    UrmaWriteFailure failure;
+    uint64_t bytesWritten = 0;
+    const auto readSize = std::min(params.dataSize, req.data_size());
+    const auto rc = WorkerOcServiceAppendImpl::WriteToUb(
+        params, req.urma_info(), readSize, bytesWritten, &failure, lateContext,
+        batch ? batch->sendLaneLease : nullptr);
+    if (rc.IsError()) {
+        RecordProviderUbWriteFailure(req, rc, localAddress_, rsp, &failure, admission);
+        return rc;
+    }
+    CHECK_FAIL_RETURN_STATUS(bytesWritten > 0, K_OUT_OF_RANGE, "Empty Append UB result");
+    rsp.set_data_size(static_cast<int64_t>(bytesWritten));
+    rsp.set_data_source(DATA_ALREADY_TRANSFERRED);
+    return Status::OK();
+}
+
+namespace {
+[[maybe_unused]] Status SetInjectedBatchGetFailure(const std::string &objectKey, Status &rc)
+{
+    if (objectKey == "key2" || objectKey.rfind(BATCH_GET_RUNTIME_ERROR_KEY_PREFIX, 0) == 0) {
+        rc = Status(K_RUNTIME_ERROR, "Injected K_RUNTIME_ERROR");
+    } else if (objectKey == "key3" || objectKey.rfind(BATCH_GET_NOT_FOUND_KEY_PREFIX, 0) == 0) {
+        rc = Status(K_WORKER_PULL_OBJECT_NOT_FOUND, "Injected K_WORKER_PULL_OBJECT_NOT_FOUND");
+    } else if (objectKey == "key0") {
+        rc = Status(K_OUT_OF_MEMORY, "Injected K_OUT_OF_MEMORY");
+    }
+    return Status::OK();
+}
+}  // namespace
+
 Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
                                                       std::vector<RpcMessage> &outPayload, bool blocking,
                                                       std::vector<uint64_t> &eventKeys, bool fromClientRead,
@@ -1045,22 +1141,21 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
     const uint64_t version = req.version();
     std::shared_ptr<SafeObjType> safeEntry;
 
-    Status rc = Status::OK();
-    INJECT_POINT("worker.batch_get_failure_for_keys", [&objectKey, &rc]() {
-        if (objectKey == "key2" || objectKey.rfind(BATCH_GET_RUNTIME_ERROR_KEY_PREFIX, 0) == 0) {
-            rc = Status(K_RUNTIME_ERROR, "Injected K_RUNTIME_ERROR");
-        } else if (objectKey == "key3" || objectKey.rfind(BATCH_GET_NOT_FOUND_KEY_PREFIX, 0) == 0) {
-            rc = Status(K_WORKER_PULL_OBJECT_NOT_FOUND, "Injected K_WORKER_PULL_OBJECT_NOT_FOUND");
-        } else if (objectKey == "key0") {
-            rc = Status(K_OUT_OF_MEMORY, "Injected K_OUT_OF_MEMORY");
-        }
-        return Status::OK();
-    });
+    Status rc;
+    INJECT_POINT("worker.batch_get_failure_for_keys", [&] { return SetInjectedBatchGetFailure(objectKey, rc); });
     RETURN_IF_NOT_OK(rc);
 
     RETURN_IF_NOT_OK(LockEntryForRemoteGetWithTiming(objectKey, req.try_lock(), version, safeEntry));
     const auto *batchReader = batchRh2dContext ? batchRh2dContext->hixlReader : nullptr;
     const auto *reader = req.has_hixl_reader() ? &req.hixl_reader() : batchReader;
+    if ((*safeEntry)->IsAppend()) {
+        RETURN_IF_NOT_OK(ReadAppendObject(req, rsp, outPayload, batchRh2dContext, *safeEntry,
+                                          reader == nullptr && batchPtr == nullptr));
+        if (fromClientRead) {
+            pendingHit = HitSource::kMemory;
+        }
+        return Status::OK();
+    }
     bool writeLocked = false;
     if (reader && (*safeEntry)->IsSpilled() && !(*safeEntry)->IsShmUnitExistsAndComplete()) {
         safeEntry->RUnlock();
@@ -1153,6 +1248,27 @@ Status WorkerWorkerOCServiceImpl::GetClusterState(const GetClusterStateReqPb &, 
     CHECK_FAIL_RETURN_STATUS(static_cast<bool>(backendObservationProvider_), K_NOT_READY,
                              "Control-backend observation provider is not initialized.");
     RETURN_IF_NOT_OK(FillGetClusterStateRspPbFromControlBackendObservation(backendObservationProvider_(), rsp));
+    return Status::OK();
+}
+
+Status WorkerWorkerOCServiceImpl::QueryObjectInfo(const QueryObjectInfoReqPb &req, QueryObjectInfoRspPb &rsp)
+{
+    ScopedRequestContext ctx;
+    CHECK_FAIL_RETURN_STATUS(!req.object_keys().empty(), K_INVALID, "Object info query is empty");
+    auto &objects = *ocClientWorkerSvc_->objectTable_;
+    rsp.mutable_results()->Reserve(req.object_keys_size());
+    for (const auto &key : req.object_keys()) {
+        WorkerOcServiceAppendImpl::LocalRead read;
+        const auto rc = WorkerOcServiceAppendImpl::ReadLocalAppend(objects, key, read, true);
+        auto &result = *rsp.add_results();
+        if (rc.IsOk()) {
+            result.set_data_size(read.dataSize);
+        } else {
+            auto &error = *result.mutable_error();
+            error.set_error_code(rc.GetCode());
+            error.set_error_msg(rc.GetMsg());
+        }
+    }
     return Status::OK();
 }
 

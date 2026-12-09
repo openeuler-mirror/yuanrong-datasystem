@@ -81,6 +81,7 @@
 #include "datasystem/worker/object_cache/cache_hit_info.h"
 #include "datasystem/worker/object_cache/device/worker_device_oc_manager.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/worker_health_check.h"
 #include "datasystem/worker/worker_liveness_check.h"
@@ -1664,7 +1665,7 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BatchAdmissionPinsRequestToTcpBeforeLaneA
     BINEXPECT_CALL(&datasystem::AcquireUrmaSendLane, (_, _)).Times(0);
     BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
     BINEXPECT_CALL(&datasystem::UrmaWritePayloadWithLane, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaGatherWrite, (_, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaGatherWrite, (_, _, _, _, _, _)).Times(0);
     BINEXPECT_CALL(&datasystem::UrmaGatherWriteWithLane, (_, _, _, _, _, _)).Times(0);
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
@@ -1786,6 +1787,33 @@ TEST_F(WorkerOcServiceImplTest, BatchRemoteGetDiscardsFailedSpillPayload)
         EXPECT_EQ(std::string(static_cast<const char *>(payload[0].Data()), payload[0].Size()), "one");
         EXPECT_EQ(std::string(static_cast<const char *>(payload[1].Data()), payload[1].Size()), "two");
     }
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendTcpPayloadRetainsSingleFragmentAtPhysicalOffset)
+{
+    constexpr uint64_t headerSize = 8;
+    constexpr uint64_t fragmentOffset = 12;
+    const std::string value("A\0B", 3);
+    GetObjEntryParams snapshot{};
+    snapshot.metaSize = headerSize;
+    snapshot.dataSize = value.size();
+    snapshot.shmUnit = std::make_shared<ShmUnit>();
+    DS_ASSERT_OK(snapshot.shmUnit->AllocateMemory("", headerSize + fragmentOffset + value.size(), false));
+    auto *fragment = static_cast<uint8_t *>(snapshot.shmUnit->GetPointer()) + headerSize + fragmentOffset;
+    std::copy(value.begin(), value.end(), fragment);
+    auto &record = snapshot.appendRecords.emplace_back();
+    record.set_offset(fragmentOffset);
+    record.set_data_size(value.size());
+
+    const std::weak_ptr<ShmUnit> block = snapshot.shmUnit;
+    RpcMessage payload;
+    DS_ASSERT_OK(WorkerOcServiceAppendImpl::BuildTcpPayload(snapshot, payload));
+    EXPECT_EQ(payload.Data(), fragment);
+    snapshot.shmUnit.reset();
+    ASSERT_FALSE(block.expired());
+    EXPECT_EQ(payload.ToString(), value);
+    payload.Clear();
+    EXPECT_TRUE(block.expired());
 }
 
 TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchRemoteGetHitCommitsOnceAfterDelivery)
@@ -4899,7 +4927,7 @@ TEST_F(WorkerOcServiceImplTest, QueryObjectLocationsMapsPureMetadataOwnerPeerDea
             observations.emplace_back(target.ToString(), status.GetCode());
         });
     WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
-    std::unordered_map<std::string, master::ObjectLocationInfoPb> locations;
+    std::unordered_map<std::string, QueryAndGetLocationInfoPb> locations;
 
     auto rc = getImpl.QueryObjectLocations({ objectKey }, locations);
 
@@ -4931,7 +4959,7 @@ TEST_F(WorkerOcServiceImplTest, QueryObjectLocationsCarriesServingMasterTopology
     apiManager->SetApi(api);
     WorkerOcServiceCrudParam param = MakeCrudParam(apiManager, topology.Route(), topology.EndpointPolicy());
     WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
-    std::unordered_map<std::string, master::ObjectLocationInfoPb> locations;
+    std::unordered_map<std::string, QueryAndGetLocationInfoPb> locations;
 
     DS_ASSERT_OK(getImpl.QueryObjectLocations({ objectKey }, locations));
     ASSERT_EQ(locations.count(objectKey), 1u);
@@ -5265,7 +5293,7 @@ TEST_F(WorkerOcServiceImplTest, QueryObjectLocationsCarriesPerResultServingMaste
     apiManager->SetApi(redirectMaster, redirectApi);
     WorkerOcServiceCrudParam param = MakeCrudParam(apiManager, topology.Route(), topology.EndpointPolicy());
     WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
-    std::unordered_map<std::string, master::ObjectLocationInfoPb> locations;
+    std::unordered_map<std::string, QueryAndGetLocationInfoPb> locations;
 
     DS_ASSERT_OK(getImpl.QueryObjectLocations({ directKey, redirectKey }, locations));
     ASSERT_EQ(locations.size(), 2u);

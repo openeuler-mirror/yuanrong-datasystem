@@ -225,6 +225,17 @@ Status WorkerRemoteWorkerOCApi::BatchGetObjectRemoteWrite(
     return WithRpcDiag(rc, "BatchGetObjectRemote", localHostPort_, hostPort_);
 }
 
+Status WorkerRemoteWorkerOCApi::QueryObjectInfo(QueryObjectInfoReqPb &req, QueryObjectInfoRspPb &rsp)
+{
+    const auto remainingMs = GetRequestContext()->reqTimeoutDuration.CalcRemainingTime();
+    CHECK_FAIL_RETURN_STATUS(remainingMs > 0, K_RPC_DEADLINE_EXCEEDED, "Object info query deadline exceeded");
+    RETURN_RUNTIME_ERROR_IF_NULL(brpcSession_);
+    RpcOptions options;
+    options.SetTimeout(static_cast<int32_t>(std::min(remainingMs, kWorkerWorkerRpcMaxTimeoutMs)));
+    auto rc = brpcSession_->QueryObjectInfo(options, req, rsp);
+    return WithRpcDiag(rc, "QueryObjectInfo", localHostPort_, hostPort_);
+}
+
 Status WorkerRemoteWorkerOCApi::CheckCoordinatorStateAsyncWrite(CheckCoordinatorStateReqPb &req, int64_t &tag)
 {
     CHECK_FAIL_RETURN_STATUS(brpcSession_ != nullptr, K_RUNTIME_ERROR, "Rpc session is null");

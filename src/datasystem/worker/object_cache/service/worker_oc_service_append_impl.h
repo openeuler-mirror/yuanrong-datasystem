@@ -15,25 +15,34 @@
  */
 
 /**
- * Description: Append write service of one DataWorker.
+ * Description: Append storage, publication and reads on a DataWorker.
  */
 #ifndef DATASYSTEM_WORKER_OBJECT_CACHE_SERVICE_WORKER_OC_SERVICE_APPEND_IMPL_H
 #define DATASYSTEM_WORKER_OBJECT_CACHE_SERVICE_WORKER_OC_SERVICE_APPEND_IMPL_H
 
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
 #include "datasystem/common/object_cache/object_append_state.h"
+#include "datasystem/common/rdma/urma_late_completion_observer.h"
 #include "datasystem/common/rpc/rpc_message.h"
+#include "datasystem/protos/master_object.pb.h"
+#include "datasystem/protos/worker_object.pb.h"
+#include "datasystem/worker/object_cache/worker_request_manager.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 
 namespace datasystem {
+struct UrmaWriteFailure;
+class UrmaSendLaneLease;
+
 namespace object_cache {
 class WorkerOcServiceAppendImpl : public WorkerOcServiceCrudCommonApi {
 public:
@@ -50,7 +59,40 @@ public:
     // Drain admitted uploads for a versioned expiry notification; ownsLock tracks the caller's write lock.
     static Status DrainNotifiedAppend(SafeObjType &entry, ObjectAppendState &append, bool &ownsLock);
 
+    struct LocalRead {
+        std::unique_ptr<GetObjEntryParams> snapshot;
+        uint64_t dataSize = 0;
+    };
+
+    // Read a primary under its object lock. Size-only reads leave snapshot empty.
+    static Status ReadLocalAppend(ObjectTable &objects, const std::string &key, LocalRead &read,
+                                  bool sizeOnly = false, bool tryOnly = false);
+    // The caller already holds the object lock.
+    static Status ReadLocalAppendLocked(const std::string &key, SafeObjType &entry, LocalRead &read,
+                                        bool sizeOnly = false);
+    // Build one logical payload frame and retain the SHM block when referencing a single fragment.
+    static Status BuildTcpPayload(const GetObjEntryParams &params, RpcMessage &payload);
+    // Write at most capacity logical bytes and retain the block for outstanding DMA.
+    static Status WriteToUb(const GetObjEntryParams &params, const UrmaRemoteAddrPb &remote, uint64_t capacity,
+                            uint64_t &bytesWritten, UrmaWriteFailure *failure,
+                            const std::optional<UrmaLateCompletionContext> &lateCompletionContext,
+                            const std::shared_ptr<UrmaSendLaneLease> &lane = nullptr);
+    // Use a local readable Append primary when present and return the keys needing directory lookup.
+    static std::vector<std::string> CollectLocalSizes(ObjectTable &objects, const std::vector<std::string> &keys,
+                                                      std::unordered_map<std::string, uint64_t> &sizes);
+    // Group exact Append length queries by DataWorker using the metadata already retrieved.
+    static Status QuerySizes(ObjectTable &objects, const HostPort &local,
+                             const std::vector<master::QueryMetaInfoPb> &queryMetas,
+                             std::unordered_map<std::string, uint64_t> &sizes);
+    // Encode the TCP response or validate the UB read for this pinned snapshot.
+    static Status PrepareRemoteRead(const GetObjEntryParams &params, const GetObjectRemoteReqPb &req,
+                                    GetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &payload, bool useTcpFallback);
+
 private:
+    // Query the remote primary once for the whole group and retain each successful result.
+    static Status QuerySizesFromWorker(const HostPort &local, const std::string &address,
+                                       QueryObjectInfoReqPb &request,
+                                       std::unordered_map<std::string, uint64_t> &sizes);
     using Clock = std::chrono::steady_clock;
 
     struct Reservation {

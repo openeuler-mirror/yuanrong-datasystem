@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -82,9 +83,11 @@ public:
      * @brief Acquire a resident local object for a side-effect-free direct read.
      * @param[in] objectKey Object key to look up.
      * @param[out] params Resident object snapshot, or null when the object is not locally readable.
+     * @param[in] allowAppend Whether to read a local Append snapshot.
      * @return K_OK on hit or miss; the error code otherwise.
      */
-    Status TryAcquireLocalObject(const std::string &objectKey, std::unique_ptr<GetObjEntryParams> &params);
+    Status TryAcquireLocalObject(const std::string &objectKey, std::unique_ptr<GetObjEntryParams> &params,
+                                 bool allowAppend = true);
 
     /**
      * @brief Query metadata-only object locations and resolve Master redirects internally.
@@ -93,7 +96,7 @@ public:
      * @return K_OK on success; the original metadata error otherwise.
      */
     Status QueryObjectLocations(const std::vector<std::string> &objectKeys,
-                                std::unordered_map<std::string, master::ObjectLocationInfoPb> &locations);
+                                std::unordered_map<std::string, QueryAndGetLocationInfoPb> &locations);
 
     /**
      * @brief Process get request for these objects not exist in local, query object meta from master, then get
@@ -421,9 +424,10 @@ private:
      * @param[out] info Holds the snapshot on a local hit.
      * @param[in,out] remoteObjectKeys Misses that need a metadata lookup.
      * @param[in] allowPrimaryRefill Whether to refresh an expired local copy directly from its recorded primary.
+     * @param[in] request Session information used only when the local key is Append.
      */
     Status PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys,
-                               bool allowPrimaryRefill);
+                               bool allowPrimaryRefill, const GetRequest *request = nullptr);
 
     /**
      * @brief Preprocess for get one object from memory, in this case, we only hold RLock instead of WLock, because the
@@ -437,7 +441,8 @@ private:
      * @return Status of the call
      */
     Status RLockGetObjectFromMem(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys,
-                                 bool &objIsValidInMem);
+                                 bool &objIsValidInMem, bool allowAppend = false,
+                                 const GetRequest *request = nullptr);
 
     /**
      * @brief Try to get object from primary copy worker.
@@ -554,7 +559,8 @@ private:
      * @param[in,out] lockedEntries Object lock entries.
      */
     void AttemptGetObjectsLocally(const std::shared_ptr<GetRequest> &request,
-                                  std::map<ReadKey, LockedEntity> &lockedEntries);
+                                  std::map<ReadKey, LockedEntity> &lockedEntries,
+                                  std::unordered_set<std::string> &failedIds, Status &lastRc);
 
     /**
      * @brief Query the metadata of the specified objects in the master.

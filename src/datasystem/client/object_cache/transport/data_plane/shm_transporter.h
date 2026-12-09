@@ -119,7 +119,7 @@ public:
         RETURN_IF_NOT_OK(rc);
         const auto &info = response.objects(0);
         if (info.store_fd() <= 0) {
-            Status missingStatus = MissingObjectStatus(response);
+            const Status missingStatus = MissingObjectStatus(info, response);
             // Stamp the business error code onto the response so BatchGetOne can distinguish a per-item
             // business error (error_code != K_OK) from a transport-level failure (default K_OK), matching
             // the multi-element BatchGet path which sets item.status = missingStatus.
@@ -159,7 +159,6 @@ public:
         RETURN_IF_NOT_OK(rc);
 
         outputs.resize(inputs.size());
-        const Status missingStatus = MissingObjectStatus(response);
         for (const auto &info : response.objects()) {
             std::shared_ptr<IReceiveBufferOwner> owner;
             if (!info.shm_id().empty()) {
@@ -173,14 +172,15 @@ public:
             const uint32_t index = info.object_index();
             auto &item = outputs[index];
             if (info.store_fd() <= 0) {
-                item.status = missingStatus;
+                item.status = MissingObjectStatus(info, response);
                 continue;
             }
+            // A failure of one object is its own result. The other objects of the batch keep theirs.
             item.status = session->BuildResult(info, inputs[index], item.data, std::move(owner));
-            if (item.status.IsError()) {
-                Status failure = item.status;
+            if (item.status.IsError() && info.append_record().empty()) {
+                rc = item.status;
                 outputs.clear();
-                return failure;
+                return rc;
             }
         }
         return Status::OK();
@@ -550,8 +550,16 @@ private:
         }
     }
 
-    static Status MissingObjectStatus(const GetRspPb &response)
+    // The status of an object that the Worker did not return through shared memory. The object carries its
+    // own error when it has one; otherwise the status of the whole response applies.
+    static Status MissingObjectStatus(const GetRspPb::ObjectInfoPb &info, const GetRspPb &response)
     {
+        if (info.has_error()) {
+            const auto &error = info.error();
+            CHECK_FAIL_RETURN_STATUS(error.error_code() != K_OK, K_RUNTIME_ERROR,
+                                     "SHM Get returned a success code for an unavailable object");
+            return Status(static_cast<StatusCode>(error.error_code()), error.error_msg());
+        }
         Status status(static_cast<StatusCode>(response.last_rc().error_code()), response.last_rc().error_msg());
         return status.IsError() ? status : Status(K_NOT_FOUND, "Cannot get object from worker");
     }

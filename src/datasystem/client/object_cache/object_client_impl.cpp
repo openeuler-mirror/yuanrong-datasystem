@@ -116,6 +116,7 @@
 #include "datasystem/common/util/strings_util.h"
 #include "datasystem/client/hetero_cache/device_buffer.h"
 #include "datasystem/object/object_enum.h"
+#include "datasystem/protos/master_object.pb.h"
 #include "datasystem/protos/meta_transport.pb.h"
 #include "datasystem/protos/object_posix.stub.rpc.pb.h"
 #include "datasystem/protos/utils.pb.h"
@@ -3134,7 +3135,9 @@ Status BuildDirectPipelineItem(size_t index, const std::string &key, const Blob 
     CHECK_FAIL_RETURN_STATUS(item.size > 0, K_INVALID, "Object size is zero");
     CHECK_FAIL_RETURN_STATUS(devBlob.pointer != nullptr && devBlob.size >= item.size, K_INVALID,
                              "Device blob is smaller than object");
-    RETURN_IF_NOT_OK(ParseDirectReplicas(metadata.location, item.replicas));
+    master::ObjectLocationInfoPb replicaLocations;
+    *replicaLocations.mutable_object_locations() = metadata.location.object_locations();
+    RETURN_IF_NOT_OK(ParseDirectReplicas(replicaLocations, item.replicas));
     RETURN_IF_NOT_OK(UrmaManager::Instance().GetMemoryBufferHandle(item.handle, item.size));
     uint64_t bufferSize = 0;
     RETURN_IF_NOT_OK(UrmaManager::Instance().GetMemoryBufferInfo(item.handle, item.buffer, bufferSize,

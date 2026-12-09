@@ -32,7 +32,6 @@
 #include "datasystem/client/object_cache/transport/data_plane/ub_transporter.h"
 #include "datasystem/client/object_cache/transport/transport_advisor.h"
 #include "datasystem/common/object_cache/ireceive_buffer_owner.h"
-#include "datasystem/protos/master_object.pb.h"
 #include "datasystem/protos/object_posix.pb.h"
 
 namespace datasystem {
@@ -41,7 +40,7 @@ namespace client {
 struct ObjectMetadataItem {
     std::string objectKey;
     Status status = Status(K_NOT_READY, "Object metadata is not resolved");
-    master::ObjectLocationInfoPb location;
+    QueryAndGetLocationInfoPb location;
     std::optional<DataGetResult> inlineData;
 };
 
@@ -223,13 +222,11 @@ private:
     /**
      * @brief Move ownership of a prepared UB receive buffer into a data-read result.
      * @param[in,out] item Object metadata item owning the buffer association.
-     * @param[in] location Object location and size metadata.
      * @param[in,out] context Inline-request context.
      * @param[out] data Data-read result.
      * @return K_OK on success; the error code otherwise.
      */
-    Status BuildUbInlineData(ObjectMetadataItem &item, const master::ObjectLocationInfoPb &location,
-                             InlineRequestContext &context, DataGetResult &data) const;
+    Status BuildUbInlineData(ObjectMetadataItem &item, InlineRequestContext &context, DataGetResult &data) const;
 
     std::shared_ptr<DataPlaneManager> manager_;
     std::shared_ptr<DeadlineRetry> retry_;

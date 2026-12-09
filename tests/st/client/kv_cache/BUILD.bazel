@@ -535,3 +535,49 @@ ds_cc_test(
         "//tests/st/cluster:st_cluster",
     ],
 )
+
+ds_cc_test_library(
+    name = "append_st_rpc",
+    hdrs = ["append_st_rpc.h"],
+    deps = [
+        "//src/datasystem/client/kv_cache:kv_client",
+        "//src/datasystem/client/object_cache/transport:client_transport",
+        "//src/datasystem/common/util:memory",
+        "//src/datasystem/common/util:uuid_generator",
+    ],
+)
+
+ds_cc_test(
+    name = "kv_client_append_read_test",
+    srcs = ["kv_client_append_read_test.cpp"],
+    tags = ["manual"],
+    deps = KV_COMMON_DEPS + [
+        "//src/datasystem/common/flags:ds_flags",
+        "//src/datasystem/common/rdma:fast_transport_base",
+        "//src/datasystem/worker:add_miss_libs_fixme",
+    ],
+)
+
+ds_cc_test(
+    name = "kv_client_append_ub_read_test",
+    srcs = ["kv_client_append_ub_read_test.cpp"],
+    tags = ["manual"],
+    copts = select({
+        "//:enable_urma_mock": ["-DUSE_URMA", "-DUSE_URMA_MOCK"],
+        "//conditions:default": [],
+    }),
+    deps = KV_COMMON_DEPS + [
+        "//tests/st/client/kv_cache:append_st_rpc",
+        "//src/datasystem/client/object_cache/transport:client_transport",
+        "//src/datasystem/common/ak_sk:signature",
+        "//src/datasystem/common/flags:ds_flags",
+        "//src/datasystem/common/rdma:fast_transport_base",
+        "//src/datasystem/common/rpc:api_deadline",
+        "//src/datasystem/common/util:raii",
+        "//src/datasystem/worker:add_miss_libs_fixme",
+        "//tests/st/cluster:test_port_allocator",
+    ] + select({
+        "//:enable_urma_mock": ["//tests/support/datasystem/common/urma_mock:urma_mock_backend"],
+        "//conditions:default": [],
+    }),
+)
