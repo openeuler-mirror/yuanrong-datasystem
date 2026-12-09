@@ -20,6 +20,8 @@
 #ifndef DATASYSTEM_WORKER_OBJECT_CACHE_WORKER_OC_SPILL_H
 #define DATASYSTEM_WORKER_OBJECT_CACHE_WORKER_OC_SPILL_H
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -28,12 +30,14 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <optional>
 #include <vector>
 
 #include "datasystem/common/log/log.h"
@@ -45,25 +49,44 @@
 #include "datasystem/common/util/wait_post.h"
 #include "datasystem/worker/object_cache/eviction_list.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
-#include "datasystem/worker/object_cache/spill_io_uring.h"
-#include "datasystem/worker/object_cache/spill_object_location.h"
+#include "datasystem/worker/object_cache/spill/spill_io_engine.h"
+#include "datasystem/worker/object_cache/spill/spill_io_uring.h"
+#include "datasystem/worker/object_cache/spill/spill_object_location.h"
 
 namespace datasystem {
 namespace object_cache {
+extern std::atomic<uint64_t> totalSpillFileDiskSize;
+extern std::atomic<int64_t> openFdCount;
 
 enum class SpillIoMode { BUFFERED, DIRECT_IO_URING };
 
 constexpr uint32_t DEFAULT_SPILL_DIRECT_ALIGNMENT = 4096;
+constexpr uint32_t DEFAULT_SPILL_IO_QUEUE_DEPTH = 16;
+constexpr uint32_t DEFAULT_SPILL_IO_QUEUE_CAPACITY = 128;
+constexpr uint64_t DEFAULT_SPILL_IO_QUEUE_BYTES = 24 * 1024 * 1024;
+constexpr uint64_t DEFAULT_SPILL_BOUNCE_POOL_BYTES = 64 * 1024 * 1024;
+constexpr uint32_t DEFAULT_SPILL_WRITE_BATCH_OPS = 64;
+constexpr uint64_t DEFAULT_SPILL_WRITE_BATCH_BYTES = 9 * 1024 * 1024;
+constexpr uint64_t DEFAULT_SPILL_WRITE_BATCH_TIMEOUT_US = 1000;
 
 struct SpillIoOptions {
     SpillIoMode mode = SpillIoMode::BUFFERED;
-    uint32_t queueDepth = 16;
-    uint32_t queueCapacity = 64;
-    uint64_t queueBytes = 8 * 1024 * 1024;
-    uint32_t writeBatchOps = 32;
-    uint64_t writeBatchBytes = 4 * 1024 * 1024;
-    uint64_t writeBatchTimeoutUs = 1000;
+    uint32_t queueDepth = DEFAULT_SPILL_IO_QUEUE_DEPTH;
+    uint32_t queueCapacity = DEFAULT_SPILL_IO_QUEUE_CAPACITY;
+    uint64_t queueBytes = DEFAULT_SPILL_IO_QUEUE_BYTES;
+    uint64_t bouncePoolBytes = DEFAULT_SPILL_BOUNCE_POOL_BYTES;
+    uint32_t writeBatchOps = DEFAULT_SPILL_WRITE_BATCH_OPS;
+    uint64_t writeBatchBytes = DEFAULT_SPILL_WRITE_BATCH_BYTES;
+    uint64_t writeBatchTimeoutUs = DEFAULT_SPILL_WRITE_BATCH_TIMEOUT_US;
     uint32_t directAlignment = DEFAULT_SPILL_DIRECT_ALIGNMENT;
+    uint32_t activeFileNum = 1;
+    uint32_t standbyFileNum = 1;
+    uint32_t readReservedDepth = 8;
+    uint32_t readWeight = 4;
+    uint32_t writeWeight = 1;
+    uint32_t completionThreadNum = 1;
+    uint64_t directReadMinSize = 64 * 1024;
+    bool directRead = true;
 };
 
 class SpillBatchPolicy {
@@ -87,8 +110,7 @@ public:
         if (ops_ == 0) {
             return false;
         }
-        return force || ReachedCapacity()
-               || now - oldest_ >= std::chrono::microseconds(options_.writeBatchTimeoutUs);
+        return force || ReachedCapacity() || now - oldest_ >= std::chrono::microseconds(options_.writeBatchTimeoutUs);
     }
 
     bool ReachedCapacity() const
@@ -124,7 +146,10 @@ public:
     SpillCompletion() : future_(promise_.get_future())
     {
     }
-    ~SpillCompletion() = default;
+    ~SpillCompletion()
+    {
+        CompleteOnce(std::nullopt);
+    }
 
     SpillCompletion(const SpillCompletion &) = delete;
     SpillCompletion &operator=(const SpillCompletion &) = delete;
@@ -134,19 +159,20 @@ public:
         return std::move(future_);
     }
 
-    bool CompleteOnce(const Status &rc)
+    bool CompleteOnce(std::optional<Status> rc)
     {
         bool expected = false;
         if (!completed_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             return false;
         }
-        promise_.set_value(rc);
+        promise_.set_value(rc ? std::move(*rc) : std::move(abandoned_));
         return true;
     }
 
 private:
     std::promise<Status> promise_;
     std::future<Status> future_;
+    Status abandoned_{ K_RUNTIME_ERROR, "Spill read completion interrupted" };
     std::atomic<bool> completed_{ false };
 };
 
@@ -156,15 +182,17 @@ const std::string SPILL_PATH_PREFIX = "/datasystem_spill_data";
 // spill file type, large object or small object file
 enum class SpillFileType { LARGE_OBJ_FILE, SMALL_OBJ_FILE, DIRECT_OBJ_FILE, ASYNC_BUFFERED_OBJ_FILE };
 
-class ActiveSpillFile {
+class ActiveSpillFile : public std::enable_shared_from_this<ActiveSpillFile> {
 public:
-    explicit ActiveSpillFile(int fd) : readFd_(fd), writeFd_(fd)
+    explicit ActiveSpillFile(int fd, bool directRead = false, SpillIoEngine *ioEngine = nullptr)
+        : readFd_(fd), writeFd_(fd), directRead_(directRead), ioEngine_(ioEngine)
     {
-        LOG(INFO) << "New fd:" << fd;
+        VLOG(1) << "New fd:" << fd;
     }
-    ActiveSpillFile(int readFd, int writeFd) : readFd_(readFd), writeFd_(writeFd)
+    ActiveSpillFile(int readFd, int writeFd, bool directRead = false, SpillIoEngine *ioEngine = nullptr)
+        : readFd_(readFd), writeFd_(writeFd), directRead_(directRead), ioEngine_(ioEngine)
     {
-        LOG(INFO) << "New spill read fd:" << readFd << ", write fd:" << writeFd;
+        VLOG(1) << "New spill read fd:" << readFd << ", write fd:" << writeFd;
     }
     ActiveSpillFile(const ActiveSpillFile &) = delete;
     ActiveSpillFile &operator=(const ActiveSpillFile &) = delete;
@@ -177,7 +205,9 @@ public:
      * @param[in] offset The offset in the file to read from.
      * @return Status of the call.
      */
-    Status Read(void *buffer, size_t count, off_t offset);
+    Status Read(void *buffer, size_t count, off_t offset, std::shared_ptr<SpillRecordState> record = nullptr);
+    Status ReadAlignedAsync(SpillIoBuffer buffer, size_t count, off_t offset,
+                            SpillIoEngine::CompletionCallback callback);
 
     /**
      * @brief Read data from file to RpcMessage.
@@ -186,7 +216,8 @@ public:
      * @param[out] messages The rpc messages that load the object data.
      * @return Status of the call.
      */
-    Status ReadToRpcMessage(size_t size, size_t offset, std::vector<RpcMessage> &messages);
+    Status ReadToRpcMessage(const std::string &tenantId, size_t size, size_t offset,
+                            std::vector<RpcMessage> &messages, std::shared_ptr<SpillRecordState> record = nullptr);
 
     /**
      * @brief Writes to file from the buffer provided.
@@ -196,11 +227,6 @@ public:
      * @return Status of the call.
      */
     Status Write(const void *buffer, size_t count, off_t offset);
-
-    /**
-     * @brief Sync data to disk.
-     * @return Status of the sync operation.
-     */
     Status Sync();
 
     /**
@@ -211,24 +237,51 @@ public:
 
     int GetReadFd() const;
 
+    bool IsDirectRead() const
+    {
+        return directRead_;
+    }
+
     int GetWriteFd() const;
 
     void CloseWriteFd();
 
+    void DisableIoEngine();
+
 private:
+    Status ReadDirect(void *buffer, size_t count, off_t offset, std::shared_ptr<uint8_t> owner,
+                      std::shared_ptr<SpillRecordState> record) const;
+
+    Status ValidateDirectRead(const void *buffer, size_t count, off_t offset) const;
+
     int readFd_;
     int writeFd_;
+    bool directRead_;
+    SpillIoEngine *const ioEngine_;
+    mutable std::atomic<bool> bypassEngine_{ false };
 };
 
 struct FileInfo {
     std::shared_ptr<ActiveSpillFile> file;
     size_t size;
     size_t holesSize;
+    uint32_t directoryId = 0;
+    uint64_t deferredReclaimBytes = 0;
+    uint64_t punchedBytes = 0;
     bool full = false;
     uint64_t asyncPending = 0;
+    uint64_t asyncReservations = 0;
     SpillFileType spillFileType;
     std::string path;
     std::unordered_set<std::string> objectKeys{};
+
+    void AddHole(size_t bytes)
+    {
+        holesSize += bytes;
+        if (spillFileType == SpillFileType::SMALL_OBJ_FILE && objectKeys.empty() && holesSize == size) {
+            full = true;
+        }
+    }
 };
 
 struct HoleFileInfo {
@@ -256,6 +309,26 @@ struct SpillAsyncIoStats {
     uint64_t failedBytes = 0;
     uint64_t batches = 0;
     uint64_t writeElapsedUs = 0;
+    uint64_t pwriteOps = 0;
+    uint64_t pwriteBytes = 0;
+    uint64_t queueWaitUs = 0;
+    uint64_t maxQueueWaitUs = 0;
+};
+
+struct SpillAsyncRuntimeSnapshot {
+    uint64_t managerReservations = 0;
+    uint64_t managerQueued = 0;
+    uint64_t managerOutstandingBytes = 0;
+    uint64_t managerBounceBytes = 0;
+    SpillIoEngineSnapshot ioEngine;
+
+    bool HasPendingWork() const
+    {
+        return managerReservations != 0 || managerQueued != 0 || managerOutstandingBytes != 0
+               || managerBounceBytes != 0 || ioEngine.pendingRead != 0 || ioEngine.pendingWrite != 0
+               || ioEngine.readInflight != 0 || ioEngine.writeInflight != 0 || ioEngine.completionPending != 0
+               || ioEngine.outstandingBytes != 0 || ioEngine.bounceBufferBytes != 0;
+    }
 };
 
 // Snapshot of spill IO counters, used for delta calculation in GetSpillIoStats.
@@ -328,6 +401,11 @@ public:
      */
     void Remove(const std::string &objectKey);
 
+    size_t LiveBytes() const
+    {
+        return liveBytes_;
+    }
+
     /**
      * @brief Copy object from spill buffer to shared memory.
      * @param[in] objectKey The ID of the object to be copied.
@@ -393,6 +471,7 @@ public:
     void CloneTo(SpillBuffer &buffer);
 
 private:
+    size_t liveBytes_ = 0;
     std::string data_;
     std::unordered_map<std::string, std::pair<size_t, size_t>> index_;
 };
@@ -402,8 +481,10 @@ public:
     // large object size threshold 1 MB
     static const size_t LARGE_OBJ_SIZE_THRESHOLD = 1024 * 1024;
 
-    SpillFileManager(uint32_t id, SpillIoCounters &spillIoCounters, SpillIoOptions asyncOptions = {})
-        : spillIoCounters_(spillIoCounters), id_(id), asyncOptions_(std::move(asyncOptions))
+    SpillFileManager(uint32_t id, SpillIoCounters &spillIoCounters, SpillIoOptions asyncOptions = {},
+                     uint64_t automaticSpillLimit = std::numeric_limits<uint64_t>::max())
+        : spillIoCounters_(spillIoCounters), id_(id), automaticSpillLimit_(automaticSpillLimit),
+          asyncOptions_(std::move(asyncOptions))
     {
     }
 
@@ -414,6 +495,7 @@ public:
      * @param[in] directory Directory to store the spill file.
      */
     Status Init(const std::string &directory);
+    Status Init(const std::vector<std::string> &directories);
 
     /**
      * @brief Spill the object to local disk.
@@ -434,17 +516,19 @@ public:
      */
     Status Spill(const std::string &objectKey, void *buffer, uint64_t size);
 
-    using AsyncWriteCallback = std::function<void(const Status &, const ObjectLocation &)>;
+    using AsyncWriteCallback = std::function<void(const Status &, std::shared_ptr<const ObjectLocation>)>;
 
     /**
      * @brief Reserve and enqueue an object for asynchronous spill writing.
      */
-    Status SubmitAsync(const std::string &objectKey, const void *buffer, uint64_t size, AsyncWriteCallback callback);
+    Status SubmitAsync(const std::string &objectKey, const void *buffer, uint64_t size, AsyncWriteCallback callback,
+                       uint64_t objectVersion = 0);
 
     /**
      * @brief Publish or discard a completed write after the caller validates the object version.
      */
-    Status FinishAsync(const std::string &objectKey, const ObjectLocation &location, bool publish);
+    Status FinishAsync(const std::string &objectKey, const ObjectLocation &location, bool publish,
+                       uint64_t *replacedSize = nullptr);
 
     /**
      * @brief Stop accepting requests, seal partial batches and drain the manager event loop.
@@ -454,6 +538,29 @@ public:
     std::string GetAsyncBackend() const;
 
     SpillAsyncIoStats GetAsyncIoStats() const;
+
+    SpillIoEngineSnapshot GetIoEngineSnapshot() const;
+
+    SpillAsyncRuntimeSnapshot GetAsyncRuntimeSnapshot() const;
+
+    size_t GetAsyncRequestCapacity() const
+    {
+        return asyncOptions_.mode == SpillIoMode::DIRECT_IO_URING ? asyncOptions_.queueCapacity : 0;
+    }
+
+    uint64_t GetAsyncRequestByteCapacity() const
+    {
+        if (asyncOptions_.mode != SpillIoMode::DIRECT_IO_URING || asyncOptions_.directAlignment == 0) {
+            return 0;
+        }
+        const uint64_t byteBudget = asyncOptions_.queueBytes;
+        const uint64_t alignment = asyncOptions_.directAlignment;
+        // PrepareAsyncWriteLayout pads only nonempty requests at or above directReadMinSize.
+        const uint64_t minPaddedSize = std::max<uint64_t>(1, asyncOptions_.directReadMinSize);
+        const uint64_t paddedRequests = std::min<uint64_t>(asyncOptions_.queueCapacity, byteBudget / minPaddedSize);
+        const uint64_t maxPadding = paddedRequests * (alignment - 1);
+        return std::max(byteBudget - std::min(byteBudget, maxPadding), byteBudget / alignment);
+    }
 
     /**
      * @brief Spill the small object.
@@ -472,7 +579,12 @@ public:
      * @param[in] offset The offset of the data to be loaded.
      * @return Status of the call.
      */
-    Status LoadFromDisk(const std::string &objectKey, void *buffer, size_t size, size_t offset = 0);
+    Status LoadFromDisk(const std::string &objectKey, void *buffer, size_t size, size_t offset = 0,
+                        ObjectLocation *corruptLocation = nullptr);
+    // An empty result delivers a verification exception using the caller's preallocated failure status.
+    using ReadCallback = std::function<void(std::optional<Status>)>;
+    Status LoadFromDiskAsync(const std::string &objectKey, void *buffer, size_t size, size_t offset,
+                             ReadCallback callback, ObjectLocation *corruptLocation = nullptr);
 
     /**
      * @brief Load the data from the file to the rpc messages.
@@ -483,7 +595,7 @@ public:
      * @return Status of the call.
      */
     Status LoadFromDisk(const std::string &objectKey, std::vector<RpcMessage> &messages, size_t size,
-                        size_t offset = 0);
+                        size_t offset = 0, ObjectLocation *corruptLocation = nullptr);
 
     /**
      * @brief Remove the spilled data from the file.
@@ -493,6 +605,8 @@ public:
      * @return Status of the call.
      */
     Status DeleteFromDisk(const std::string &objectKey, uint64_t &decSize, bool isEviction = false);
+
+    uint64_t InvalidateObjectLocation(const std::string &objectKey, const ObjectLocation *expected = nullptr);
 
     /**
      * @brief Get object location, for testing.
@@ -507,6 +621,14 @@ public:
      * @return Status of the call.
      */
     Status CompactFiles(float holeSizeRatioThreshold);
+
+#ifdef WITH_TESTS
+    size_t GetFileCountForTest(const std::string &tenantId)
+    {
+        std::shared_lock<SharedMutex> lock(fileInfoMutex_);
+        return tenant2FileInfo_.at(tenantId).size();
+    }
+#endif
 
     /**
      * file holes size ratio threshold 50%.
@@ -528,52 +650,115 @@ private:
         uint64_t size = 0;
         uint64_t waitLockElapsed = 0;
         uint64_t writeElapsed = 0;
-        uint64_t syncElapsed = 0;
+    };
+
+    class DiskReservation {
+    public:
+        DiskReservation() = default;
+        DiskReservation(const DiskReservation &) = delete;
+        DiskReservation &operator=(const DiskReservation &) = delete;
+        ~DiskReservation();
+        Status Reserve(uint64_t bytes, uint64_t automaticLimit);
+        void Refund(uint64_t bytes);
+        void Commit();
+
+    private:
+        uint64_t bytes_ = 0;
     };
 
     struct AsyncWriteRequest {
+        DiskReservation diskReservation;
         std::string objectKey;
         std::string tenantId;
         const uint8_t *buffer = nullptr;
         uint64_t size = 0;
+        uint64_t physicalSize = 0;
+        uint64_t bounceBytes = 0;
+        uint64_t objectVersion = 0;
+        uint32_t checksum = 0;
+        std::shared_ptr<uint8_t> bounceBuffer;
         ObjectLocation location;
         std::shared_ptr<ActiveSpillFile> file;
         AsyncWriteCallback callback;
+        std::shared_ptr<AsyncWriteRequest> nextAborted;
         std::chrono::steady_clock::time_point enqueueTime;
         bool writeCompleted = false;
+        bool ioFinished = false;
         bool callbackCompleted = false;
         bool direct = false;
     };
 
     using AsyncWriteBatch = std::vector<std::shared_ptr<AsyncWriteRequest>>;
-    using AsyncWriteProgress = std::unordered_map<AsyncWriteRequest *, uint64_t>;
+    struct AsyncBatchIoMetrics {
+        uint64_t successfulWrites = 0;
+        uint64_t pwriteOps = 0;
+        uint64_t pwriteBytes = 0;
+        uint64_t queueWaitUs = 0;
+        uint64_t maxQueueWaitUs = 0;
+    };
 
     Status InitAsyncBackend();
+    SpillIoEngineOptions MakeEngineOptions() const;
+    Status CopyVerifiedReadSnapshot(ObjectLocation &location, ActiveSpillFile &file, const uint8_t *data,
+                                    void *buffer, size_t size, size_t offset, Status result,
+                                    ObjectLocation *corruptLocation);
+    Status CreateBufferedWriteLocation(const std::string &tenantId, size_t size, SpillFileType spillFileType,
+                                       ObjectLocation &outLocation, std::shared_ptr<ActiveSpillFile> &file);
+    void RemoveEmptySpillFile(const std::string &objectKey, const ObjectLocation &loc, FileInfo &fileInfo,
+                              std::unordered_map<std::string, FileInfo> &fileInfoMap);
+    void PunchRetiredExtent(const std::string &tenantId, const std::string &objectKey, const ObjectLocation &location);
+    void SealSpillFile(const std::string &tenantId, FileInfo &info);
+    std::unique_lock<SharedMutex> LockForWriteSelection();
+    Status SelectWriteDirectory(size_t bytes, uint32_t &id);
+    struct AsyncWriteFiles {
+        std::vector<FileInfo *> active;
+        std::vector<FileInfo *> standby;
+    };
+    Status AddAsyncWriteFile(const std::string &tenantId, size_t bytes, bool direct, std::vector<FileInfo *> &index,
+                             bool standby = false);
+    Status SelectAsyncWriteFile(const std::string &tenantId, size_t bytes, bool direct, size_t keyHash,
+                                FileInfo *&selected);
+    Status ProbeDirectIo(const std::string &directory);
     void AsyncIoLoop();
     bool IsAsyncDrained() const;
+
     AsyncWriteBatch TakeAsyncBatch();
     std::shared_ptr<AsyncWriteRequest> BuildAsyncWriteRequest(const std::string &objectKey, const void *buffer,
-                                                             uint64_t size, AsyncWriteCallback callback) const;
+                                                              uint64_t size, AsyncWriteCallback callback,
+                                                              uint64_t objectVersion) const;
     Status ReserveAsyncCapacity(const std::shared_ptr<AsyncWriteRequest> &request);
+    Status CreateWriteSnapshot(const std::shared_ptr<AsyncWriteRequest> &request);
+    Status PrepareAsyncWriteLayout(const std::shared_ptr<AsyncWriteRequest> &request);
+    Status PinReadFile(const std::string &objectKey, std::shared_lock<SharedMutex> &lock,
+                       ObjectLocation &location, std::shared_ptr<ActiveSpillFile> &file,
+                       std::shared_ptr<SpillReadLease> &lease);
+    Status ReopenReadFile(const std::string &objectKey, ObjectLocation &location,
+                          std::shared_ptr<ActiveSpillFile> &file, std::shared_ptr<SpillReadLease> &lease);
+    void RollbackUnsubmittedWrite(const std::shared_ptr<AsyncWriteRequest> &request);
+    Status EnqueueReservedWrite(const std::shared_ptr<AsyncWriteRequest> &request);
     Status ReserveAsyncLocation(const std::shared_ptr<AsyncWriteRequest> &request);
+    Status PublishAsyncLocation(const AsyncWriteRequest &request, uint64_t *replacedSize);
     void RollbackAsyncCapacity(const std::shared_ptr<AsyncWriteRequest> &request);
-    Status WriteBatchWithIoUring(const AsyncWriteBatch &batch, double &writeUs);
-    Status WriteBatchBuffered(const AsyncWriteBatch &batch, double &writeUs);
-    Status SubmitIoUringWave(const AsyncWriteBatch &batch, AsyncWriteProgress &written, uint32_t &submitted);
-    Status WaitIoUringCompletion(SpillIoUring::Completion &completion,
-                                 std::chrono::steady_clock::time_point deadline);
-    Status ApplyIoUringCompletion(const SpillIoUring::Completion &completion, AsyncWriteProgress &written,
-                                  size_t &complete);
-    Status WaitIoUringWave(uint32_t submitted, AsyncWriteProgress &written, size_t &complete);
+    Status WriteBatchBuffered(const AsyncWriteBatch &batch, double &writeUs, AsyncBatchIoMetrics &metrics);
     void ProcessAsyncBatch(const AsyncWriteBatch &batch);
-    void CompleteAsyncBatch(const AsyncWriteBatch &batch, const Status &rc, double writeUs);
-    void UpdateAsyncBatchStats(const AsyncWriteBatch &batch, const Status &rc, double writeUs, uint64_t bytes);
-    void FinalizeAsyncBatchFile(const AsyncWriteBatch &batch);
-    void InvokeAsyncCallbacks(const AsyncWriteBatch &batch, const Status &rc);
+    template <typename Batch>
+    void CompleteAsyncBatch(const Batch &batch, const Status &rc, double writeUs,
+                            const AsyncBatchIoMetrics &metrics);
+    template <typename Batch>
+    void UpdateAsyncBatchStats(const Batch &batch, const Status &rc, double writeUs, uint64_t bytes,
+                               const AsyncBatchIoMetrics &metrics);
+    template <typename Batch>
+    void FinalizeAsyncBatchFile(const Batch &batch);
+    template <typename Batch>
+    void InvokeAsyncCallbacks(const Batch &batch, const Status &rc);
+    static void DeliverAsyncCallback(const std::shared_ptr<AsyncWriteRequest> &request, const Status &rc);
+    void CompleteEngineWrite(const std::shared_ptr<AsyncWriteRequest> &request, const Status &rc);
+    bool SwitchToDirectPwrite();
     void LogAsyncIoStats(bool force);
     Status CreateAsyncSpillFile(const std::string &directory, bool direct, std::string &path,
                                 std::shared_ptr<ActiveSpillFile> &file);
-    Status FindBestAsyncWriteFile(const std::string &tenantId, size_t size, bool direct, ObjectLocation &location,
+    Status FindBestAsyncWriteFile(const std::string &objectKey, const std::string &tenantId, size_t logicalSize,
+                                  size_t physicalSize, bool direct, ObjectLocation &location,
                                   std::shared_ptr<ActiveSpillFile> &file);
     void FinalizeAsyncFileIfIdle(FileInfo &info, uint64_t requiredFds = 0);
     bool IsAsyncStopping() const;
@@ -595,8 +780,8 @@ private:
      * @param[out] outLocation The location of the file to write.
      * @return Status of the call.
      */
-    Status FindBestWriteFile(const std::string &tenantId, size_t size, ObjectLocation &outLocation,
-                             std::shared_ptr<ActiveSpillFile> &file);
+    Status FindBestWriteFile(const std::string &tenantId, size_t size, SpillFileType spillFileType,
+                             ObjectLocation &outLocation, std::shared_ptr<ActiveSpillFile> &file);
 
     /**
      * @brief Write file to spill dir.
@@ -615,7 +800,6 @@ private:
      * @return Status of the call.
      */
     Status GetObjectFileLocation(const std::string &objectKey, ObjectLocation &loc);
-
     /**
      * @brief Get a FileInfo in FileInfoMap, just return a pointer, no memory copy.
      * @param[in] objectKey The ID of the object need get.
@@ -625,16 +809,9 @@ private:
      */
     Status GetFileInfoPtr(const std::string &objectKey, const std::string &path, FileInfo *&outFileInfo);
 
-    /**
-     * @brief Get a FileInfo used for read, if old file descriptor in FileInfo closed, reopen and get a new one.
-     * @param[in] objectKey The ID of the object need get.
-     * @param[in] path The path of spill file.
-     * @param[out] fileInfo The returned file info.
-     * @param[out] isReopen Indicates whether opened a new FD.
-     * @return Status of the call.
-     */
-    Status GetFileInfoAndReopenFile(const std::string &objectKey, const std::string &path, FileInfo *&outFileInfo,
-                                    bool &isReopen);
+    // Called under the exclusive file info lock. Only cache a newly opened handle below the FD limit.
+    Status GetOrOpenReadFile(const std::string &objectKey, const std::string &path,
+                             std::shared_ptr<ActiveSpillFile> &file);
 
     /**
      * @brief Close the spill file if the number of open files is greater than the threshold.
@@ -668,6 +845,14 @@ private:
      * @param[in] holeSizeRatioThreshold The holes size ratio threshold.
      * @param[out] holeFileArray The hole file array {holeSizeRatio, spillFilename, FileInfo*} that will be compacted.
      */
+    struct RetiredFile {
+        std::string path;
+        uint64_t bytes;
+        std::weak_ptr<ActiveSpillFile> file;
+    };
+    // Owned by the compaction thread after the old path is no longer selectable.
+    std::vector<RetiredFile> retiredFiles_;
+    void RetryRetiredFiles();
     void GetHoleFiles(float holeSizeRatioThreshold, std::vector<HoleFileInfo> &holeFileArray);
 
     /**
@@ -727,8 +912,9 @@ private:
      * @param[in] readFileFunc The ready file function
      * @return Status
      */
-    template <typename F1, typename F2>
-    Status LoadFromDiskImpl(const std::string &objectKey, size_t readSize, F1 &&readBufferFunc, F2 &&readFileFunc)
+    template <typename F1, typename F2, typename F3>
+    Status LoadFromDiskImpl(const std::string &objectKey, size_t readSize, F1 &&readBufferFunc, F2 &&readFileFunc,
+                            F3 &&verifyChecksumFunc, ObjectLocation *corruptLocation)
     {
         std::shared_lock<SharedMutex> rLock(fileInfoMutex_);
         uint64_t size = 0;
@@ -741,35 +927,40 @@ private:
         PerfPoint p(PerfKey::WORKER_SPILL_READ_FILE);
         FileInfo *fileInfo;
         std::shared_ptr<ActiveSpillFile> file;
-        bool isReopen = false;
+        std::optional<SpillReadLease> lease;
         RETURN_IF_NOT_OK(GetFileInfoPtr(objectKey, loc.path, fileInfo));
         if (fileInfo->file != nullptr) {
             file = fileInfo->file;
+            lease.emplace(loc.record);
             rLock.unlock();
         } else {
             rLock.unlock();
             std::lock_guard<SharedMutex> wLock(fileInfoMutex_);
             RETURN_IF_NOT_OK(GetObjectFileLocation(objectKey, loc));
             RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-                GetFileInfoAndReopenFile(objectKey, loc.path, fileInfo, isReopen),
+                GetOrOpenReadFile(objectKey, loc.path, file),
                 FormatString("Get fileInfo failed, objectKey: %s, path: %s", objectKey, loc.path));
-            file = fileInfo->file;
+            lease.emplace(loc.record);
         }
-        Timer timer;
-        Status rc = readFileFunc(file, loc.offset, loc.size);
+        constexpr double microsecondsPerMillisecond = 1000.0;
+        const auto readStartUs = FLAGS_v >= 1 ? GetSteadyClockTimeStampUs() : 0;
+        Status rc = readFileFunc(file, loc);
+        if (rc.IsOk() && loc.checksumValid) {
+            rc = verifyChecksumFunc(loc);
+            if (rc.IsError()) {
+                if (corruptLocation != nullptr) {
+                    *corruptLocation = loc;
+                }
+                DiagnoseChecksumFailure(loc, *file);
+            }
+        }
         if (rc.IsOk()) {
             spillIoCounters_.spillOutCount.fetch_add(1, std::memory_order_relaxed);
             spillIoCounters_.spillOutBytes.fetch_add(readSize, std::memory_order_relaxed);
         }
-        LOG(INFO) << FormatString("Id: %d, Read object [%s], fd: %d, path: %s, offset: %ld, size: %ld, cost: %fms", id_,
-                                  objectKey, file->GetFd(), loc.path, loc.offset, loc.size, timer.ElapsedMilliSecond());
-        if (isReopen && FdCountExceedLimit()) {
-            std::lock_guard<SharedMutex> wLock(fileInfoMutex_);
-            Status status = GetFileInfoPtr(objectKey, loc.path, fileInfo);
-            if (status.IsOk()) {
-                CloseFileIfExceedLimit(fileInfo);
-            }
-        }
+        VLOG(1) << FormatString("Id: %d, Read object [%s], fd: %d, path: %s, offset: %ld, size: %ld, cost: %fms", id_,
+                                objectKey, file->GetFd(), loc.path, loc.offset, loc.size,
+                                (GetSteadyClockTimeStampUs() - readStartUs) / microsecondsPerMillisecond);
         return rc;
     }
 
@@ -779,6 +970,12 @@ private:
      */
     void DisableReadAheadIfNeed(int fd);
 
+    void DiagnoseChecksumFailure(const ObjectLocation &location, const ActiveSpillFile &file) noexcept;
+    Status AllocateReadSnapshot(uint64_t size, std::shared_ptr<uint8_t> &snapshot);
+
+    std::atomic<bool> checksumDiagnosticReported_{ false };
+    SpillReadBufferPool readSnapshots_;
+
     // Worker-owned counters. The WorkerOcSpill owner outlives all file managers.
     SpillIoCounters &spillIoCounters_;
 
@@ -787,7 +984,8 @@ private:
 
     // fallocate task queue, {objectKey, Location}
     std::vector<std::pair<std::string, ObjectLocation>> fallocateQueue_;
-    // mutex for fallocateQueue_;
+    std::shared_ptr<AsyncWriteRequest> abortedRequests_;
+    // Protects both retirement queues.
     SharedMutex fallocateQueueMutex_;
 
     // Directories that to save the spilled file.
@@ -795,12 +993,19 @@ private:
     // Each string is under the format <fileURL>/<prefix> followed by a UUID
     // E.g. "/tmp/file/path/spill" which generate a series files as the following:
     // "/tmp/file/path/spill758b73e5-e3a7-4fd6-9044-77651bf79962"
-    std::string spillDir_;
+    std::vector<uint64_t> directoryFreeBytes_;  // Per-selection snapshot protected by fileInfoMutex_.
+    size_t nextDirectory_ = 0;
+    bool dedicatedLargeFiles_ = false;
+    std::vector<std::string> spillDirs_;
 
     SharedMutex fileInfoMutex_;
 
     // tenant ID -> file info map
     std::unordered_map<std::string, std::unordered_map<std::string, FileInfo>> tenant2FileInfo_;
+
+    // Protected by fileInfoMutex_. Map elements survive rehash and leave the active index before file retirement.
+    std::unordered_map<std::string, AsyncWriteFiles> directWriteFiles_;
+    std::unordered_map<std::string, AsyncWriteFiles> bufferedWriteFiles_;
 
     // Record the spilled location of each object.
     std::unordered_map<std::string, ObjectLocation> objLocations_;  // {objectKey: spilledLocation}
@@ -808,9 +1013,10 @@ private:
     SpillBuffer buffer_;
     size_t sizeThreshold_ = 10 * 1024;
     uint32_t id_;
+    const uint64_t automaticSpillLimit_;
 
     SpillIoOptions asyncOptions_;
-    std::unique_ptr<SpillIoUring> ioUring_;
+    std::unique_ptr<SpillIoEngine> ioEngine_;
     std::string asyncBackend_ = "buffered";
     std::thread asyncIoThread_;
     mutable std::mutex asyncMutex_;
@@ -818,6 +1024,7 @@ private:
     std::deque<std::shared_ptr<AsyncWriteRequest>> asyncQueue_;
     std::unordered_map<std::string, std::shared_ptr<AsyncWriteRequest>> asyncReservations_;
     uint64_t asyncOutstandingBytes_ = 0;
+    uint64_t asyncBounceBytes_ = 0;
     SpillAsyncIoStats asyncIoStats_;
     std::chrono::steady_clock::time_point asyncLastReportTime_;
     uint64_t asyncLastReportedOps_ = 0;
@@ -851,7 +1058,7 @@ public:
                  bool evictable = false);
 
     Status SubmitAsync(const std::string &objectKey, const void *buffer, size_t size,
-                       SpillFileManager::AsyncWriteCallback callback);
+                       SpillFileManager::AsyncWriteCallback callback, uint64_t objectVersion = 0);
 
     Status FinishAsync(const std::string &objectKey, const ObjectLocation &location, bool publish,
                        bool evictable = false);
@@ -959,7 +1166,7 @@ public:
      * @param[in] size The size of object need to spill.
      * @return True if spill space is exceed the specified ratio.
      */
-    bool IsSpaceExceed(double ratio, size_t size);
+    bool IsSpaceExceed(double ratio, size_t size, const std::atomic<size_t> *queued = nullptr);
 
     /**
      * @brief Check whether the spill space exceed lower watermark.
@@ -1017,6 +1224,16 @@ public:
     std::string GetSpillIoStats();
 
     /**
+     * @brief Get the process-wide bound for prepared direct spill requests.
+     * @return Zero for buffered mode; otherwise the sum of all manager queue capacities.
+     */
+    size_t GetAsyncRequestCapacity() const;
+
+    uint64_t GetAsyncRequestByteCapacity() const;
+
+    SpillAsyncRuntimeSnapshot GetAsyncRuntimeSnapshot() const;
+
+    /**
      * @brief Get the size of the spill limit.
      * @note   FlagS_spill_size_limit=0 means spill_size_limit is 95% of the initial disk space
      * @return  uint64_t - The size of the spill limit.
@@ -1051,11 +1268,15 @@ private:
      * @return Index of fileMgr_.
      */
     size_t GetMgrIndex(const std::string &objectKey);
+    void InvalidateFailedRead(const std::string &objectKey, size_t mgrIndex, const ObjectLocation &location);
 
     /**
      * @brief Compact the spill file.
      */
     void Compact();
+
+    Status PrepareSpillDirectories(const std::vector<std::string> &configuredDirectories,
+                                   std::vector<std::string> &realSpillDirectories);
 
     // The flag whether to stop compaction
     std::atomic<bool> stopCompaction_{ false };
@@ -1072,6 +1293,15 @@ private:
 
     // Pointer to the SpillFileManager instance.
     std::vector<std::unique_ptr<SpillFileManager>> fileMgr_;
+    static constexpr size_t LOCATION_MUTATION_SHARDS = 256;
+    struct MutationShard {
+        std::unique_lock<std::mutex> LockKey(const std::string &key);
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::unordered_set<std::string> writing;
+    };
+    MutationShard &MutationShardFor(const std::string &key);
+    std::array<MutationShard, LOCATION_MUTATION_SHARDS> mutationShards_;
     // The size of all active spilled object data that has not been deleted from file and is still in use
     std::atomic<uint64_t> totalActiveSpilledSize_{ 0 };
 

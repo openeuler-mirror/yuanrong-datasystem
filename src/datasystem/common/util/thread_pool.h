@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -120,6 +121,24 @@ public:
         static_assert(std::is_void<RetType>::value, "Return value type must be void!");
         Enqueue(Task(std::move(task)), &enqueued);
         proceedCV_.notify_one();
+    }
+
+    // Returns false on shutdown or a full queue. Ownership transfers as soon as the task enters the pool queue.
+    bool ExecuteIfRunning(std::function<void()> task,
+                          size_t maxQueuedTasks = std::numeric_limits<size_t>::max())
+    {
+        WarnIfNeed();
+        {
+            std::unique_lock<std::mutex> lock(mtx_);
+            if (shutDown_ || taskQ_.size() >= maxQueuedTasks) {
+                return false;
+            }
+            TryToAddThreadIfNeeded(1);
+            taskQ_.emplace(std::move(task));
+            UpdateMaxAtomic(maxWaitingInPeriod_, taskQ_.size());
+        }
+        proceedCV_.notify_one();
+        return true;
     }
 
     template <class F, class... Args>
@@ -252,7 +271,7 @@ __attribute__((no_sanitize("thread")))
     /**
      * @brief Try to add thread if needed, will ignore error if threads resource is not enough.
      */
-    void TryToAddThreadIfNeeded();
+    void TryToAddThreadIfNeeded(size_t incoming = 0);
 
     /**
      * @brief Join and erase unused thread in workers_

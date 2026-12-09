@@ -47,7 +47,7 @@
 #include "datasystem/worker/object_cache/data_migrator/strategy/node_selector.h"
 #include "datasystem/worker/object_cache/rebalance_candidate_provider.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/rebalance_executor.h"
 #include "eviction_manager_common.h"
 #include "ut/common.h"

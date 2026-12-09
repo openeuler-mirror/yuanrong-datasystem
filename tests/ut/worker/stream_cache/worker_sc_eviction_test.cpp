@@ -20,7 +20,7 @@
 #include "datasystem/common/constants.h"
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/stream_cache/worker_sc_allocate_memory.h"
 
 using namespace datasystem::object_cache;

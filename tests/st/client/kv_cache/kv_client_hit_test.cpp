@@ -17,6 +17,8 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
+#include <functional>
+#include <future>
 #include <string>
 #include <thread>
 #include <vector>
@@ -160,6 +162,90 @@ TEST_F(KVClientHitTest, DiskHit)
     // make sure the print of resource log finish
     sleep(logInterval);
     DS_ASSERT_OK(StrInResLog(0, "hit_info:0/1/0/0/0"));
+}
+
+class KVClientSpillEngineTest : public KVClientHitTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientHitTest::SetClusterSetupOptions(opts);
+        opts.numWorkers = 1;
+        opts.numOBS = 0;
+        opts.workerGflagParams += " -shared_memory_size_mb=16 -arena_per_tenant=1 -spill_io_mode=direct_io_uring";
+    }
+};
+
+TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
+{
+    constexpr char workerLog[] = "datasystem_worker.INFO.log";
+    if (StrInWorkerLog(0, workerLog, "manager=0 io_uring unavailable").IsOk()) {
+        GTEST_SKIP() << "Worker could not initialize io_uring";
+    }
+    constexpr size_t clientsCount = 2;
+    constexpr size_t managerCount = 4;
+    for (size_t i = 0; i < managerCount; ++i) {
+        DS_ASSERT_OK(StrInWorkerLog(0, workerLog, "manager=" + std::to_string(i) + " backend=direct_io_uring "));
+    }
+    constexpr size_t recordSize = 128 * 1024;
+    std::vector<std::shared_ptr<KVClient>> clients(clientsCount);
+    std::vector<std::string> keys;
+    for (size_t i = 0; keys.size() < clientsCount; ++i) {
+        std::string key = "independent_cold_" + std::to_string(i);
+        if (std::hash<std::string>{}(key) % managerCount == 0) {
+            keys.emplace_back(std::move(key));
+        }
+    }
+    std::vector<std::string> expected;
+    for (size_t i = 0; i < clientsCount; ++i) {
+        InitTestKVClient(0, clients[i], [](ConnectOptions &options) { options.enableLocalCache = true; });
+        expected.emplace_back(recordSize, static_cast<char>('A' + i));
+        DS_ASSERT_OK(clients[i]->Set(keys[i], expected[i]));
+    }
+    constexpr size_t fillerCount = 64;
+    const std::string filler(1024 * 1024, 'z');
+    for (size_t i = 0; i < fillerCount; ++i) {
+        DS_ASSERT_OK(clients[0]->Set("cold_filler_" + std::to_string(i), filler));
+    }
+    for (size_t i = 0; i < fillerCount; ++i) {
+        DS_ASSERT_OK(clients[0]->Del("cold_filler_" + std::to_string(i)));
+    }
+
+    constexpr char prepareRead[] = "worker.Spill.IoUringReadError";
+    constexpr char enqueue[] = "SpillIoEngine.EnqueueRead.afterAdmission";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, enqueue, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "worker.Spill.readQdWindow", "call(1,2)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, prepareRead, "1*pause()"));
+    std::vector<std::string> values(clientsCount);
+    std::vector<std::future<Status>> reads;
+    for (size_t i = 0; i < clientsCount; ++i) {
+        reads.emplace_back(std::async(std::launch::async, [&, i] { return clients[i]->Get(keys[i], values[i]); }));
+    }
+    // Hold the ring's first read SQE until both clients have reached the queue.
+    uint64_t enqueued = 0;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        if (cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, enqueued).IsError()) {
+            break;
+        }
+        if (enqueued == clientsCount) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    } while (std::chrono::steady_clock::now() < deadline);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, prepareRead));
+    ASSERT_EQ(enqueued, clientsCount);
+    for (auto &read : reads) {
+        DS_ASSERT_OK(read.get());
+    }
+    ASSERT_EQ(values, expected);
+    DS_ASSERT_OK(StrInWorkerLog(0, workerLog, "submitted_inflight=2"));
+    for (size_t i = 0; i < clientsCount; ++i) {
+        DS_ASSERT_OK(clients[i]->Get(keys[i], values[i]));
+    }
+    EXPECT_EQ(values, expected);
+    uint64_t totalDiskReads = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, totalDiskReads));
+    EXPECT_EQ(totalDiskReads, enqueued);
 }
 
 TEST_F(KVClientHitTest, L2Hit)

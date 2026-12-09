@@ -96,6 +96,7 @@
 #include "datasystem/worker/object_cache/worker_worker_oc_service_impl.h"
 #undef private
 #include "datasystem/worker/object_cache/master_worker_oc_service_impl.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 
 using namespace ::testing;
 
@@ -1739,6 +1740,53 @@ std::string ExpectedHitInfoWithDelta(const std::string &before, size_t field, lo
     return out;
 }
 }  // namespace
+
+TEST_F(WorkerOcServiceImplTest, BatchRemoteGetDiscardsFailedSpillPayload)
+{
+    BatchGetObjectRemoteReqPb req;
+    for (const std::string key : { "bad", "one", "two" }) {
+        AddObject(key, 1, key.size());
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        DS_ASSERT_OK(entry->WLock());
+        (*entry)->stateInfo.SetSpillState(true);
+        entry->WUnlock();
+        auto *subReq = req.add_requests();
+        subReq->set_object_key(key);
+        subReq->set_data_size(key.size());
+        subReq->set_read_size(key.size());
+        subReq->set_try_lock(true);
+    }
+    using GetMessages = Status (WorkerOcSpill::*)(const std::string &, std::vector<RpcMessage> &, size_t, size_t);
+    auto getSpillMessages = static_cast<GetMessages>(&WorkerOcSpill::Get);
+    BINEXPECT_CALL(getSpillMessages, (_, _, _, _))
+        .WillRepeatedly([](const std::string &key, std::vector<RpcMessage> &messages, size_t, size_t) {
+            RETURN_IF_NOT_OK(messages.emplace_back().CopyString(key));
+            return key == "bad" ? Status(K_IO_ERROR, "injected spill read error") : Status::OK();
+        });
+    WorkerWorkerOCServiceImpl remoteService(
+        impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
+        []() { return cluster::ControlBackendObservation{}; });
+    const bool savedFallback = FLAGS_enable_transport_fallback;
+    Raii restore([savedFallback] { FLAGS_enable_transport_fallback = savedFallback; });
+    ScopedRequestContext requestContext;
+    for (bool fallback : { false, true }) {
+        SCOPED_TRACE(fallback);
+        FLAGS_enable_transport_fallback = fallback;
+        auto serverApi = std::make_shared<TestBatchGetObjectRemoteServerApi>(req);
+        DS_ASSERT_OK(remoteService.BatchGetObjectRemote(serverApi));
+        const auto &rsp = serverApi->Response();
+        ASSERT_EQ(rsp.responses_size(), 3);
+        EXPECT_EQ(rsp.responses(0).error().error_code(), K_IO_ERROR);
+        EXPECT_THAT(rsp.responses(0).error().error_msg(), HasSubstr("injected spill read error"));
+        EXPECT_EQ(rsp.responses(1).error().error_code(), K_OK);
+        EXPECT_EQ(rsp.responses(2).error().error_code(), K_OK);
+        const auto &payload = serverApi->Payload();
+        ASSERT_EQ(payload.size(), 2u);
+        EXPECT_EQ(std::string(static_cast<const char *>(payload[0].Data()), payload[0].Size()), "one");
+        EXPECT_EQ(std::string(static_cast<const char *>(payload[1].Data()), payload[1].Size()), "two");
+    }
+}
 
 TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchRemoteGetHitCommitsOnceAfterDelivery)
 {

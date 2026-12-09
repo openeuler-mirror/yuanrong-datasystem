@@ -13,8 +13,9 @@ set(WORKER_OC_SRCS
         worker_oc_eviction_manager.cpp
         worker_oc_eviction_policy.cpp
         eviction_strategy.cpp
-        worker_oc_spill.cpp
-        spill_io_uring.cpp
+        spill/worker_oc_spill.cpp
+        spill/spill_io_uring.cpp
+        spill/spill_io_engine.cpp
         obj_cache_shm_unit.cpp
         async_send_manager.cpp
         async_update_location_manager.cpp

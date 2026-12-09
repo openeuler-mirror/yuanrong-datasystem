@@ -1490,12 +1490,16 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 
 #### Spill相关配置
 
+单目录可保留原路径，例如 `--spill_directory /data/ssd1`。多目录用逗号分隔，例如 `--spill_directory /data/ssd1,/data/ssd2`。
+
+##### 常规配置
+
 | 配置项 | 类型 | 默认值 | 是否支持动态修改 | 描述 |
 |-----|------|---------|-----|-------------|
-| spill_directory | string | `""` | 否 | 配置缓存溢出功能的本地磁盘路径，为空表示禁用缓存溢出功能。当配置该路径后，溢出的缓存数据将保存在该路径下的 `datasystem_spill_data` 目录下 |
+| spill_directory | string | `""` | 否 | 本地 Spill 目录。支持单个路径或逗号分隔的多个路径，留空关闭本地 Spill。文件写入各路径下的 `datasystem_spill_data` 子目录 |
 | spill_size_limit | int | `0` | 是 | 配置缓存溢出的最大容量（以字节为单位） |
-| spill_thread_num | int | `8` | 否 | 表示溢出数据写文件的最大并行度，线程数越多会消耗越多的CPU和I/O资源 |
-| spill_io_mode | string | `"buffered"` | 否 | Spill写盘模式。`buffered`使用缓冲I/O；`direct_io_uring`使用异步Direct I/O，不能直接使用Direct I/O的对象会自动回退到缓冲I/O |
+| spill_thread_num | int | `8` | 否 | 每个 Worker 用来准备驱逐对象写盘的后台线程数。 |
+| spill_io_mode | string | `"buffered"` | 否 | 选择对象写入本地磁盘的方式。默认 `buffered` 使用操作系统的文件缓存。选择 `direct_io_uring` 时，Worker 会尝试绕过文件缓存，异步写入 64 KiB 至 64 MiB 的对象。此范围外的对象仍使用文件缓存。 |
 | spill_file_max_size_mb | int | `200` | 是 | 单个溢出文件的最大大小（以MB为单位）；对于小于此值的对象，会聚合存储于同一个文件中；对于超过此值的对象，将以单个对象单独存为一个文件 |
 | spill_file_open_limit | int | `512` | 是 | 溢出文件的最大打开文件描述符数量。若已打开文件数超过此值，系统将临时关闭部分文件以防止超出系统最大限制。在系统资源有限的情况下，应适当调低此数值 |
 | spill_enable_readahead | bool | `true` | 否 | 是否启用磁盘预读功能。禁用预读可减少内部 oversized 分范围读的额外读放大 |
@@ -1504,6 +1508,13 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 | eviction_low_watermark_ratio | double | `0.8` | 否 | 内存占用率低水位（比例 0.0-1.0），后台驱逐运行直至占用率降至该比例及以下。有效范围 0.01-0.99，须小于 eviction_high_watermark_ratio |
 | spill_high_watermark_ratio | double | `0.8` | 否 | Spill 目录占用率高水位（相对 spill_size_limit 的比例 0.0-1.0）。有效范围 0.02-1.0，须大于 spill_low_watermark_ratio |
 | spill_low_watermark_ratio | double | `0.6` | 否 | Spill 目录占用率低水位（相对 spill_size_limit 的比例 0.0-1.0）。有效范围 0.01-0.99，须小于 spill_high_watermark_ratio |
+
+
+##### I/O 队列与内存预算
+
+启用本地 Spill 后，每个 Worker 固定创建 4 个 Spill 文件管理器。按配置顺序从 0 给目录编号，第 i 个目录分给编号为 `i % 4` 的管理器。少于 4 个目录时，剩余管理器从首个目录起循环复用。例如配置两个目录时，管理器 0 和 2 使用第一个，1 和 3 使用第二个。缓冲 I/O 优先复用可写文件。管理器分到多个目录时，新建文件会在这些目录间轮转，并跳过剩余空间不足以容纳本次写入的目录。
+
+在 `direct_io_uring` 模式下，每个管理器成功初始化时各有一个 ring。每个引擎使用一个完成处理线程，队列深度固定为 48，排队及在途请求总数上限为 192，字节预算为 24 MiB。单个请求超过该预算时，须等其他请求全部完成后才能进入队列。有读请求时为读取预留 8 个槽位。每个引擎对应的写快照池、读快照池和临时对齐缓冲池各有 64 MiB 预算。
 
 #### Memory Rebalance相关配置
 

@@ -153,7 +153,7 @@
     },
     "spill_directory": {
         "value": "",
-        "description": "The path and file name prefix of the spilling, empty means spill disabled."
+        "description": "Local spill directories. Specify one path or a comma-separated list. An empty value disables local spilling."
     },
     "spill_size_limit": {
         "value": 0,
@@ -161,7 +161,7 @@
     },
     "spill_thread_num": {
         "value": "8",
-        "description": "Fixed at Worker startup. It controls spill preparation threads and SpillFileManager instances; more threads consume more CPU and I/O resources."
+        "description": "Fixed at Worker startup. It controls spill preparation threads only."
     },
     "spill_io_mode": {
         "value": "buffered",

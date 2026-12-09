@@ -49,6 +49,7 @@
 #include "datasystem/cluster/runtime/topology_snapshot_state.h"
 #include "datasystem/common/object_cache/safe_table.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/util/request_context.h"
 #include "datasystem/master/object_cache/store/object_meta_store.h"
 #include "datasystem/object/buffer.h"
 #include "datasystem/worker/object_cache/async_send_manager.h"
@@ -56,7 +57,7 @@
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
 #include "datasystem/worker/object_cache/worker_oc_service_impl.h"
-#include "datasystem/worker/object_cache/worker_oc_spill.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
 #include "eviction_manager_common.h"
 #include "test_metadata_route.h"
@@ -472,22 +473,32 @@ public:
     // Fixture method (not TEST_F body) so the friend declaration covers private-member access.
     void TestReleaseSpillFuturesCountsOnlyReleasedFutures()
     {
-        std::unique_ptr<WorkerOcEvictionManager> uniqueManager;
-        std::shared_ptr<ObjectGlobalRefTable<ClientKey>> globalRefs;
-        InitEvictionManager(uniqueManager, globalRefs);
-        std::shared_ptr<WorkerOcEvictionManager> manager(std::move(uniqueManager));
-        std::unordered_map<std::string, WorkerOcEvictionManager::SpillTask> spillTasks;
-        WorkerOcEvictionManager::EvictionRetryList failedIds;
-        spillTasks.emplace("released", MakeSpillTask("released", 40, Status::OK(), true));
-        // OK without a local release is the shape of the "object gone or changed" no-op paths: the
-        // future resolves but no byte returns to the arena.
-        spillTasks.emplace("ok-not-released", MakeSpillTask("ok-not-released", 30, Status::OK(), false));
-        spillTasks.emplace("failed", MakeSpillTask("failed", 20, Status(K_RUNTIME_ERROR, "spill failed"), false));
-
-        auto reclaim = manager->ReleaseSpillFutures(spillTasks, failedIds, true);
-        EXPECT_EQ(reclaim.resolvedSize, 90U);
-        EXPECT_EQ(reclaim.freedSize, 40U);
-        ASSERT_EQ(failedIds.size(), 1U);
+        for (bool asyncQueue : { false, true }) {
+            std::unique_ptr<WorkerOcEvictionManager> uniqueManager;
+            std::shared_ptr<ObjectGlobalRefTable<ClientKey>> globalRefs;
+            InitEvictionManager(uniqueManager, globalRefs);
+            std::shared_ptr<WorkerOcEvictionManager> manager(std::move(uniqueManager));
+            std::unordered_map<std::string, WorkerOcEvictionManager::SpillTask> spillTasks;
+            WorkerOcEvictionManager::EvictionRetryList failedIds;
+            spillTasks.emplace("released", MakeSpillTask("released", 40, Status::OK(), true));
+            spillTasks.emplace("ok-not-released", MakeSpillTask("ok-not-released", 30, Status::OK(), false));
+            spillTasks.emplace("failed", MakeSpillTask("failed", 20, Status(K_RUNTIME_ERROR, "spill failed"), false));
+            auto queue = asyncQueue ? std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>() : nullptr;
+            if (queue != nullptr) {
+                for (auto &item : spillTasks) {
+                    item.second.context = std::make_shared<WorkerOcEvictionManager::AsyncSpillContext>();
+                    item.second.context->objectKey = item.first;
+                    item.second.context->readyNode.emplace_back(item.second.context);
+                    queue->Push(item.second.context);
+                }
+            }
+            auto reclaim = manager->ReleaseSpillFutures(spillTasks, failedIds, queue,
+                                                         WorkerOcEvictionManager::SpillReleaseMode::DRAIN);
+            EXPECT_EQ(reclaim.resolvedSize, 90U);
+            EXPECT_EQ(reclaim.freedSize, 40U);
+            ASSERT_EQ(failedIds.size(), 1U);
+            EXPECT_TRUE(spillTasks.empty());
+        }
     }
 
     // Fixture method (not TEST_F body) so the friend declaration covers private-member access.
@@ -1238,8 +1249,100 @@ public:
         DS_ASSERT_OK(DeleteObject(objectKey));
     }
 
+    void CheckDeleteNotificationPrecedesDiskCompletion()
+    {
+        using Manager = WorkerOcEvictionManager;
+        std::unique_ptr<Manager> manager;
+        std::shared_ptr<ObjectGlobalRefTable<ClientKey>> refs;
+        InitEvictionManager(manager, refs);
+        std::promise<uint64_t> notified;
+        auto sent = notified.get_future();
+        BINEXPECT_CALL(&Manager::RemoveMetaFromMasterForEviction, (testing::_))
+            .WillOnce(testing::Invoke([&](Manager::EvictDeletedObjects &keys) {
+                notified.set_value(keys.at("deleted"));
+                return Status::OK();
+            }));
+        Manager::EvictDeletedObjects deleted{ { "deleted", 11 } };
+        Manager::EvictionRetryList retries;
+        std::unordered_map<std::string, Manager::SpillTask> tasks;
+        Timer timer;
+        Manager::EvictionLoopState st;
+        st.deletedObjects = &deleted;
+        st.deletedObjectsFlushTimer = &timer;
+        st.spillTasks = &tasks;
+        st.evictFailedIds = &retries;
+        st.completionQueue = std::make_shared<Manager::SpillTaskCompletionQueue>();
+        auto context = std::make_shared<Manager::AsyncSpillContext>();
+        context->objectKey = "blocked";
+        context->completionQueue = st.completionQueue;
+        context->readyNode.emplace_back(context);
+        auto &task = tasks[context->objectKey];
+        task.trace = std::make_unique<Manager::EvictionTrace>(context->objectKey);
+        task.future = context->TakeFuture();
+        task.context = context;
+        auto wait = std::async(std::launch::async, [&] {
+            manager->ResolveSpillFutures(st, Manager::SpillReleaseMode::DRAIN);
+        });
+        const auto status = sent.wait_for(std::chrono::seconds(2));
+        EXPECT_EQ(status, std::future_status::ready);
+        EXPECT_EQ(wait.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+        context->CompleteOnce(K_TRY_AGAIN);
+        wait.get();
+        if (status == std::future_status::ready) {
+            EXPECT_EQ(sent.get(), 11u);
+        }
+        manager->masterTaskThreadPool_.reset();
+    }
+
+    void TestReclaimSpillUsesPreparationPool()
+    {
+        WorkerOcEvictionManager manager(objectTable_, HostPort("127.0.0.1", 31501),
+                                        HostPort("127.0.0.1", 31502), GetTestMetadataRoute());
+        manager.spillPreparationQueueCapacity_ = 1;
+        manager.spillTaskThreadPool_ = std::make_unique<ThreadPool>(1, 0, "SpillThread");
+        std::promise<void> entered;
+        auto enteredFuture = entered.get_future();
+        std::promise<void> release;
+        auto releaseFuture = release.get_future().share();
+        Raii drain([&] {
+            if (releaseFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                release.set_value();
+            }
+            manager.spillTaskThreadPool_.reset();
+        });
+        manager.spillTaskThreadPool_->Execute([&entered, releaseFuture] {
+            entered.set_value();
+            releaseFuture.wait();
+        });
+        ASSERT_EQ(enteredFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        auto completions = std::make_shared<WorkerOcEvictionManager::SpillTaskCompletionQueue>();
+        std::shared_ptr<WorkerOcEvictionManager::AsyncSpillContext> context;
+        auto result = manager.SubmitSpillTask("disappeared-before-preparation", 1, completions, &context, 80);
+        ASSERT_NE(context, nullptr);
+        EXPECT_EQ(manager.spillTaskThreadPool_->GetWaitingTasksNum(), 1u);
+        EXPECT_FALSE(context->preparationFinished.load());
+        EXPECT_EQ(result.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+        auto rejected = manager.SubmitSpillTask("queue-full", 1, completions, nullptr, 20);
+        EXPECT_FALSE(rejected.valid());
+        EXPECT_EQ(manager.queuedSpillBytes_.load(), 80u);
+        EXPECT_TRUE(completions->readyContexts.empty());
+        bool released = false;
+        release.set_value();
+        manager.spillTaskThreadPool_.reset();
+        ASSERT_EQ(result.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        EXPECT_TRUE(context->preparationFinished.load());
+        EXPECT_EQ(manager.queuedSpillBytes_.load(), 0u);
+        EXPECT_EQ(completions->readyContexts.size(), 1u);
+        DS_ASSERT_OK(manager.CompleteSpillTask(result.get(), released));
+    }
+
     static constexpr uint64_t TEST_DATA_SIZE = 10 * 1024 * 1024;
 };
+
+TEST_F(EvictionManagerTest, DeletesReachMasterBeforeSlowSpillCompletes)
+{
+    CheckDeleteNotificationPrecedesDiskCompletion();
+}
 
 TEST_F(EvictionManagerTest, PolicyRouteContentionPreservesBthreadProgress)
 {
@@ -1249,6 +1352,11 @@ TEST_F(EvictionManagerTest, PolicyRouteContentionPreservesBthreadProgress)
 TEST_F(EvictionManagerTest, PolicyMigrationContentionPreservesBthreadProgress)
 {
     CheckPolicyLockBthreadProgress(false);
+}
+
+TEST_F(EvictionManagerTest, ReclaimSpillUsesBoundedPreparationPool)
+{
+    TestReclaimSpillUsesPreparationPool();
 }
 
 TEST_F(EvictionManagerTest, TestAllocator)
@@ -1656,7 +1764,7 @@ TEST_F(EvictionManagerTest, AllocateMemoryWiringForcesEvictionBelowLowWaterMark)
     timeout = TimeoutDuration(2000);
 
     ShmUnit unit;
-    auto rc = AllocateMemoryForObject("wiring-force", requestSize, 0, false, manager, unit, true);
+    auto rc = AllocateMemoryForObject("wiring-force", requestSize, 0, false, manager, unit);
     EXPECT_EQ(rc.GetCode(), K_OUT_OF_MEMORY);
     // A barrier on the single eviction executor observes completion without racing its asynchronous release.
     DrainEvictionPool(manager);

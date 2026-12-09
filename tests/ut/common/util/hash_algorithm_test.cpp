@@ -25,6 +25,34 @@ namespace datasystem {
 namespace ut {
 class HashAlgorithmTest : public CommonTest {};
 
+TEST_F(HashAlgorithmTest, IncrementalHashMatchesKnownVectors)
+{
+    alignas(uint32_t) const char storage[] = "_ab\0cd0123456789";
+    const auto *data = reinterpret_cast<const uint8_t *>(storage) + 1;
+    constexpr size_t length = sizeof(storage) - 2;
+    constexpr uint32_t seed = 42;
+    constexpr uint32_t prefixes[] = { 0x087fcd5c, 0xb2e5a263, 0xd72d0e47, 0xaaa4c82b, 0xd1a82708 };
+    MurmurHash3Stream32 prefix(seed);
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        EXPECT_EQ(prefix.Finish(), prefixes[i]);
+        EXPECT_EQ(MurmurHash3_32(data, i, seed), prefixes[i]);
+        prefix.Update(data + i, 1);
+    }
+    EXPECT_EQ(MurmurHash3_32(nullptr, 0, seed), 0u);
+    EXPECT_EQ(MurmurHash3_32(data, length), 0x8e70e3c3u);
+    EXPECT_EQ(MurmurHash3_32(data, length, seed), 0x21c5ab13u);
+    for (size_t first = 0; first <= length; ++first) {
+        for (size_t second = first; second <= length; ++second) {
+            MurmurHash3Stream32 stream(seed);
+            stream.Update(data, first);
+            stream.Update(nullptr, 0);
+            stream.Update(data + first, second - first);
+            stream.Update(data + second, length - second);
+            EXPECT_EQ(stream.Finish(), 0x21c5ab13u) << first << ", " << second;
+        }
+    }
+}
+
 TEST_F(HashAlgorithmTest, ExampleHash)
 {
     std::string data = "string-of-any-length";

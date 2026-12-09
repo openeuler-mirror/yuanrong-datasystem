@@ -92,14 +92,12 @@ global:
       pageSize: "1048576"
 
   spill:
-    # The path of the spilling, empty means local_dick spill disabled.
-    # It will create a new subdirectory("datasystem_spill_data") under the SPILL_DIRECTORY to store the spill file.
-    # Example: If SPILL_DIRECTORY is "/home/spill", spill files will exist in the "/home/spill/datasystem_spill_data".
+    # Local spill directories. Specify one path or a comma-separated list. Empty disables local spilling.
     spillDirectory: ""
     # Maximum amount of spilled data that can be stored in the spill directory. If spill is enable and spillSizeLimit is 0, spillSizeLimit will be set to 95% of the spill directory.
     # Unit for spillSizeLimit is Bytes.
     spillSizeLimit: "0"
-    # It represents the maximum parallelism of writing files, more threads will consume more CPU and I/O resources.
+    # Number of spill preparation threads.
     spillThreadNum: 8
     # Spill write backend. Valid values are buffered and direct_io_uring.
     spillIoMode: buffered
@@ -532,7 +530,7 @@ global:
   # - HOST_PATH: "/host/ssd-2"
   #   MOUNT_PATH: "/home/spill-2"
   # Example 2:
-  # Use ssd to store spill file, you can configure SPILL_DIRECTORY: "/home/ssd/spill", and MOUNT_PATH is as follows:
+  # Use ssd to store spill file, you can configure spillDirectory: "/home/ssd/spill", and MOUNT_PATH is as follows:
   # MOUNT:
   # - HOST_PATH: "/host/ssd"
   #   MOUNT_PATH: "/home/ssd"

@@ -371,7 +371,7 @@ ds_cc_test(
     name = "kv_client_hit_test",
     srcs = ["kv_client_hit_test.cpp"],
     tags = ["manual"],
-    deps = KV_COMMON_DEPS + [
+    deps = KV_COMMON_DEPS + ST_WORKER_LINK_PROVIDERS + [
         "//src/datasystem/common/util:format",
     ],
 )

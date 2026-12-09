@@ -493,8 +493,8 @@ public:
         rootDir_ = opts.rootDir;
         opts.numEtcd = 1;
         opts.numWorkers = 1;
-        opts.workerGflagParams =
-            FormatString(" -spill_directory=%s/spill -shared_memory_size_mb=50 -authorization_enable=true ", rootDir_);
+        opts.workerGflagParams = FormatString(" -spill_directory=%s/spill -shared_memory_size_mb=50 "
+                                              "-authorization_enable=true ", rootDir_);
         opts.systemAccessKey = "QTWAOYTTINDUT2QVKYUC";
         opts.systemSecretKey = "MFyfvK41ba2giqM7**********KGpownRZlmVmHc";
         LOG(INFO) << "rootDir=" << opts.rootDir;

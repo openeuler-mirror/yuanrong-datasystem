@@ -227,10 +227,9 @@ KV 数据存储在数据系统的共享内存中，当内存不足时，支持�
 使用 KV 溢出功能，需要在部署时指定相关参数，默认为关闭。
 
 ```yaml
-# The path of the spilling, empty means local_disk spill disabled.
-# It will create a new subdirectory("datasystem_spill_data") under the SPILL_DIRECTORY to store the spill file.
-# Example: If SPILL_DIRECTORY is "/home/spill", spill files will exist in the "/home/spill/datasystem_spill_data".
-spillDirectory: ""
+# 一个本地路径或逗号分隔的多个路径，留空关闭本地 Spill。
+# Worker 在每个路径下的 datasystem_spill_data 子目录写入数据。
+spillDirectory: "/mnt/ssd1,/mnt/ssd2"
 ```
 
 数据溢出有以下参数，可用于设置磁盘空间上限、溢出的并发线程、文件大小、是否可以迁移数据到远端内存等参数，用于性能调优。

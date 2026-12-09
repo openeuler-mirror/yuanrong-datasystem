@@ -14,20 +14,23 @@
  * limitations under the License.
  */
 
-#include "datasystem/worker/object_cache/spill_io_uring.h"
+#include "datasystem/worker/object_cache/spill/spill_io_uring.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <thread>
 #include <unistd.h>
 
 #include <linux/io_uring.h>
 
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/log/log.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/strings_util.h"
@@ -35,10 +38,15 @@
 namespace datasystem {
 namespace object_cache {
 namespace {
+constexpr uint64_t READ_CONTEXT_TAG = 1;
+constexpr int DRAIN_LOG_INTERVAL = 100;
+constexpr auto DRAIN_RETRY_DELAY = std::chrono::milliseconds(10);
+
 template <typename T>
 T *RingOffset(uint8_t *base, uint32_t offset)
 {
-    return reinterpret_cast<T *>(base + offset);
+    void *field = base + offset;
+    return static_cast<T *>(field);
 }
 }  // namespace
 
@@ -77,8 +85,8 @@ Status SpillIoUring::MapRings(const io_uring_params &params)
         sqRingSize_ = std::max(sqRingSize_, cqRingSize_);
         cqRingSize_ = sqRingSize_;
     }
-    sqRing_ = mmap(nullptr, sqRingSize_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ringFd_,
-                   IORING_OFF_SQ_RING);
+    sqRing_ =
+        mmap(nullptr, sqRingSize_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_SQ_RING);
     if (sqRing_ == MAP_FAILED) {
         sqRing_ = nullptr;
         return Status(K_RUNTIME_ERROR, FormatString("mmap io_uring SQ failed: %s", StrErr(errno)));
@@ -86,8 +94,8 @@ Status SpillIoUring::MapRings(const io_uring_params &params)
     if ((params.features & IORING_FEAT_SINGLE_MMAP) != 0) {
         cqRing_ = sqRing_;
     } else {
-        cqRing_ = mmap(nullptr, cqRingSize_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ringFd_,
-                       IORING_OFF_CQ_RING);
+        cqRing_ =
+            mmap(nullptr, cqRingSize_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ringFd_, IORING_OFF_CQ_RING);
         if (cqRing_ == MAP_FAILED) {
             cqRing_ = nullptr;
             return Status(K_RUNTIME_ERROR, FormatString("mmap io_uring CQ failed: %s", StrErr(errno)));
@@ -120,17 +128,22 @@ void SpillIoUring::BindRingOffsets(const io_uring_params &params)
 
 void SpillIoUring::Shutdown()
 {
-    if (sqes_ != nullptr) {
-        (void)munmap(sqes_, sqesSize_);
+    if (sqes_ != nullptr && munmap(sqes_, sqesSize_) < 0) {
+        const int error = errno;
+        LOG(WARNING) << "Spill io_uring unmap SQEs failed: " << StrErr(error);
     }
-    if (cqRing_ != nullptr && cqRing_ != sqRing_) {
-        (void)munmap(cqRing_, cqRingSize_);
+    if (cqRing_ != nullptr && cqRing_ != sqRing_ && munmap(cqRing_, cqRingSize_) < 0) {
+        const int error = errno;
+        LOG(WARNING) << "Spill io_uring unmap CQ failed: " << StrErr(error);
     }
-    if (sqRing_ != nullptr) {
-        (void)munmap(sqRing_, sqRingSize_);
+    if (sqRing_ != nullptr && munmap(sqRing_, sqRingSize_) < 0) {
+        const int error = errno;
+        LOG(WARNING) << "Spill io_uring unmap SQ failed: " << StrErr(error);
     }
-    if (ringFd_ >= 0) {
-        (void)close(ringFd_);
+    // Linux may reuse the descriptor even if close reports an error, including EINTR.
+    if (ringFd_ >= 0 && close(ringFd_) < 0) {
+        const int error = errno;
+        LOG(WARNING) << "Spill io_uring close ring failed: " << StrErr(error);
     }
     ringFd_ = -1;
     depth_ = 0;
@@ -176,23 +189,34 @@ Status SpillIoUring::PrepareSqe(io_uring_sqe *&sqe)
     return Status::OK();
 }
 
-Status SpillIoUring::PrepareWrite(int fd, const void *buffer, uint32_t size, uint64_t offset, void *context)
+Status SpillIoUring::Prepare(Operation operation, int fd, void *buffer, uint32_t size, uint64_t offset, void *context)
 {
-    INJECT_POINT("worker.Spill.IoUringWriteError");
+    if (operation == Operation::READ) {
+        INJECT_POINT("worker.Spill.IoUringReadError");
+    } else {
+        INJECT_POINT("worker.Spill.IoUringWriteError");
+    }
+    CHECK_FAIL_RETURN_STATUS(context != nullptr && (reinterpret_cast<uintptr_t>(context) & READ_CONTEXT_TAG) == 0,
+                             K_INVALID, "Invalid spill io_uring request context");
     io_uring_sqe *sqe = nullptr;
     RETURN_IF_NOT_OK(PrepareSqe(sqe));
-    sqe->opcode = IORING_OP_WRITE;
+    sqe->opcode = operation == Operation::READ ? IORING_OP_READ : IORING_OP_WRITE;
     sqe->fd = fd;
     sqe->off = offset;
     sqe->addr = reinterpret_cast<uint64_t>(buffer);
     sqe->len = size;
-    sqe->user_data = reinterpret_cast<uint64_t>(context);
+    sqe->user_data = reinterpret_cast<uint64_t>(context) | (operation == Operation::READ ? READ_CONTEXT_TAG : 0);
     return Status::OK();
 }
 
 Status SpillIoUring::Submit()
 {
     INJECT_POINT("worker.Spill.IoUringSubmitError");
+    return SubmitPrepared();
+}
+
+Status SpillIoUring::SubmitPrepared()
+{
     uint32_t remaining = preparedTail_ - preparedHead_;
     if (remaining == 0) {
         return Status::OK();
@@ -217,6 +241,64 @@ Status SpillIoUring::Submit()
     return Status::OK();
 }
 
+void SpillIoUring::CancelAndDrain(const std::vector<CancelTarget> &targets)
+{
+    // This single-issuer ring has no SQPOLL. After enter returns, SQ head identifies exactly the consumed prefix.
+    const uint32_t consumed = __atomic_load_n(sqHead_, __ATOMIC_ACQUIRE);
+    const uint32_t remaining = consumed - __atomic_load_n(cqHead_, __ATOMIC_RELAXED);
+    __atomic_store_n(sqTail_, consumed, __ATOMIC_RELEASE);
+    preparedHead_ = preparedTail_ = consumed;
+    if (remaining == 0) {
+        return;
+    }
+    for (const auto &target : targets) {
+        io_uring_sqe *sqe = nullptr;
+        Status rc = PrepareSqe(sqe);
+        if (rc.IsError()) {
+            LOG(ERROR) << "Prepare spill io_uring cancellation failed: " << rc.ToString();
+            break;
+        }
+        sqe->opcode = IORING_OP_ASYNC_CANCEL;
+        sqe->fd = -1;
+        sqe->addr = reinterpret_cast<uint64_t>(target.context)
+                    | (target.operation == Operation::READ ? READ_CONTEXT_TAG : 0);
+        INJECT_POINT_NO_RETURN("worker.Spill.CancelUnknownRequest", [&] { sqe->addr ^= 2; });
+        // Zero is reserved for cancellation CQEs and never names an original request.
+        sqe->user_data = 0;
+    }
+    auto submitCancellation = [this] {
+        INJECT_POINT("worker.Spill.CancelSubmitFailure");
+        return SubmitPrepared();
+    };
+    Status rc = submitCancellation();
+    if (rc.IsError()) {
+        LOG(ERROR) << "Submit spill io_uring cancellation failed: " << rc.ToString();
+    }
+    DrainOriginalCompletions(remaining);
+}
+
+void SpillIoUring::DrainOriginalCompletions(uint32_t remaining)
+{
+    while (remaining > 0) {
+        const uint32_t head = __atomic_load_n(cqHead_, __ATOMIC_RELAXED);
+        if (head != __atomic_load_n(cqTail_, __ATOMIC_ACQUIRE)) {
+            const auto &completion = cqes_[head & *cqMask_];
+            if (completion.user_data != 0) {
+                --remaining;
+            } else if (completion.res < 0) {
+                LOG_EVERY_N(ERROR, DRAIN_LOG_INTERVAL) << "Spill cancellation CQE failed: " << StrErr(-completion.res);
+            }
+            __atomic_store_n(cqHead_, head + 1, __ATOMIC_RELEASE);
+            continue;
+        }
+        if (syscall(__NR_io_uring_enter, ringFd_, 0, 1, IORING_ENTER_GETEVENTS, nullptr, 0) < 0 && errno != EINTR) {
+            const int error = errno;
+            LOG_EVERY_N(ERROR, DRAIN_LOG_INTERVAL) << "Await terminal spill CQE failed: " << StrErr(error);
+            std::this_thread::sleep_for(DRAIN_RETRY_DELAY);
+        }
+    }
+}
+
 uint32_t SpillIoUring::WriteChunkSize(uint64_t remaining, uint32_t alignment)
 {
     if (remaining == 0 || alignment == 0) {
@@ -227,32 +309,65 @@ uint32_t SpillIoUring::WriteChunkSize(uint64_t remaining, uint32_t alignment)
     return static_cast<uint32_t>(std::min(remaining, maxAlignedResult));
 }
 
-Status SpillIoUring::WaitCompletion(Completion &completion, int timeoutMs)
+Status SpillIoUring::WaitCompletion(Completion &completion, int timeoutMs, int pendingWakeFd)
 {
     INJECT_POINT("worker.Spill.IoUringWaitCompletionError");
     INJECT_POINT("worker.Spill.IoUringWaitCompletionTimeout");
     CHECK_FAIL_RETURN_STATUS(IsInitialized(), K_RUNTIME_ERROR, "spill io_uring is not initialized");
-    while (__atomic_load_n(cqHead_, __ATOMIC_RELAXED) == __atomic_load_n(cqTail_, __ATOMIC_ACQUIRE)) {
-        pollfd ringPoll{};
-        ringPoll.fd = ringFd_;
-        ringPoll.events = POLLIN;
-        int rc = poll(&ringPoll, 1, timeoutMs);
+    if (__atomic_load_n(cqHead_, __ATOMIC_RELAXED) == __atomic_load_n(cqTail_, __ATOMIC_ACQUIRE)) {
+        pollfd events[2]{};
+        events[0].fd = ringFd_;
+        events[0].events = POLLIN;
+        events[1].fd = pendingWakeFd;
+        events[1].events = POLLIN;
+        int rc = poll(events, pendingWakeFd >= 0 ? 2 : 1, timeoutMs);
         if (rc < 0 && errno == EINTR) {
-            continue;
+            RETURN_STATUS(K_TRY_AGAIN, "Spill completion poll interrupted");
         }
         if (rc < 0) {
             return Status(K_RUNTIME_ERROR, FormatString("poll spill io_uring failed: %s", StrErr(errno)));
         }
         CHECK_FAIL_RETURN_STATUS(rc > 0, K_TRY_AGAIN, "Timed out waiting for spill io_uring completion");
-        CHECK_FAIL_RETURN_STATUS((ringPoll.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0, K_RUNTIME_ERROR,
-                                 FormatString("spill io_uring poll failed, revents=%d", ringPoll.revents));
+        CHECK_FAIL_RETURN_STATUS(((events[0].revents | events[1].revents) & (POLLERR | POLLHUP | POLLNVAL)) == 0,
+                                 K_RUNTIME_ERROR, "Spill io_uring event poll failed");
+        if ((events[1].revents & POLLIN) != 0) {
+            uint64_t notification;
+            ssize_t consumed;
+            do {
+                consumed = read(pendingWakeFd, &notification, sizeof(notification));
+            } while (consumed < 0 && errno == EINTR);
+            CHECK_FAIL_RETURN_STATUS(consumed >= 0 || errno == EAGAIN, K_RUNTIME_ERROR,
+                                     "Read spill pending notification failed");
+            RETURN_STATUS(K_TRY_AGAIN, "New spill requests are available");
+        }
+        bool available = false;
+        RETURN_IF_NOT_OK(TryCompletion(completion, available));
+        return available ? Status::OK() : Status(K_TRY_AGAIN, "Spill ring wake without CQE");
     }
+    return ConsumeCompletion(completion);
+}
+
+Status SpillIoUring::TryCompletion(Completion &completion, bool &available)
+{
+    CHECK_FAIL_RETURN_STATUS(IsInitialized(), K_RUNTIME_ERROR, "spill io_uring is not initialized");
+    available = __atomic_load_n(cqHead_, __ATOMIC_RELAXED) != __atomic_load_n(cqTail_, __ATOMIC_ACQUIRE);
+    return available ? ConsumeCompletion(completion) : Status::OK();
+}
+
+Status SpillIoUring::ConsumeCompletion(Completion &completion)
+{
     uint32_t head = __atomic_load_n(cqHead_, __ATOMIC_RELAXED);
     const io_uring_cqe &cqe = cqes_[head & *cqMask_];
-    completion.context = reinterpret_cast<void *>(cqe.user_data);
+    completion.operation = (cqe.user_data & READ_CONTEXT_TAG) == 0 ? Operation::WRITE : Operation::READ;
+    completion.context = reinterpret_cast<void *>(cqe.user_data & ~READ_CONTEXT_TAG);
     completion.result = cqe.res;
-    INJECT_POINT_NO_RETURN("worker.Spill.IoUringCompletionResult",
-                           [&completion](int64_t result) { completion.result = static_cast<int32_t>(result); });
+    if (completion.operation == Operation::WRITE) {
+        INJECT_POINT_NO_RETURN("worker.Spill.IoUringCompletionResult",
+                               [&completion](int64_t result) { completion.result = static_cast<int32_t>(result); });
+    } else {
+        INJECT_POINT_NO_RETURN("worker.Spill.IoUringReadCompletionResult",
+                               [&completion](int64_t result) { completion.result = static_cast<int32_t>(result); });
+    }
     __atomic_store_n(cqHead_, head + 1, __ATOMIC_RELEASE);
     return Status::OK();
 }

@@ -1158,8 +1158,8 @@ void ExternalCluster::AppendWorkerRuntimeFlags(int index, const std::string &roo
                                 + (opts_.disableRocksDB ? ";master.disableRocksDb:1*call()" : "");
     cmd += " -worker_address=" + opts_.workerConfigs[index].ToString() + " -unix_domain_socket_dir=" + opts_.socketDir
            + " -log_dir=" + logDir + " -v=" + std::to_string(opts_.vLogLevel) + " -health_check_path=" + healthFile
-           + " -l2_cache_delete_thread_num=4" + " -inject_actions=" + injectActions + " " + opts_.workerGflagParams
-           + " " + gFlag + " -spill_directory=" + spillDir + " -yuanrong_iam_url=" + opts_.yuanrong_iam_url
+           + " -l2_cache_delete_thread_num=4" + " -inject_actions=" + injectActions + " -spill_directory=" + spillDir
+           + " " + opts_.workerGflagParams + " " + gFlag + " -yuanrong_iam_url=" + opts_.yuanrong_iam_url
            + " -rocksdb_background_threads=" + std::to_string(opts_.numRocksDBThreads)
            + " -oc_thread_num=" + std::to_string(opts_.numOcThreadNum)
            + " -spill_thread_num=" + std::to_string(opts_.numSpillThreadNum);
