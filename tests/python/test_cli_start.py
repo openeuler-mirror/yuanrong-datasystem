@@ -200,6 +200,12 @@ class CliStartTest(unittest.TestCase):
         self.command.add_arguments(parser)
         return parser.parse_args(args)
 
+    def test_empty_service_arguments_fail_start(self):
+        for option in ("-w", "-c", "-a"):
+            with self.subTest(option=option):
+                args = self.parse_start_args([option])
+                self.assertEqual(self.command.run(args), self.command.FAILURE)
+
     def test_worker_config_aliases_select_worker_config_path(self):
         for option in ("-W", "--worker_config_path", "-f", "--config_path"):
             with self.subTest(option=option):
