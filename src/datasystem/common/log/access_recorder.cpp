@@ -125,18 +125,13 @@ AccessKeyType GetAccessKeyType(AccessRecorderKey key)
 AccessRecorder::AccessRecorder(AccessRecorderKey key)
     : handleType_(gKeyTypes[static_cast<size_t>(key)]), isRecord_(false)
 {
-    if (key == AccessRecorderKey::DS_ETCD_UNKNOWN) {
-        shouldRecord_ = false;
-        isRecord_ = true;
+    shouldRecord_ = LogSampler::Instance().ShouldRecordAccess(key);
+    Trace::Instance().SetAccessShouldRecord(shouldRecord_);
+    if (shouldRecord_) {
+        handleName_ = g_keyNames[static_cast<size_t>(key)];
+        beg_ = clock::now();
     } else {
-        shouldRecord_ = LogSampler::Instance().ShouldRecordAccess(key);
-        Trace::Instance().SetAccessShouldRecord(shouldRecord_);
-        if (shouldRecord_) {
-            handleName_ = g_keyNames[static_cast<size_t>(key)];
-            beg_ = clock::now();
-        } else {
-            isRecord_ = true;
-        }
+        isRecord_ = true;
     }
 }
 

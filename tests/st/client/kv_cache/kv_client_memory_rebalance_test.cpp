@@ -143,12 +143,6 @@ bool IsStuckProbeCase()
     return IsCurrentTestName(STUCK_PROBE_CASE_NAME);
 }
 
-bool IsCoordinatorRebalanceCase()
-{
-    return IsCurrentTestName("BusyGuardSelfHealProbesAfterBudgetElapsed")
-           || IsCurrentTestName("RebalanceConvergesToMidpointWithRealSizeAccounting");
-}
-
 std::string BuildRebalanceInjectActions()
 {
    std::string actions = "NodeSelector.setInterval:call(200);"
@@ -182,8 +176,7 @@ public:
    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
    {
        opts.numWorkers = IsScaleUpCase() ? 2 : 3;
-       opts.numEtcd = IsCoordinatorRebalanceCase() ? 0 : 1;
-       opts.numCoordinators = IsCoordinatorRebalanceCase() ? 1 : 0;
+       opts.numCoordinators = 1;
        opts.numOBS = 0;
        bool memoryLimitSourceThresholdCase = IsMemoryLimitSourceThresholdCase();
        std::string usageGapPercent = IsUsageGapBelowThresholdCase() ? "100" : "30";
@@ -213,7 +206,8 @@ public:
 #endif
         }
         if (IsStuckProbeCase()) {
-            opts.workerGflagParams += " -node_timeout_s=5 -node_dead_timeout_s=10";
+            opts.coordinatorGflagParams = " -node_timeout_s=5 -node_dead_timeout_s=10";
+            opts.workerGflagParams += opts.coordinatorGflagParams;
         }
        opts.injectActions = BuildRebalanceInjectActions();
    }
@@ -346,18 +340,7 @@ protected:
        ASSERT_TRUE(WaitFor(
            [&] {
                lastRing.Clear();
-               if (cluster_->GetEtcdNum() == 0) {
-                   lastStatus = cluster_->ReadClusterTopology(lastRing);
-               } else {
-                   if (!db_) {
-                       KVClientCommon::InitTestEtcdInstance();
-                   }
-                   std::string hashRingStr;
-                   lastStatus = db_->Get(GetTopologyTableName(), "", hashRingStr);
-                   if (lastStatus.IsOk() && !lastRing.ParseFromString(hashRingStr)) {
-                       lastStatus = Status(K_RUNTIME_ERROR, "Parse hash ring failed");
-                   }
-               }
+               lastStatus = cluster_->ReadClusterTopology(lastRing);
                if (lastStatus.IsError()) {
                    return false;
                }
@@ -825,7 +808,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.workerGflagParams =
             "-shared_memory_size_mb=64 -log_monitor=true -enable_memory_rebalance=true "
@@ -887,7 +870,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.workerGflagParams =
             "-shared_memory_size_mb=64 -log_monitor=true -enable_memory_rebalance=true "
@@ -1276,7 +1259,7 @@ public:
    {
        opts.enableSpill = true;
        opts.numWorkers = 1;
-       opts.numEtcd = 1;
+       opts.numCoordinators = 1;
        opts.numOBS = 0;
        opts.workerGflagParams =
            "-shared_memory_size_mb=8 -log_monitor=true -v=1 -spill_size_limit=67108864 "

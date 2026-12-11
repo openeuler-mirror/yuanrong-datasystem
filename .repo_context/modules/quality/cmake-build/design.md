@@ -109,9 +109,9 @@
 
 | Dependency | Version / source rule | Included when | Build or find notes |
 | --- | --- | --- | --- |
-| abseil-cpp | `20240722` | always | Built via `absl.cmake`; used by re2/protobuf/gRPC. |
+| abseil-cpp | `20240722` | always | Built via `absl.cmake`; used by re2/protobuf. |
 | RE2 | `2024-07-02` | always | Depends on absl. |
-| zlib | `1.3.1` | always | Used by gRPC/package libs. |
+| zlib | `1.3.1` | always | Used by package libs. |
 | libsodium | `1.0.18` | always through `libzmq.cmake` | Built before ZeroMQ. |
 | ZeroMQ | `4.3.5` | always | Provides main RPC transport library. |
 | brpc | `1.15.0` | always | Built as shared brpc with `WITH_GLOG=OFF` against project gflags, leveldb, protobuf, and OpenSSL; applies `avoid-glog-flag-conflicts.patch` so brpc's built-in logging path registers `brpc_*` verbosity flags instead of glog-owned names. |
@@ -121,11 +121,9 @@
 | SecureC / libboundscheck | `v1.1.16` | always | Also passed into p2p-transfer build. |
 | TBB | `2020.3-5.oe2203sp1` from `v2020.3` source | always | Patches for GCC 14; adds `TBB_INTERFACE_VERSION` definition. |
 | nlohmann_json | `3.11.3` | always in the root build; standalone transfer_engine pulls it when HIXL is enabled | Header library target; transfer_engine uses it to validate and merge HIXL CS resource JSON during initialization. |
-| OpenSSL | `1.1.1wa` | always | Used by auth, gRPC, curl, package libs. |
+| OpenSSL | `1.1.1wa` | always | Used by auth, curl, package libs. |
 | libcurl | `8.8.0` | always | Depends on OpenSSL. |
-| protobuf | `3.25.5`, found as `25.5.0` config | always | Generates project proto and etcd proto sources. |
-| c-ares | `1.19.1` | gRPC build | Built inside `grpc.cmake`. |
-| gRPC | `1.65.4` | always | Uses package providers for protobuf, absl, c-ares, re2, OpenSSL, zlib; applies GCC 7.3 patch. |
+| protobuf | `3.25.5`, found as `25.5.0` config | always | Generates project proto sources. |
 | spdlog | `1.12.0` | always | Built as `libds-spdlog.so`. |
 | GTest | `1.12.1` | `WITH_TESTS=on` | Required for C++ test targets and CTest registration. |
 | pybind11 | `2.10.3` | `BUILD_PYTHON_API=on` | Finds Python3 interpreter/development and builds `ds_client_py`. |
@@ -145,9 +143,8 @@
   configure:
   - L0: `absl`, `jemalloc`, `libzmq`, `nlohmann_json`, `openssl`, `rocksdb`, `securec`,
     `spdlog`, `tbb`, `zlib`, plus optional `gtest`, `pybind11`, `ascend`.
-  - L1: `re2`, `protobuf`, `libcurl`, `grpc`.
-  - L1 dependencies are explicitly tracked as `re2:absl`, `protobuf:absl`, `libcurl:openssl`,
-    `grpc:protobuf:openssl:zlib:re2`.
+  - L1: `re2`, `protobuf`, `libcurl`.
+  - L1 dependencies are explicitly tracked as `re2:absl`, `protobuf:absl`, `libcurl:openssl`.
 - `DS_OPENSOURCE_DIR` controls third-party cache root. If not set, `cmake/util.cmake` hashes `CMAKE_BINARY_DIR` and
   uses `/tmp/<sha256>`.
 - `DS_PACKAGE` switches dependency sources to local packages/source trees and generates package hashes; braft follows the
@@ -191,7 +188,6 @@ root
 | worker proto | `posix_protos`, `posix_protos_client`, `worker_object_protos`, `worker_object_protos_client`, `worker_stream_protos`, `worker_stream_protos_client` | Client and worker both depend on these. |
 | master proto | `master_object_protos`, `master_object_protos_client`, `master_stream_protos`, `master_stream_protos_client`, `master_heartbeat_protos`, `master_heartbeat_protos_client` | Worker/master dependency edge. |
 | optional test/perf proto | `generic_service_protos`, `ut_object_protos`, `perf_posix_protos`, client variants | Only under `WITH_TESTS` or `ENABLE_PERF`. |
-| etcd proto | `etcdapi_proto` | Generated from `third_party/protos`; shared target installed for SDK/service. |
 
 ### Product Targets
 
@@ -209,9 +205,9 @@ coordinator_service_impl -> coordinator_election_manager -> coordinator_raft_nod
 
 | Target | Kind | Main dependencies | Compile-speed notes |
 | --- | --- | --- | --- |
-| `datasystem` | shared C++ SDK | client sources, `common_*`, `common_device`, `common_rdma`, `common_etcd_client`, generated client protos, `worker_transport_api`, gRPC, protobuf, TBB, SecureC | High fan-in user-facing library; avoid linking service-only code into it. |
+| `datasystem` | shared C++ SDK | client sources, `common_*`, `common_device`, `common_rdma`, generated client protos, `worker_transport_api`, protobuf, TBB, SecureC | High fan-in user-facing library; avoid linking service-only code into it. |
 | `datasystem_static` | static SDK/test target | same source set and most dependencies as `datasystem` | Unit tests and C wrapper use this; changes affect test link time. |
-| `ds_router_client` | shared router client | `common_etcd_client`, `etcdapi_proto`, `hash_ring_protos_client`, `common_util` | Smaller public client target. |
+| `ds_router_client` | shared router client | `cluster_topology`, `common_coordinator_store`, `static_coordinator_discovery`, `common_util` | Smaller public client target. |
 | `ds_client_py` | Python extension module | `datasystem`, `pybind11::module` | Build enabled by default via `build.sh`. |
 | `datasystem_c` | shared C wrapper for Go | `datasystem_static`, `ds_spdlog::spdlog`, `CURL::libcurl` | Only built for Go SDK packaging. |
 | `client_jni_api` | Java JNI shared lib | `ds_flags`, `datasystem`, JNI includes | Java jar packaging depends on stripped JNI staging. |

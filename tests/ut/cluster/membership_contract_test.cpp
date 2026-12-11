@@ -45,6 +45,61 @@ constexpr std::array<LifecycleCase, 6> LIFECYCLE_CASES = {
     LifecycleCase{ MemberLifecycleState::DOWNGRADE_RESTARTING, coordinator::WorkerServiceInfoPb::DOWNGRADE_RESTART },
 };
 
+TEST(MemberServiceInfoTest, DecodesCoordinatorPayloadWithVersion)
+{
+    coordinator::WorkerServiceInfoPb wire;
+    wire.set_timestamp(12345);
+    wire.set_state(coordinator::WorkerServiceInfoPb::READY);
+    wire.set_host_id("host-a");
+    wire.set_compatibility_version("v1");
+
+    MembershipValue out;
+    Status rc = MembershipValueCodec::Decode(wire.SerializeAsString(), out);
+    DS_EXPECT_OK(rc);
+    EXPECT_EQ(out.timestamp, 12345);
+    EXPECT_EQ(out.lifecycleState, MemberLifecycleState::READY);
+    EXPECT_EQ(out.hostId, "host-a");
+    EXPECT_EQ(out.compatibilityVersion, "v1");
+}
+
+TEST(MemberServiceInfoTest, DecodesWithoutHostId)
+{
+    coordinator::WorkerServiceInfoPb wire;
+    wire.set_timestamp(123);
+    wire.set_state(coordinator::WorkerServiceInfoPb::READY);
+    MembershipValue parsed;
+    Status rc = MembershipValueCodec::Decode(wire.SerializeAsString(), parsed);
+    DS_EXPECT_OK(rc);
+    EXPECT_EQ(parsed.timestamp, 123);
+    EXPECT_EQ(parsed.lifecycleState, MemberLifecycleState::READY);
+    EXPECT_EQ(parsed.hostId, "");
+}
+
+TEST(MemberServiceInfoTest, TestEmptyHostId)
+{
+    std::string bytes;
+    DS_ASSERT_OK(MembershipValueCodec::Encode({ 123, MemberLifecycleState::READY, "", "v1" }, bytes));
+    MembershipValue parsed;
+    Status rc = MembershipValueCodec::Decode(bytes, parsed);
+    EXPECT_EQ(parsed.compatibilityVersion, "v1");
+    DS_EXPECT_OK(rc);
+    EXPECT_EQ(parsed.timestamp, 123);
+    EXPECT_EQ(parsed.lifecycleState, MemberLifecycleState::READY);
+    EXPECT_EQ(parsed.hostId, "");
+}
+
+TEST(MemberServiceInfoTest, RejectsMalformedPayload)
+{
+    MembershipValue out{ 1, MemberLifecycleState::READY, "host", "v1" };
+    Status rc = MembershipValueCodec::Decode("invalid_value", out);
+    DS_EXPECT_NOT_OK(rc);
+    EXPECT_EQ(rc.GetCode(), K_INVALID);
+    EXPECT_EQ(out.timestamp, 0);
+    EXPECT_EQ(out.lifecycleState, MemberLifecycleState::UNKNOWN);
+    EXPECT_EQ(out.hostId, "");
+    EXPECT_EQ(out.compatibilityVersion, "");
+}
+
 TEST(MembershipContractTest, PreservesMasterGoldenPayloadForEveryWireState)
 {
     for (const auto &testCase : LIFECYCLE_CASES) {
@@ -68,23 +123,16 @@ TEST(MembershipContractTest, PreservesMasterGoldenPayloadForEveryWireState)
     }
 }
 
-TEST(MembershipContractTest, DecodesLegacyEtcdPayload)
+TEST(MembershipContractTest, RejectsLegacyTextPayloads)
 {
-    const std::array<std::pair<const char *, MemberLifecycleState>, 6> legacyCases = {
-        std::pair{ "start", MemberLifecycleState::STARTING },
-        std::pair{ "restart", MemberLifecycleState::RESTARTING },
-        std::pair{ "recover", MemberLifecycleState::RECOVERING },
-        std::pair{ "ready", MemberLifecycleState::READY },
-        std::pair{ "exiting", MemberLifecycleState::EXITING },
-        std::pair{ "d_rst", MemberLifecycleState::DOWNGRADE_RESTARTING },
-    };
-    for (const auto &[stateBytes, expectedState] : legacyCases) {
-        MembershipValue output;
-        DS_ASSERT_OK(MembershipValueCodec::Decode("123456;" + std::string(stateBytes) + ";host-a;v1", output));
-        EXPECT_EQ(output.timestamp, 123456);
-        EXPECT_EQ(output.lifecycleState, expectedState);
-        EXPECT_EQ(output.hostId, "host-a");
-        EXPECT_EQ(output.compatibilityVersion, "v1");
+    for (const auto *state : { "start", "restart", "recover", "ready", "exiting", "d_rst" }) {
+        MembershipValue output{ 1, MemberLifecycleState::READY, "old-host", "old-version" };
+        const auto bytes = std::string("123456;") + state + ";host-a;v1";
+        EXPECT_EQ(MembershipValueCodec::Decode(bytes, output).GetCode(), K_INVALID);
+        EXPECT_EQ(output.timestamp, 0);
+        EXPECT_EQ(output.lifecycleState, MemberLifecycleState::UNKNOWN);
+        EXPECT_TRUE(output.hostId.empty());
+        EXPECT_TRUE(output.compatibilityVersion.empty());
     }
 }
 

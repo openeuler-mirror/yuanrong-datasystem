@@ -26,7 +26,6 @@
 
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_keep_alive.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/log/trace.h"
 #include "datasystem/common/object_cache/object_base.h"
@@ -89,9 +88,6 @@ Status WorkerLivenessCheck::Init()
         servicesNames_.emplace_back("MasterWorkerSCService");
         servicesNames_.emplace_back("MasterSCService");
     }
-    LivenessHealthCheckEvent::GetInstance().AddSubscriber(
-        "WORKER_LIVENESS_CHECK",
-        [this](Timer &timer, const Status &lastStatus) { return CheckLivenessProbeFile(timer, lastStatus); });
     return Status::OK();
 }
 
@@ -108,7 +104,6 @@ void WorkerLivenessCheck::Stop()
 
 WorkerLivenessCheck::~WorkerLivenessCheck()
 {
-    LivenessHealthCheckEvent::GetInstance().RemoveSubscriber("WORKER_LIVENESS_CHECK");
     Stop();
 }
 

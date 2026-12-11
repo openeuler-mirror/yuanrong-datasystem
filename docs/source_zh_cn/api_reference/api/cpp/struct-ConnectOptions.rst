@@ -95,7 +95,7 @@ ConnectOptions
 
     .. cpp:member:: std::shared_ptr<IServiceDiscovery> serviceDiscovery = nullptr;
 
-        Worker 服务发现实现。可以配置基于 ETCD 的 :cpp:class:`ServiceDiscovery`、基于 Coordinator 的
+        Worker 服务发现实现。可以配置基于 Coordinator 的
         :cpp:class:`CoordinatorServiceDiscovery`，或用户自定义的 :cpp:class:`IServiceDiscovery` 实现。
         配置该成员前，调用方应显式调用服务发现对象的 ``Init()`` 并检查返回状态；客户端初始化流程不保证
         代替调用方调用 ``Init()``。未配置时，客户端使用 ``host`` 和 ``port`` 指定的 Worker 地址。

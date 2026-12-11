@@ -31,14 +31,13 @@ class QueryInputError(ValueError):
 
 
 def _add_backend_arguments(parser):
-    parser.add_argument("--etcd_address")
     parser.add_argument("--coordinator_address")
     parser.add_argument("--cluster_name", default="")
 
 
 def _validate_backend_arguments(args):
-    if bool(args.etcd_address) == bool(args.coordinator_address):
-        raise QueryInputError("exactly one coordination backend address is required")
+    if not args.coordinator_address:
+        raise QueryInputError("coordinator_address is required")
 
 
 def _safe_error(message):
@@ -58,7 +57,6 @@ def _failure(cluster_name, status, error):
 def _build_native_options(args, native):
     options = native.ClusterQueryOptions()
     options.cluster_name = args.cluster_name
-    options.etcd_address = args.etcd_address or ""
     options.coordinator_address = args.coordinator_address or ""
     return options
 

@@ -183,14 +183,6 @@ spec:
         - -node_timeout_s={{ $.Values.global.reliability.nodeTimeoutS }}
         - -node_dead_timeout_s={{ $.Values.global.reliability.nodeDeadTimeoutS }}
         - -host_id_env_name={{ $.Values.global.hostIdEnvName }}
-        - -enable_etcd_auth={{ $.Values.global.etcd.enableEtcdAuth }}
-        - -etcd_target_name_override={{ $.Values.global.etcd.etcdTargetNameOverride }}
-        {{- if $.Values.global.etcd.enableEtcdAuth }}
-        - -etcd_ca={{ $.Values.global.etcd.etcdCertDir }}/ca.crt
-        - -etcd_cert={{ $.Values.global.etcd.etcdCertDir }}/client.crt
-        - -etcd_key={{ $.Values.global.etcd.etcdCertDir }}/client.key
-        - -etcd_passphrase_path={{ $.Values.global.etcd.etcdCertDir }}/passphrase
-        {{- end }}
         - -spill_directory={{ $.Values.global.spill.spillDirectory }}
         - -spill_size_limit={{ $.Values.global.spill.spillSizeLimit }}
         - -spill_thread_num={{ $.Values.global.spill.spillThreadNum }}
@@ -211,10 +203,7 @@ spec:
         - -brpc_event_dispatcher_num={{ $.Values.global.rpc.brpc.eventDispatcherNum }}
         - -brpc_server_num_threads={{ $.Values.global.rpc.brpc.brpcServerNumThreads }}
         - -brpc_max_concurrency={{ $.Values.global.rpc.brpc.brpcMaxConcurrency }}
-        - -etcd_address={{ $.Values.global.etcd.etcdAddress }}
-        - -etcd_username={{ $.Values.global.etcd.etcdUsername }}
-        - -etcd_password={{ $.Values.global.etcd.etcdPassword }}
-        - -coordinator_address={{ $.Values.global.coordinator.coordinatorAddress }}
+        - -coordinator_address={{ required "global.coordinator.coordinatorAddress is required" $.Values.global.coordinator.coordinatorAddress }}
         - -cluster_name={{ $.Values.global.clusterName }}
         - -async_delete={{ $.Values.global.performance.asyncDelete}}
         - -arena_per_tenant={{ $.Values.global.performance.arenaPerTenant }}
@@ -337,8 +326,6 @@ spec:
             value: "{{ $.Values.global.log.slowLogProcessSlowerThan }}"
           - name: SLOW_LOG_RPC_SLOWER_THAN
             value: "{{ $.Values.global.log.slowLogRpcSlowerThan }}"
-          - name: ETCD_CERT_DIR
-            value: {{ $.Values.global.etcd.etcdCertDir }}
           - name: YUANRONG_IAM_DIR
             value: {{ $.Values.global.tenantAuth.yuanrong.yuanrongIamDir }}
           - name: WORKER_PROBE_PATH
@@ -403,10 +390,6 @@ spec:
             hugepages-2Mi: {{ $.Values.global.resources.datasystemWorker.requests.hugepages2Mi}}
             {{- end }}
         volumeMounts:
-        {{- if $.Values.global.etcd.enableEtcdAuth }}
-        - mountPath: {{ $.Values.global.etcd.etcdCertDir }}
-          name: etcd-cert-empty-dir
-        {{- end }}
         {{- if $.Values.global.tenantAuth.authorizationEnable }}
         {{- if (eq $.Values.global.tenantAuth.iamKit "yuanrong_iam") }}
         - mountPath: {{ $.Values.global.tenantAuth.yuanrong.yuanrongIamDir }}
@@ -458,7 +441,6 @@ spec:
         fsGroup: {{ $.Values.global.fsGid }}
       imagePullSecrets:
         - name: auth
-        - name: auth-etcd
         - name: secret-key
         - name: secret-yuanrong-iam
         - name: default-secret
@@ -472,15 +454,6 @@ spec:
         securityContext:
           runAsUser: 0
         {{- $initCmds := list }}
-        {{- if $.Values.global.etcd.enableEtcdAuth }}
-        {{- $initCmds = append $initCmds (printf "cp -rH /home/yuanrong/etcd-cert/* %s" $.Values.global.etcd.etcdCertDir) }}
-        {{- $initCmds = append $initCmds (printf "chmod 700 %s" $.Values.global.etcd.etcdCertDir) }}
-        {{- $initCmds = append $initCmds (printf "chown -R -h yuanrong:yuanrong %s" $.Values.global.etcd.etcdCertDir) }}
-        {{- $initCmds = append $initCmds (printf "chmod 400 %s/ca.crt" $.Values.global.etcd.etcdCertDir) }}
-        {{- $initCmds = append $initCmds (printf "chmod 400 %s/client.crt" $.Values.global.etcd.etcdCertDir) }}
-        {{- $initCmds = append $initCmds (printf "chmod 400 %s/client.key" $.Values.global.etcd.etcdCertDir) }}
-        {{- $initCmds = append $initCmds (printf "chmod 400 %s/passphrase" $.Values.global.etcd.etcdCertDir) }}
-        {{- end }}
         {{- range $.Values.global.mount }}
         {{- if and .hostPath .mountPath }}
         {{- $initCmds = append $initCmds (printf "chmod 750 %s" .mountPath) }}
@@ -515,12 +488,6 @@ spec:
             cpu: 150m
             memory: 200Mi
         volumeMounts:
-        {{- if $.Values.global.etcd.enableEtcdAuth}}
-        - mountPath: {{ $.Values.global.etcd.etcdCertDir }}
-          name: etcd-cert-empty-dir
-        - mountPath: "/home/yuanrong/etcd-cert"
-          name: etcd-cert
-        {{- end }}
         {{- if $.Values.global.tenantAuth.authorizationEnable }}
         {{- if (eq $.Values.global.tenantAuth.iamKit "yuanrong_iam") }}
         - mountPath: {{ $.Values.global.tenantAuth.yuanrong.yuanrongIamDir }}
@@ -542,23 +509,6 @@ spec:
         - mountPath: /home/yuanrong/datasystem/rocksdb
           name: rocksdb
       volumes:
-        {{- if $.Values.global.etcd.enableEtcdAuth }}
-        - emptyDir: {}
-          name: etcd-cert-empty-dir
-        - name: etcd-cert
-          secret:
-            secretName: auth-etcd
-            defaultMode: 0400
-            items:
-              - key: ca.crt
-                path: ca.crt
-              - key: client.crt
-                path: client.crt
-              - key: client.key
-                path: client.key
-              - key: passphrase
-                path: passphrase
-        {{- end }}
         {{- if $.Values.global.tenantAuth.authorizationEnable }}
         {{- if (eq $.Values.global.tenantAuth.iamKit "yuanrong_iam") }}
         - emptyDir: {}

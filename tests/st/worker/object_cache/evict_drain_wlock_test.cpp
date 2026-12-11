@@ -49,7 +49,7 @@ class EvictDrainWLockTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 2;
         opts.waitWorkerReady = true;
         opts.workerGflagParams = "-shared_memory_size_mb=32 -slow_log_process_slower_than=1 -v=2";
@@ -60,7 +60,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartWorkers());
         for (size_t i = 0; i < 2; i++) {
             DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, i));

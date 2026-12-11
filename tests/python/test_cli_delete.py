@@ -45,8 +45,7 @@ class FakeNative:
 def make_args(**overrides):
     values = {
         "delete_command": "cluster",
-        "etcd_address": "192.0.2.10:2379",
-        "coordinator_address": None,
+        "coordinator_address": "127.0.0.1:31511",
         "cluster_name": "",
         "worker_address": ["192.0.2.10:20010"],
         "force": False,
@@ -105,15 +104,8 @@ class CliDeleteTest(unittest.TestCase):
         self.assertEqual(len(payload["deleted_members"]), 2)
         self.assertEqual(FakeNative.captured_addresses, ["192.0.2.10:20010", "192.0.2.11:20010"])
 
-    def test_backend_selection_error_when_both_specified(self):
-        args = make_args(coordinator_address="192.0.2.10:31511")
-        exit_code, _, payload = self.run_command(args)
-        self.assertEqual(exit_code, 1)
-        self.assertEqual(list(payload), ["schema_version", "cluster_name", "status", "error"])
-        self.assertEqual(payload["status"], "Invalid parameter")
-
-    def test_backend_selection_error_when_neither_specified(self):
-        args = make_args(etcd_address=None, coordinator_address=None)
+    def test_missing_coordinator_address(self):
+        args = make_args(coordinator_address=None)
         exit_code, _, payload = self.run_command(args)
         self.assertEqual(exit_code, 1)
         self.assertEqual(payload["status"], "Invalid parameter")
@@ -128,11 +120,10 @@ class CliDeleteTest(unittest.TestCase):
         self.assertEqual(payload["status"], "RPC unavailable")
 
     def test_coordinator_backend_is_forwarded(self):
-        args = make_args(etcd_address=None, coordinator_address="192.0.2.10:31511")
+        args = make_args(coordinator_address="192.0.2.10:31511")
         exit_code, _, payload = self.run_command(args)
         self.assertEqual(exit_code, 0)
         self.assertEqual(FakeNative.captured_options.coordinator_address, "192.0.2.10:31511")
-        self.assertEqual(FakeNative.captured_options.etcd_address, "")
 
     def test_cluster_name_is_forwarded(self):
         args = make_args(cluster_name="test-cluster")

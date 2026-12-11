@@ -10,7 +10,7 @@ IServiceDiscovery
     调用方应在创建客户端前显式调用 :cpp:func:`IServiceDiscovery::Init` 并检查返回状态；客户端初始化流程
     不保证代替调用方调用该函数。
 
-    openYuanrong datasystem 提供基于 ETCD 的 :cpp:class:`ServiceDiscovery` 和基于 Coordinator 的
+    openYuanrong datasystem 提供基于 Coordinator 的
     :cpp:class:`CoordinatorServiceDiscovery`。
 
     **公共函数**

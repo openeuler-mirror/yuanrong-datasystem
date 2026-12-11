@@ -69,3 +69,23 @@ ds_cc_test_library(
         "//tests/st/cluster:test_port_allocator",
     ],
 )
+
+# Manual client STs that link st_common need the Worker service providers explicitly.
+cc_library(
+    name = "st_worker_link_providers",
+    testonly = True,
+    visibility = ["//tests:__subpackages__"],
+    deps = [
+        "//src/datasystem/common/l2cache:persistence_api",
+        "//src/datasystem/master/object_cache:master_worker_oc_local_api",
+        "//src/datasystem/worker:worker_liveness_check",
+        "//src/datasystem/worker:worker_oc_server",
+        "//src/datasystem/worker:worker_service_impl",
+        "//src/datasystem/worker/object_cache:worker_oc_eviction_manager",
+        "//src/datasystem/worker/object_cache:worker_worker_oc_service_impl",
+        "//src/datasystem/worker/object_cache/device:worker_device_oc_manager",
+        "//src/datasystem/worker/object_cache/service:worker_oc_service_delete_impl",
+        "//src/datasystem/worker/object_cache/service:worker_oc_service_multi_publish_impl",
+        "//src/datasystem/worker/object_cache/service:worker_oc_service_publish_impl",
+    ],
+)

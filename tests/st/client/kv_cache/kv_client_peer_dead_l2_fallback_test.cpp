@@ -56,7 +56,6 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 0;
         opts.numOBS = 1;
         opts.numCoordinators = 1;
         // node_timeout_s=60: keep the hash ring stable during the test so the pre-filtered key's

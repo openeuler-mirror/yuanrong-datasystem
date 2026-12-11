@@ -881,6 +881,23 @@ TEST(DsCoordinationBackendSessionTest, ShutdownDrainsRegisteredCallback)
     EXPECT_TRUE(stopping.get().IsOk());
 }
 
+TEST(DsCoordinationBackendSessionTest, ShutdownEventSourcesPreservesSynchronousOperations)
+{
+    DeterministicCoordinatorProxy proxy;
+    AddSuccessfulBatch(proxy, COORDINATOR_A);
+    DsCoordinationBackend backend(&proxy, WATCHER_ADDRESS);
+    ASSERT_TRUE(backend.WatchEvents(TwoWatchPlan()).IsOk());
+    ASSERT_TRUE(backend.ShutdownEventSources().IsOk());
+
+    const std::string expected = "synchronous-value";
+    ASSERT_TRUE(backend.CAS("/sync", "key", "", expected).IsOk());
+    ASSERT_EQ(proxy.LastPutValue(), expected);
+    proxy.SetRangeEntries({ { "/sync/key", proxy.LastPutValue(), 1, 1 } });
+    std::string actual;
+    ASSERT_TRUE(backend.Get("/sync", "key", actual).IsOk());
+    EXPECT_EQ(actual, expected);
+}
+
 TEST(DsCoordinationBackendSessionTest, RawValueCasCarriesRangeCoordinatorIdFence)
 {
     DeterministicCoordinatorProxy proxy;
@@ -1035,6 +1052,15 @@ TEST(DsCoordinationBackendSessionTest, InitialLeaseFactSurvivesReadyLifecycleTra
     EXPECT_TRUE(backend.IsFirstKeepAliveSent());
     ASSERT_TRUE(backend.UpdateNodeState(MemberLifecycleState::READY).IsOk());
     EXPECT_TRUE(backend.IsFirstKeepAliveSent());
+    ASSERT_TRUE(backend.UpdateNodeState(MemberLifecycleState::EXITING).IsOk());
+    EXPECT_TRUE(backend.IsFirstKeepAliveSent());
+    ASSERT_TRUE(backend.UpdateNodeState(MemberLifecycleState::READY).IsOk());
+    HostPort localAddress;
+    ASSERT_TRUE(localAddress.ParseString(WATCHER_ADDRESS).IsOk());
+    ASSERT_TRUE(backend.InformReconciliationDone(localAddress).IsOk());
+    MembershipValue stored;
+    ASSERT_TRUE(MembershipValueCodec::Decode(proxy.LastPutValue(), stored).IsOk());
+    EXPECT_EQ(stored.lifecycleState, MemberLifecycleState::EXITING);
 }
 
 TEST(DsCoordinationBackendSessionTest, InitialSuccessfulLeaseDoesNotReconcileBeforeReady)

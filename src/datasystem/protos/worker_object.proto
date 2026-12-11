@@ -145,7 +145,7 @@ message TopologyTaskSummaryPb {
 message GetClusterStateRspPb {
   // Authoritative only when ready is true; a reachable not-ready response may leave this legacy field false.
   bool coordinator_available = 1;
-  // Binary topology member identity. Deploy this schema cluster-wide before relying on ETCD-outage degradation:
+  // Binary topology member identity. Deploy this schema cluster-wide before using binary identities because
   // legacy readers declare this field as string and cannot parse every possible 16-byte identity.
   bytes node_id = 2;
   int64 topology_version = 3;

@@ -28,7 +28,6 @@
 #include "common.h"
 #include "client/object_cache/oc_client_common.h"
 #include "datasystem/common/flags/flags.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/thread_pool.h"
 #include "datasystem/common/util/timer.h"
@@ -44,7 +43,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         constexpr uint8_t WORKER_NUM = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = WORKER_NUM;
     }
@@ -163,7 +162,7 @@ public:
         const int workrCount = 2;
         opts.numWorkers = workrCount;
         opts.enableSpill = true;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams += " -shared_memory_size_mb=10 -v=1 -spill_size_limit=104857600";
         opts.injectActions = "worker.Spill.Sync:return()";
     }
@@ -268,7 +267,7 @@ public:
     {
         KVCacheClientStorageTest::SetClusterSetupOptions(opts);
         opts.workerGflagParams += " -object_del_retry_delay_sec=1";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 3;  // start 3 nodes.
         opts.disableRocksDB = false;
     }

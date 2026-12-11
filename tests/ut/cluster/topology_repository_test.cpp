@@ -106,7 +106,11 @@ TEST(TopologyRepositoryTest, TaskMaterializationAcceptsAndPreservesMonotonicProg
     TopologyMigrateTask task{ taskId,        TopologyChangeType::SCALE_OUT,          2, "127.0.0.1:1",
                               "127.0.0.1:2", { { "127.0.0.1:1", { 1, 10 }, false } } };
     DS_ASSERT_OK(repository.CreateTaskIfAbsent(TopologyTask{ task }));
-    TopologyExecutionFence fence{ taskId, TopologyTaskKind::MIGRATE, TopologyChangeType::SCALE_OUT, 2 };
+    TopologyExecutionFence fence;
+    fence.taskId = taskId;
+    fence.taskKind = TopologyTaskKind::MIGRATE;
+    fence.batchType = task.type;
+    fence.batchEpoch = task.epoch;
     fence.executor = { std::string(16, 'a'), task.executorAddress };
     fence.ranges = { { 1, 10 } };
     TaskProgressOutcome outcome;

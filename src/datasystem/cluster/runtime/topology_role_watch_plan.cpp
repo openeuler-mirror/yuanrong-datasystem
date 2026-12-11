@@ -19,22 +19,19 @@ Status BuildTopologyRoleWatchPlan(TopologyRuntimeRole role, const std::string &l
     CHECK_FAIL_RETURN_STATUS(startRevision >= WATCH_FROM_NOW, K_INVALID,
                              "cluster topology watch revision is below WATCH_FROM_NOW");
     std::vector<WatchKey> built{ { keys.TopologyTable(), TopologyKeyHelper::TopologyKey(), startRevision } };
-    if (role == TopologyRuntimeRole::WORKER || role == TopologyRuntimeRole::UNIFIED_ETCD) {
+    if (role == TopologyRuntimeRole::WORKER) {
         std::string notifyKey;
         RETURN_IF_NOT_OK(TopologyKeyHelper::NotifyKey(localAddress, notifyKey));
         built.emplace_back(WatchKey{ keys.NotifyTable(), std::move(notifyKey), startRevision });
-    }
-    if (role == TopologyRuntimeRole::WORKER) {
+
         built.front().skipInitialKvs = true;
         std::string probeKey;
         RETURN_IF_NOT_OK(TopologyKeyHelper::ProbeKey(localAddress, probeKey));
         built.emplace_back(WatchKey{ keys.ProbeTable(), std::move(probeKey), startRevision });
         built.emplace_back(WatchKey{ keys.MembershipTable(), "", startRevision });
     }
-    if (role == TopologyRuntimeRole::CONTROLLER || role == TopologyRuntimeRole::UNIFIED_ETCD) {
-        if (role == TopologyRuntimeRole::CONTROLLER) {
-            CHECK_FAIL_RETURN_STATUS(localAddress.empty(), K_INVALID, "Controller watch plan has a local address");
-        }
+    if (role == TopologyRuntimeRole::CONTROLLER) {
+        CHECK_FAIL_RETURN_STATUS(localAddress.empty(), K_INVALID, "Controller watch plan has a local address");
         built.emplace_back(WatchKey{ keys.MembershipTable(), "", startRevision });
     } else if (role != TopologyRuntimeRole::WORKER) {
         CHECK_FAIL_RETURN_STATUS(role == TopologyRuntimeRole::OBSERVER && localAddress.empty(), K_INVALID,

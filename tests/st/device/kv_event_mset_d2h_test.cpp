@@ -97,7 +97,7 @@ public:
             "-arena_per_tenant=2 -kv_events_config={\"bind_endpoint\":\""
             + endpoint_ + "\",\"backend_id\":\"worker-0\",\"tenant_id\":\"default\",\"dp_rank\":0,"
                           "\"queue_capacity\":1024}";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         FLAGS_v = 1;
     }
 
@@ -218,7 +218,7 @@ public:
             + endpoint_ + "\",\"backend_id\":\"worker-0\",\"tenant_id\":\"default\",\"dp_rank\":0,"
                           "\"queue_capacity\":1024}";
         opts.injectActions = "evictAction.setDelete:call()";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         FLAGS_v = 1;
     }
 };

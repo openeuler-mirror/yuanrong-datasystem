@@ -17,8 +17,6 @@ Python
    yr.datasystem.kv_client.ReadOnlyBuffer
    yr.datasystem.kv_client.SetParam
    yr.datasystem.service_discovery.ServiceAffinityPolicy
-   yr.datasystem.service_discovery.ServiceDiscoveryOptions
-   yr.datasystem.service_discovery.ServiceDiscovery
    yr.datasystem.service_discovery.CoordinatorServiceDiscoveryOptions
    yr.datasystem.service_discovery.CoordinatorServiceDiscovery
    yr.datasystem.object_client.ObjectClient
@@ -166,10 +164,6 @@ KV接口
 
    * - :doc:`yr.datasystem.service_discovery.ServiceAffinityPolicy <yr.datasystem.service_discovery.ServiceAffinityPolicy>`
      - 服务发现选择 Worker 时使用的节点亲和性策略。
-   * - :doc:`yr.datasystem.service_discovery.ServiceDiscoveryOptions <yr.datasystem.service_discovery.ServiceDiscoveryOptions>`
-     - 通过 ETCD 发现 Worker 时使用的配置。
-   * - :doc:`yr.datasystem.service_discovery.ServiceDiscovery <yr.datasystem.service_discovery.ServiceDiscovery>`
-     - 通过 ETCD 获取可用 Worker。
    * - :doc:`yr.datasystem.service_discovery.CoordinatorServiceDiscoveryOptions <yr.datasystem.service_discovery.CoordinatorServiceDiscoveryOptions>`
      - 通过 Coordinator 发现 Worker 时使用的配置。
    * - :doc:`yr.datasystem.service_discovery.CoordinatorServiceDiscovery <yr.datasystem.service_discovery.CoordinatorServiceDiscovery>`

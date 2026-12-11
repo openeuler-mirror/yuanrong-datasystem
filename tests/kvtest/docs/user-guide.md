@@ -27,7 +27,7 @@
 | GCC | >= 10 | 支持 C++17 |
 | CMake | >= 3.14 | 可选编译工具（`-b cmake` 时使用） |
 | patch | 任意 | cmake+brpc 模式需要（apply 第三方 .patch） |
-| etcd | >= 3.5 | 集群注册发现 |
+| Coordinator | 随 DataSystem 安装 | 集群注册发现 |
 | datasystem Worker | 运行中 | 至少 1 个 Worker 节点 |
 
 > 默认 Bazel 模式无需预装 SDK，直接构建 `//tests/kvtest:kvtest`，包含 in-tree `datasystem` 客户端，二进制自包含；并自动启用 `KVTEST_USE_BRPC` ---- brpc 控制面 + bthread pipeline/notify 池。
@@ -118,7 +118,7 @@ bash tests/test_standalone_mode.sh
   "mode": "pipeline",
   "instance_id": 0,
   "listen_port": 9000,
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "",
   "host_id_env_name": "HOST_IP",
   "connect_options": {
@@ -152,9 +152,8 @@ bash tests/test_standalone_mode.sh
 | `mode` | string | 自动推断 | 运行模式：`"pipeline"` / `"cache"` / `"benchmark"`，不设置时根据其他参数自动推断 |
 | `instance_id` | int | 0 | 实例唯一标识，同一测试中不可重复 |
 | `listen_port` | int | 9000 | HTTP 服务端口（接收通知） |
-| `etcd_address` | string | **必填** | etcd 地址，格式 `ip:port`。与 `coordinator_address` / `jf_address` 三选一 |
-| `coordinator_address` | string | "" | coordinator 服务发现地址，格式 `ip:port`。设置后使用 `CoordinatorServiceDiscovery` 替代 etcd，此时 `etcd_address` 留空 |
-| `jf_address` | string | "" | 外部服务发现地址，格式 `ip:port`。设置后通过 `UserCoordinatorDiscovery` 从服务发现获取 Coordinator 地址，优先级高于 `coordinator_address` 和 `etcd_address` |
+| `coordinator_address` | string | "" | Coordinator 的 IPv4 地址和端口，未配置 `jf_address` 时必填 |
+| `jf_address` | string | "" | 外部服务发现地址，格式 `ip:port`。设置后通过 `UserCoordinatorDiscovery` 从服务发现获取 Coordinator 地址，优先级高于 `coordinator_address` |
 | `jf_service` | string | "kvcache_coordinator" | 服务发现注册的服务名，配合 `jf_address` 使用 |
 | `cluster_name` | string | "" | 集群名，多集群环境区分 |
 | `host_id_env_name` | string | "HOST_IP" | Worker IP 环境变量名 |
@@ -315,7 +314,7 @@ python3 deploy_client.py gen-config -p ds-worker -n datasystem \
 | `--verify-fail-op` | Pipeline/Cache | 校验失败让操作计入 Fail（默认关，仅 `verify_fail`+1 + 告警） |
 | `--enable-local-cache` | 全部 | 启用 SDK 客户端本地缓存（默认 `true`，裸 flag = `true`）。传 `false` 时 Get 走 Transport 层 |
 | `--data-placement-policy` | 全部 | Set/MSet 数据放置策略，默认 `PREFERRED_SAME_NODE` |
-| `--coordinator-address` | 全部 | 使用 coordinator 服务发现替代 etcd：写入 `coordinator_address` 并省略 `etcd_address`。优先级高于 `--etcd-address` |
+| `--coordinator-address` | 全部 | 指定 Coordinator 地址 |
 
 ### 3.4 收集结果
 
@@ -494,7 +493,7 @@ python3 deploy_worker.py deploy -p ds-worker -n datasystem \
 
 | 问题 | 原因 | 解决方案 |
 |------|------|---------|
-| `KVClient init failed: connection refused` | Worker 未启动或端口不对 | 检查 `dscli start -w` 和 `etcd_address` |
+| `KVClient init failed: connection refused` | Worker 未启动或端口不对 | 检查 `dscli start -w` |
 | `Warmup Set failed permanently` | Worker 共享内存不足 | 增大 `--shared_memory_size_mb` 或减少 `key_pool_size` |
 | `warmupTimeoutSeconds exceeded` | Reader 等待 Writer 预热超时 | 检查网络连通性，增大 `warmup_timeout_seconds` |
 | `libdatasystem.so: not found` | LD_LIBRARY_PATH 未设置 | `export LD_LIBRARY_PATH=./lib:$LD_LIBRARY_PATH` |
@@ -506,7 +505,7 @@ python3 deploy_worker.py deploy -p ds-worker -n datasystem \
 **多 Worker RocksDB 冲突解决：**
 ```bash
 # Worker 1
-dscli start -w --worker_address 127.0.0.1:31501 --etcd_address 127.0.0.1:2379
+dscli start -w --worker_address 127.0.0.1:31501 --coordinator_address 127.0.0.1:31511
 
 # Worker 2（独立路径）
 dscli generate_config -o ./

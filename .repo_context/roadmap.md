@@ -58,7 +58,6 @@ Completed in this phase so far:
 - `tests-and-reproduction.md`
 - `common-infra.md`
 - `runtime/topology/README.md`
-- `runtime/etcd-metadata/README.md`
 - `runtime/coordinator-election/README.md`
 - `logging/README.md`
 - `logging/trace-and-context.md`
@@ -80,7 +79,7 @@ Goal:
 Candidates:
 
 - request/data path maps across client, worker, master, and storage layers;
-- cluster management and external ETCD coordination flows;
+- cluster management and Coordinator flows;
 - cache semantics and reliability options;
 - hetero object / transfer engine relationships;
 - module-level review checklists and failure hotspots.
@@ -90,7 +89,7 @@ Likely next document splits:
 - `client-sdk.md` -> `cpp-api`, `python-binding`, `connect-options-auth`
 - `worker-runtime.md` -> `startup-lifecycle`, `worker-service`
 - `common-infra.md` -> `rpc-and-transport`, `shared-memory`, `kvstore-backends`, `metrics-and-logging`, `device-and-rdma`
-- deepen `modules/runtime/topology/README.md`, `modules/runtime/etcd-metadata/README.md`, and
+- deepen `modules/runtime/topology/README.md` and
   `modules/runtime/coordinator-election/README.md` independently as their source-backed boundaries evolve
 
 ## Phase 3

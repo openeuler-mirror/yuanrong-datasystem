@@ -73,7 +73,6 @@ set(WORKER_OBJECT_CACHE_DEPEND_LIBS
         worker_flags
         common_hixl_runtime
         ${TBB_LIBRARY}
-        common_etcd
         common_log
         common_util
         common_request_context

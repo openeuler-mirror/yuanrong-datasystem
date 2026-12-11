@@ -47,7 +47,6 @@ const std::array<ResourceFieldDesc, DESC_COUNT> DESC_TABLE = {
     ResourceFieldDesc{ { "active_client_count" }, { true }, '/', true, "active_client_count" },
     ResourceFieldDesc{ { "object_count" }, { true }, '/', true, "object_count" },
     ResourceFieldDesc{ { "object_size" }, { true }, '/', true, "object_size" },
-    ResourceFieldDesc{ { "success_rate" }, { true }, '/', true, "etcd_request_success_rate" },
     ResourceFieldDesc{ {}, {}, '/', false, "obs_request_success_rate" },
     ResourceFieldDesc{ { "idle_num", "current_total_num", "max_thread_num", "waiting_task_num", "thread_pool_usage" },
         { true, true, true, true, true }, '/', true, "master_async_tasks_thread_pool" },

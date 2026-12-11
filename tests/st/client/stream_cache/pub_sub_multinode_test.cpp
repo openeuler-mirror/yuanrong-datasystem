@@ -80,7 +80,7 @@ std::once_flag PubSubMultiNodeTest::onceFlag_;
 #ifdef MULTI_NODE
 void PubSubMultiNodeTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = WORKER_COUNT;
     opts.workerGflagParams = " -page_size=" + std::to_string(PAGE_SIZE);
     SCClientCommon::SetClusterSetupOptions(opts);

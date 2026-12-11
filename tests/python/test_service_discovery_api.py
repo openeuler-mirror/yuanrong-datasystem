@@ -48,22 +48,6 @@ class FakeServiceAffinityPolicy:
     RANDOM = 2
 
 
-class FakeServiceDiscoveryOptions:
-    __slots__ = (
-        "etcd_address",
-        "cluster_name",
-        "etcd_ca",
-        "etcd_cert",
-        "etcd_key",
-        "etcd_dns_name",
-        "username",
-        "password",
-        "token_refresh_interval_sec",
-        "host_id_env_name",
-        "affinity_policy",
-    )
-
-
 class FakeCoordinatorServiceDiscoveryOptions:
     __slots__ = (
         "service_address",
@@ -118,9 +102,7 @@ def install_fake_native_module():
 
     fake_ds = types.ModuleType("yr.datasystem.lib.libds_client_py")
     fake_ds.ServiceAffinityPolicy = FakeServiceAffinityPolicy
-    fake_ds.ServiceDiscoveryOptions = FakeServiceDiscoveryOptions
     fake_ds.CoordinatorServiceDiscoveryOptions = FakeCoordinatorServiceDiscoveryOptions
-    fake_ds.ServiceDiscovery = FakeNativeDiscovery
     fake_ds.CoordinatorServiceDiscovery = FakeNativeDiscovery
     fake_ds.KVClient = FakeNativeKVClient
     fake_ds.ExistenceOpt = type("ExistenceOpt", (), {"NONE": 0, "NX": 1})
@@ -206,26 +188,11 @@ class TestServiceDiscoveryApi(unittest.TestCase):
 
         native_discovery = service_discovery.native_discovery
         self.assertTrue(service_discovery.initialized)
+        self.assertEqual(native_discovery.options.cluster_name, "cluster-a")
         self.assertEqual(native_discovery.init_calls, 1)
         self.assertEqual(native_discovery.select_worker_calls, 0)
         self.assertEqual(len(FakeNativeKVClient.instances), 1)
         self.assertIs(FakeNativeKVClient.instances[0].args[-3], native_discovery)
-
-    def test_kv_client_passes_etcd_discovery_to_native_client(self):
-        discovery_module = importlib.import_module("yr.datasystem.service_discovery")
-        kv_module = importlib.import_module("yr.datasystem.kv_client")
-
-        options = discovery_module.ServiceDiscoveryOptions()
-        options.etcd_address = "etcd-address"
-        options.cluster_name = "cluster-a"
-        service_discovery = discovery_module.ServiceDiscovery(options)
-        service_discovery.init()
-
-        kv_module.KVClient(service_discovery=service_discovery)
-
-        self.assertEqual(len(FakeNativeKVClient.instances), 1)
-        self.assertIs(FakeNativeKVClient.instances[0].args[-3], service_discovery.native_discovery)
-        self.assertEqual(service_discovery.native_discovery.options.cluster_name, "cluster-a")
 
     def test_kv_client_without_discovery_uses_host_port(self):
         kv_module = importlib.import_module("yr.datasystem.kv_client")

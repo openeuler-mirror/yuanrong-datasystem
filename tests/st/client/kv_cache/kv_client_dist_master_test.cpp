@@ -34,7 +34,6 @@
 #include "common.h"
 #include "cluster/topology_token_helper.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/status_helper.h"
@@ -44,7 +43,6 @@
 #include "datasystem/utils/status.h"
 #include "client/object_cache/oc_client_common.h"
 
-DS_DECLARE_string(etcd_address);
 
 namespace datasystem {
 namespace st {
@@ -56,7 +54,7 @@ class STCClientDistMasterTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 3;
         opts.numOBS = 1;
         opts.workerGflagParams = "-node_timeout_s=5 -node_dead_timeout_s=8";
@@ -68,8 +66,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        InitTestEtcdInstance();
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(inject::Set("ListenWorker.CheckHeartbeat.interval", "call(500)"));
         DS_ASSERT_OK(inject::Set("ListenWorker.CheckHeartbeat.heartbeat_interval_ms", "call(500)"));
         DS_ASSERT_OK(inject::Set("ClientWorkerCommonApi.SendHeartbeat.timeoutMs", "call(500)"));
@@ -84,7 +81,7 @@ public:
     }
 
 protected:
-    void InitTestEtcdInstance();
+
 
     void InitClients(int32_t timeoutMs = 60000);
 
@@ -118,32 +115,11 @@ protected:
                                               FormatString("return(%s,%u)", key, tokens.front())));
     }
 
-    std::unique_ptr<EtcdStore> db_;
     std::shared_ptr<KVClient> client_;
     std::shared_ptr<KVClient> client1_;
     std::shared_ptr<KVClient> client2_;
     std::unordered_map<HostPort, std::string> uuidMap_;
 };
-
-void STCClientDistMasterTest::InitTestEtcdInstance()
-{
-    std::string etcdAddress;
-    for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-        std::pair<HostPort, HostPort> addrs;
-        cluster_->GetEtcdAddrs(i, addrs);
-        if (!etcdAddress.empty()) {
-            etcdAddress += ",";
-        }
-        etcdAddress += addrs.first.ToString();
-    }
-    FLAGS_etcd_address = etcdAddress;
-    LOG(INFO) << "The etcd address is:" << FLAGS_etcd_address << std::endl;
-    db_ = std::make_unique<EtcdStore>(etcdAddress);
-    if ((db_ != nullptr) && (db_->Init().IsOk())) {
-        // We don't check rc here. If table to drop does not exist, it's fine.
-        (void)RegisterTopologyTables(*db_);
-    }
-}
 
 void STCClientDistMasterTest::StartClustersAndWaitReady(int32_t timeoutMs)
 {
@@ -186,10 +162,8 @@ void STCClientDistMasterTest::InitClients(int32_t timeoutMs)
 
 void STCClientDistMasterTest::GetWorkerUuids()
 {
-    std::string value;
-    DS_ASSERT_OK(db_->Get(GetTopologyTableName(), "", value));
     ClusterTopologyPb ring;
-    ring.ParseFromString(value);
+    DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
     for (auto worker : ring.members()) {
         HostPort workerAddr;
         DS_ASSERT_OK(workerAddr.ParseString(worker.first));
@@ -948,9 +922,7 @@ TEST_F(STCClientDistMasterTest, DISABLED_LEVEL1_TestBoundaryValue)
 
 TEST_F(STCClientDistMasterTest, LEVEL1_ProcessRequestBeforeReady)
 {
-    ExternalCluster *externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     DS_ASSERT_OK(inject::Clear("ListenWorker.CheckHeartbeat.heartbeat_interval_ms"));
-    DS_ASSERT_OK(externalCluster_->StartForkWorkerProcess());
 
     StartClustersAndWaitReady(5000);
     SetParam param{ .writeMode = WriteMode::WRITE_THROUGH_L2_CACHE };
@@ -993,7 +965,7 @@ TEST_F(STCClientDistMasterTest, LEVEL1_ProcessRequestBeforeReady)
         sendOnW0.join();
     });
 
-    DS_ASSERT_OK(externalCluster_->StartWorkerByForkProcess(0));
+    DS_ASSERT_OK(cluster_->StartNode(WORKER, 0, ""));
     DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, 0, 20));
     sleep(1);
 }
@@ -1066,7 +1038,7 @@ class STCClientDistMasterOOMTest : public STCClientDistMasterTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 3;
         opts.numOBS = 1;
         opts.workerGflagParams = " -v=1 -shared_memory_size_mb=64";

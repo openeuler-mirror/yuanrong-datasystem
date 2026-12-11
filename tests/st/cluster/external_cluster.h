@@ -89,7 +89,7 @@ public:
     // Path for writing to NAS.  Special keyword of "none" means read-only NAS
     std::string nasDir;
 
-    std::string etcdPrefix;
+    std::string clusterName;
 
     std::string yuanrong_iam_url = "https://testyuanrongiam.com";
 
@@ -158,36 +158,6 @@ public:
     ~WorkerProcess() override = default;
 };
 
-class EtcdProcess : public Subprocess {
-public:
-    EtcdProcess(const std::string &cmd, const std::pair<HostPort, HostPort> &addrs) : Subprocess(cmd), addrs_(addrs)
-    {
-    }
-
-    ~EtcdProcess() override = default;
-
-    Status Start() override
-    {
-        if (firstStart_) {
-            cmd_ += " --initial-cluster-state new";
-        } else {
-            cmd_ += " --initial-cluster-state existing";
-        }
-        RETURN_IF_NOT_OK(Subprocess::Start());
-        firstStart_ = false;
-        return Status::OK();
-    }
-
-    const std::pair<HostPort, HostPort> &GetAddrs() const
-    {
-        return addrs_;
-    }
-
-protected:
-    std::pair<HostPort, HostPort> addrs_;
-    bool firstStart_ = true;
-};
-
 class OBSProcess : public Subprocess {
 public:
     OBSProcess(const std::string &cmd, const HostPort &addr) : Subprocess(cmd), addr_(addr)
@@ -227,7 +197,6 @@ public:
 
     Status StopWorker(uint32_t idx);
 
-    Status ShutdownEtcds();
 
     Status ShutdownCoordinators();
 
@@ -249,17 +218,22 @@ public:
 
     bool CheckWorkerProcess(uint32_t idx) override;
 
-    size_t GetEtcdNum() const override;
 
     size_t GetGCSNum() const override;
 
     size_t GetWorkerNum() const override;
 
-    Status GetEtcdAddrs(uint32_t idx, std::pair<HostPort, HostPort> &addrs) const override;
 
-    std::string GetEtcdAddrs() const override;
 
-    Status ReadClusterTopology(ClusterTopologyPb &topology) const override;
+    std::string GetCoordinatorAddrs() const override;
+
+    Status ReadCoordinatorValue(const std::string &key, std::string &value) const override;
+
+    Status DeleteCoordinatorValue(const std::string &key) const override;
+
+    Status CreateCoordinatorProxy(std::unique_ptr<ICoordinatorServiceProxy> &proxy) const override;
+
+    Status ReadClusterTopology(ClusterTopologyPb &topology, const std::string &clusterName = "") const override;
 
     Status GetCoordinatorAddr(uint32_t idx, HostPort &addr) const;
 
@@ -271,13 +245,11 @@ public:
 
     Status GetMetaServerAddr(HostPort &addr) const override;
 
-    pid_t GetEtcdPid(uint32_t idx) const override;
 
     pid_t GetGCSPid(uint32_t idx) const override;
 
     pid_t GetWorkerPid(uint32_t idx) const override;
 
-    Status StartEtcdCluster() override;
 
     Status StartCoordinatorCluster() override;
 
@@ -287,7 +259,6 @@ public:
 
     Status WaitUntilClusterReadyOrTimeout(int timeoutSecs) override;
 
-    Status KillLeaderEtcd() override;
 
     Status ClearRootDir() override;
 
@@ -362,7 +333,7 @@ private:
     void AppendWorkerRuntimeFlags(int index, const std::string &rootDir, const std::string &gFlag, std::string &cmd);
 
     /**
-     * @brief Append coordinator, ETCD and OBS flags to a Worker launch command.
+     * @brief Append Coordinator and OBS flags to a Worker launch command.
      * @param[in] index Worker index.
      * @param[in,out] cmd Worker launch command.
      * @return Status of the call.
@@ -370,15 +341,12 @@ private:
     Status AppendWorkerBackendFlags(std::string &cmd);
 
 protected:
-    Status StartEtcdNode(int index);
 
     Status StartCoordinatorNode(int index);
 
     Status StartOBS(int index);
 
-    Status WaitEtcdReadyOrTimeout(int timeoutSecs);
 
-    std::string ConstructEtcdCheckHealthCmd() const;
 
     Status CheckProbeFile(const std::string &filepath, int timeoutSecs, pid_t pid);
 
@@ -391,7 +359,6 @@ protected:
 
     ExternalClusterOptions opts_;
 
-    std::vector<std::unique_ptr<EtcdProcess>> etcdProcesses_;
 
     std::vector<std::unique_ptr<CoordinatorProcess>> coordinatorProcesses_;
 
@@ -413,8 +380,6 @@ protected:
     // Msg between ds_llt and control process.
     int32_t message_;
 };
-
-std::string SearchPath(const std::string &exec);
 }  // namespace st
 }  // namespace datasystem
 

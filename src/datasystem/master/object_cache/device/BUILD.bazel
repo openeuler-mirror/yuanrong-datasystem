@@ -23,8 +23,6 @@ ds_cc_library(
         "//src/datasystem/common/rpc:rpc_server_stream_base",
         "//src/datasystem/common/util:common_util",
         "//src/datasystem/worker:cluster_event_type",
-        "//third_party/protos/etcd:rpc_cc_grpc",
-        "//third_party/protos/etcd:rpc_cc_proto",
         "@tbb",
     ],
 )

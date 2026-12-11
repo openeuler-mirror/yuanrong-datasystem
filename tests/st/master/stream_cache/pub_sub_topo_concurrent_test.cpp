@@ -35,7 +35,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 5;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.isStreamCacheCase = true;
     }
 

@@ -1071,7 +1071,7 @@ endfunction()
 
 function(ds_protoc_command output)
     set(${output} ${CMAKE_COMMAND} -E env
-        "LD_LIBRARY_PATH=${gRPC_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:$ENV{LD_LIBRARY_PATH}"
+        "LD_LIBRARY_PATH=${Protobuf_LIB_PATH}:${absl_LIB_PATH}:$ENV{LD_LIBRARY_PATH}"
         "$<TARGET_FILE:protobuf::protoc>" PARENT_SCOPE)
 endfunction()
 

@@ -121,7 +121,7 @@ std::once_flag RemoteSendRecvTest::onceFlag_;
 #ifdef MULTI_NODE
 void RemoteSendRecvTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = 3;
     opts.workerGflagParams = " -page_size=" + std::to_string(PAGE_SIZE);
     opts.vLogLevel = 2;
@@ -1480,7 +1480,7 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 3;
         opts.workerGflagParams = " -sc_local_cache_memory_size_mb=1";
         opts.vLogLevel = 2;

@@ -203,13 +203,6 @@ TEST_F(ValidatorTest, IsInPortRange)
     }
 }
 
-TEST_F(ValidatorTest, ValidateDomainNamePort)
-{
-    EXPECT_TRUE(Validator::ValidateDomainNamePort("qqq", "qwdqwdUL-HUL.dbilqwu-dqHIIIL:32131"));
-    EXPECT_FALSE(Validator::ValidateDomainNamePort("qqq", "-qwdqwdUL-HUL.dbilqwu-dqHIIIL:32131"));
-    EXPECT_FALSE(Validator::ValidateDomainNamePort("qqq", "qwdqwdUL-HUL.dbilqwu-dqHIIIL:82131"));
-}
-
 TEST_F(ValidatorTest, TestEncryptKitFlag)
 {
     ASSERT_TRUE(Validator::ValidateEncryptKit("encrypt_kit", ENCRYPT_KIT_PLAINTEXT));
@@ -233,33 +226,6 @@ TEST_F(ValidatorTest, TestValidateArenaPerTenant)
 
     ASSERT_TRUE(Validator::ValidateArenaPerTenant("FlagName", 1));
     ASSERT_TRUE(Validator::ValidateArenaPerTenant("FlagName", 32));
-}
-
-TEST_F(ValidatorTest, TestValidateEtcdAddresses)
-{
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255:"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255:65536"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255:65536"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255: 65535"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255:65535 "));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", " 255.255.255.255:65535"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255:65534, 255.255.255.255:65535"));
-
-    ASSERT_TRUE(Validator::ValidateEtcdAddresses("FlagName", "0.0.0.0:0"));
-    ASSERT_TRUE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255:65535"));
-    ASSERT_TRUE(Validator::ValidateEtcdAddresses("FlagName", "255.255.255.255:65534,255.255.255.255:65535"));
-    ASSERT_TRUE(Validator::ValidateEtcdAddresses("FlagName", "0.0.0.0:0,0.0.0.0:1"));
-
-    ASSERT_TRUE(Validator::ValidateEtcdAddresses("FlagName", "yr-core-etcd.default.svc.cluster.local:65535"));
-    ASSERT_TRUE(
-        Validator::ValidateEtcdAddresses("FlagName", "localhost:1,yr-core-etcd.default.svc.cluster.local:2379"));
-    ASSERT_TRUE(Validator::ValidateEtcdAddresses(
-        "FlagName", "huahuahua.com:6553,test.com:0,yr-core-etcd.default.svc.cluster.local:2379"));
-
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses("FlagName", "test:0,yr-core-etcd.default.svc.cluster.local:6"));
-    ASSERT_FALSE(Validator::ValidateEtcdAddresses(
-        "FlagName", "huahuahua.com:6553,test:0,yr-core-etcd.default.svc.cluster.local:65536"));
 }
 
 TEST_F(ValidatorTest, TestValidateCoordinatorAddresses)

@@ -90,7 +90,6 @@ using datasystem::StatusCode;
     } while (false)
 
 namespace datasystem {
-class EtcdStore;
 
 namespace st {
 using ClusterTopologyPb = datasystem::ClusterTopologyPb;
@@ -165,6 +164,10 @@ protected:
      */
     int GetFreePort(const int maxPort = 65'535) const;
 
+    Status WaitForWorkerInjectHit(uint32_t workerIndex, const std::string &name) const;
+
+    Status ExpireAndRecoverWorkerMembership(uint32_t workerIndex) const;
+
     Status FindKeyRoutedToWorker(uint32_t workerIndex, const std::string &prefix, std::string &key) const;
 
     Status FindKeysRoutedToWorker(uint32_t workerIndex, const std::string &prefix, size_t keyCount,
@@ -212,23 +215,6 @@ std::string GetMembershipTableName();
  * @return The exact membership table, or an empty string when the cluster name is invalid.
  */
 std::string GetMembershipTableName(const std::string &clusterName);
-
-/**
- * @brief Idempotently register the process cluster topology tables on a test ETCD store.
- * @param[in,out] store Initialized ETCD store.
- * @return K_OK on success; otherwise the key validation or table registration error.
- */
-Status RegisterTopologyTables(EtcdStore &store);
-
-/**
- * @brief Idempotently register named test cluster topology tables on a test ETCD store.
- * @param[in,out] store Initialized ETCD store.
- * @param[in] clusterName Cluster namespace used by the Worker under test.
- * @return K_OK on success; otherwise the key validation or table registration error.
- */
-Status RegisterTopologyTables(EtcdStore &store, const std::string &clusterName);
-
-
 
 // calculate crc32 with polynomial 0xedb88320
 uint32_t GetCrc32(const void *buf, size_t sz, uint32_t checksumbase = 0);

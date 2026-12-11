@@ -32,7 +32,6 @@
 #include "datasystem/common/log/log.h"
 #include "datasystem/client/object_cache/client_worker_api/iclient_worker_api.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/rpc/rpc_auth_keys.h"
 #include "datasystem/common/util/hash_algorithm.h"
 #include "datasystem/common/util/net_util.h"
@@ -176,10 +175,11 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.workerGflagParams = "-client_reconnect_wait_s=1 -ipc_through_shared_memory=true -sc_stream_socket_num=0 "
-                                 "-node_timeout_s=3 -node_dead_timeout_s=6";
+        opts.coordinatorGflagParams = " -node_timeout_s=3 -node_dead_timeout_s=6";
+        opts.workerGflagParams = "-client_reconnect_wait_s=1 -ipc_through_shared_memory=true -sc_stream_socket_num=0";
+        opts.workerGflagParams += opts.coordinatorGflagParams;
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         datasystem::inject::Set("ListenWorker.CheckHeartbeat.interval", "call(500)");
         datasystem::inject::Set("ListenWorker.CheckHeartbeat.heartbeat_interval_ms", "call(500)");
         datasystem::inject::Set("ClientWorkerCommonApi.SendHeartbeat.timeoutMs", "call(500)");
@@ -867,8 +867,7 @@ TEST_F(WorkerDfxTest, DISABLED_TestChangePrimaryCopy)
     DS_ASSERT_OK(client1->Put(objectKey, reinterpret_cast<const uint8_t *>(value1.data()), value1.size(), param));
     std::vector<Optional<Buffer>> buffers;
     DS_ASSERT_OK(client3->Get({ objectKey }, 1'000, buffers));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "heartbeat.sleep", "1*sleep(2000)"));
-    sleep(10);
+    DS_ASSERT_OK(ExpireAndRecoverWorkerMembership(0));
     DS_ASSERT_OK(cluster_->ShutdownNode(WORKER, 2));
     sleep(5);
     DS_ASSERT_OK(client2->Get({ objectKey }, 1'000, buffers));
@@ -883,7 +882,7 @@ public:
     {
         opts.workerGflagParams = "-client_reconnect_wait_s=1 -v=1";
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.disableRocksDB = false;
     }
 
@@ -1049,7 +1048,7 @@ public:
     {
         opts.workerGflagParams = "-client_reconnect_wait_s=1 -node_timeout_s=3 -v=1";
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.disableRocksDB = false;
         datasystem::inject::Set("ListenWorker.CheckHeartbeat.heartbeat_interval_ms", "call(60000)");
     }
@@ -1091,9 +1090,9 @@ class MasterWorkerDisconnectDfxTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.workerGflagParams = "-node_timeout_s=30 -v=3";
+        opts.workerGflagParams = "-node_timeout_s=3 -v=3";
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
     void InitObjectClients()
@@ -1135,10 +1134,7 @@ TEST_F(MasterWorkerDisconnectDfxTest, TestWorkerTimeoutAndPushMeta)
     DS_ASSERT_OK(objClient0_->GIncreaseRef(objKeys, failedObjectKeys));
     ASSERT_EQ(failedObjectKeys.size(), size_t(0));
 
-    // Let hearbeat timeout and master will clear its metadata, then when worker reconnect,
-    // master will ask us to send the metadata to master.
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "heartbeat.sleep", "1*sleep(2000)"));
-    sleep(4);
+    DS_ASSERT_OK(ExpireAndRecoverWorkerMembership(0));
 
     for (size_t i = 0; i < num; ++i) {
         DS_ASSERT_OK(buffers[i]->Publish());
@@ -1179,7 +1175,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.waitWorkerReady = false;
         opts.workerGflagParams = " -client_reconnect_wait_s=5 -node_timeout_s=5 -enable_reconciliation=true";
         opts.disableRocksDB = false;
@@ -1193,7 +1189,6 @@ public:
         utSvcStub0_.reset();
         utSvcStub1_.reset();
         aksk_.reset();
-        db_.reset();
         ExternalClusterTest::TearDown();
     }
 
@@ -1202,25 +1197,13 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        InitEtcd();
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartWorkers());
         for (size_t i = 0; i < WORKER_NUM; ++i) {
             DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, i));
         }
         BuildHashOwnerIndex();
         InitializeTest();
-    }
-
-    void InitEtcd()
-    {
-        std::pair<HostPort, HostPort> addrs;
-        DS_ASSERT_OK(cluster_->GetEtcdAddrs(0, addrs));
-        etcdAddress_ = addrs.first;
-        db_ = std::make_shared<EtcdStore>(etcdAddress_.ToString());
-        if ((db_ != nullptr) && (db_->Init().IsOk())) {
-            (void)RegisterTopologyTables(*db_);
-        }
     }
 
     void BuildHashOwnerIndex()
@@ -1404,10 +1387,8 @@ protected:
     std::unique_ptr<IUtOCStub> utSvcStub0_;
     std::unique_ptr<IUtOCStub> utSvcStub1_;
     std::shared_ptr<AkSkManager> aksk_;
-    std::shared_ptr<EtcdStore> db_;
     HostPort workerAddr0_;
     HostPort workerAddr1_;
-    HostPort etcdAddress_;
     std::vector<std::string> workerAddresses_;
     std::vector<std::pair<uint32_t, std::string>> tokenOwners_;
     std::string ak_ = "QTWAOYTTINDUT2QVKYUC";
@@ -1621,7 +1602,18 @@ TEST_F(WorkerReconciliationDfxTest, LEVEL1_GiveUpReconciliation)
     ASSERT_EQ(rsp.single_client_gref().size(), 2);
 }
 
-TEST_F(WorkerReconciliationDfxTest, LEVEL1_RestartReadyAfterPeerMembershipDeleted)
+class WorkerReconciliationPeerLossTest : public WorkerReconciliationDfxTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        WorkerReconciliationDfxTest::SetClusterSetupOptions(opts);
+        opts.coordinatorGflagParams = FormatString(" -node_timeout_s=%d -node_dead_timeout_s=%d",
+                                                   kRestartReconciliationNodeTimeoutSec,
+                                                   kRestartReconciliationNodeDeadTimeoutSec);
+    }
+};
+
+TEST_F(WorkerReconciliationPeerLossTest, LEVEL1_RestartReadyAfterPeerMembershipDeleted)
 {
     PutObjGIncreaseRef();
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, kRestartReconciliationBlockedPeerInject,
@@ -1638,7 +1630,7 @@ TEST_F(WorkerReconciliationDfxTest, LEVEL1_RestartReadyAfterPeerMembershipDelete
     DS_ASSERT_OK(cluster_->KillWorker(1));
     std::string membershipKey;
     DS_ASSERT_OK(cluster::TopologyKeyHelper::MembershipKey(workerAddresses_[1], membershipKey));
-    auto deleteRc = db_->Delete(GetMembershipTableName(), membershipKey);
+    auto deleteRc = cluster_->DeleteCoordinatorValue(GetMembershipTableName() + "/" + membershipKey);
     ASSERT_TRUE(deleteRc.IsOk() || deleteRc.GetCode() == K_NOT_FOUND) << deleteRc.ToString();
 
     DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, 0, kRestartReconciliationReadyTimeoutSec));
@@ -1724,9 +1716,10 @@ public:
     {
         const uint32_t workerNum = 3;
         opts.numWorkers = workerNum;
-        opts.numEtcd = 1;
-        opts.workerGflagParams =
-            " -v=1 -node_timeout_s=3 -node_dead_timeout_s=" + std::to_string(kRoutedWorkerNodeDeadTimeoutSec);
+        opts.numCoordinators = 1;
+        opts.coordinatorGflagParams = " -node_timeout_s=3 -node_dead_timeout_s="
+                                      + std::to_string(kRoutedWorkerNodeDeadTimeoutSec);
+        opts.workerGflagParams = " -v=1" + opts.coordinatorGflagParams;
         opts.waitWorkerReady = false;
         datasystem::inject::Set("ListenWorker.CheckHeartbeat.interval", "call(500)");
         datasystem::inject::Set("ListenWorker.CheckHeartbeat.heartbeat_interval_ms", "call(500)");
@@ -1738,7 +1731,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     }
 
@@ -1801,11 +1794,12 @@ TEST_F(RoutedWorkerDfxTest, LEVEL1_TestRouteAfterLocalWorkerFailureAndRecovery)
     LOG(INFO) << "Test routing after the local worker fails.";
     StartWorkerAndWaitReady({ 0, 1, 2 });
     InitClients();
+    std::string objKey;
+    DS_ASSERT_OK(FindKeyRoutedToWorker(1, "local_failover_", objKey));
     DS_ASSERT_OK(cluster_->KillWorker(0));
     sleep(kRoutedWorkerNodeDeadTimeoutSec + 1);
     DS_ASSERT_OK(EnablePublishCounting({ 1, 2 }));
 
-    std::string objKey = "obj1";
     size_t objSize = 500 * 1024ul;
     std::string data(objSize, 'a');
     uint64_t worker1PublishBefore = 0;
@@ -1918,7 +1912,7 @@ public:
             "-enable_reconciliation=false";
         auto numWorkers = 2;
         opts.numWorkers = numWorkers;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.disableRocksDB = false;
     }
 };
@@ -1935,7 +1929,7 @@ public:
             nodeTimeout_, nodeDeadTimeout_);
         auto numWorkers = 2;
         opts.numWorkers = numWorkers;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
 protected:
@@ -1968,16 +1962,7 @@ TEST_F(WorkerPushMetaTest, TestWorkerTimeoutAndPushMeta)
     DS_ASSERT_OK(client0->GIncreaseRef(objKeys, failedObjectKeys));
     ASSERT_EQ(failedObjectKeys.size(), size_t(0));
 
-    // Let hearbeat timeout and master will clear its metadata, then when worker reconnect,
-    // master will ask us to send the metadata to master.
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "worker.RunKeepAliveTask", "return(K_RPC_UNAVAILABLE)"));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "worker.KeepAlive.send", "pause()"));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "EtcdStore.LaunchKeepAliveThreads.loopQuickly", "call(0)"));
-
-    std::this_thread::sleep_for(std::chrono::seconds(nodeTimeout_ + 1));
-    cluster_->ClearInjectAction(WORKER, 0, "worker.RunKeepAliveTask");
-    cluster_->ClearInjectAction(WORKER, 0, "worker.KeepAlive.send");
-    std::this_thread::sleep_for(std::chrono::seconds(nodeTimeout_));
+    DS_ASSERT_OK(ExpireAndRecoverWorkerMembership(0));
 
     for (size_t i = 0; i < num; ++i) {
         DS_ASSERT_OK(buffers[i]->Publish());
@@ -1998,7 +1983,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     }
 
@@ -2006,7 +1991,7 @@ public:
     {
         const int workerNum = 3;
         opts.numWorkers = workerNum;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.waitWorkerReady = false;
         const std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
@@ -2046,7 +2031,9 @@ TEST_F(WorkerKillTest, LEVEL1_GetAfterGDecrease)
     std::shared_ptr<ObjectClient> client2;
     InitTestClient(workerIdx2, client2, connectTimeout);
 
-    std::string objectKey = NewObjectKey();
+    // Worker 2 loses its cached copy, but the metadata owner must serve both reference operations.
+    std::string objectKey;
+    DS_ASSERT_OK(FindKeyRoutedToWorker(1, "get_after_gdecrease_", objectKey));
     size_t size = 600 * 1024;
     std::string data = GenRandomString(size);
     std::shared_ptr<Buffer> buffer;

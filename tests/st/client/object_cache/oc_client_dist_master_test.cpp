@@ -18,8 +18,9 @@
 
 #include "common.h"
 #include "cluster/topology_token_helper.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "oc_client_common.h"
+
+#include "datasystem/common/util/timer.h"
 
 namespace datasystem {
 namespace st {
@@ -33,7 +34,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -v=1";
         opts.waitWorkerReady = false;
     }
@@ -43,10 +44,9 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
-        db_ = InitTestEtcdInstance();
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         StartClustersAndWaitReady();
-        GetWorkerUuids(db_.get(), uuidMap_);
+        GetWorkerUuids(uuidMap_);
         // Wait for hash ring ready
         uint64_t waitSecs = 2;
         sleep(waitSecs);
@@ -56,7 +56,6 @@ public:
     {
         objClient0_.reset();
         objClient1_.reset();
-        db_.reset();
         ExternalClusterTest::TearDown();
     }
 
@@ -83,7 +82,6 @@ public:
     }
 
 protected:
-    std::unique_ptr<EtcdStore> db_;
     std::unordered_map<HostPort, std::string> uuidMap_;
     std::shared_ptr<ObjectClient> objClient0_;
     std::shared_ptr<ObjectClient> objClient1_;
@@ -936,7 +934,21 @@ TEST_F(OCClientDistMasterTest, GRefAsyncIncrease)
     ASSERT_EQ(failObjects.size(), static_cast<size_t>(0));
 }
 
-TEST_F(OCClientDistMasterTest, TestWorkerTimeoutAndPushMeta)
+class OCClientDistMasterDfxTest : public OCClientDistMasterTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        opts.numWorkers = 3;
+        opts.numCoordinators = 1;
+        opts.workerGflagParams = " -node_timeout_s=3";
+        opts.waitWorkerReady = false;
+    }
+
+    const int timeoutMs_ = 5000; // 5s timeout
+    const int requestTimeoutMs_ = 300; // 300ms request timeout
+};
+
+TEST_F(OCClientDistMasterDfxTest, TestWorkerTimeoutAndPushMeta)
 {
     LOG(INFO) << "Test worker recovery timeout and master clean its metadata then worker push metadata to master";
     InitObjectClients();
@@ -960,8 +972,7 @@ TEST_F(OCClientDistMasterTest, TestWorkerTimeoutAndPushMeta)
 
     // Let heartbeat timeout and master will clear its metadata, then when worker reconnect,
     // master will ask worker to send the metadata to master.
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "heartbeat.sleep", "1*sleep(2000)"));
-    sleep(10);
+    DS_ASSERT_OK(ExpireAndRecoverWorkerMembership(0));
 
     for (size_t i = 0; i < num; ++i) {
         DS_ASSERT_OK(buffers[i]->Publish());
@@ -1025,20 +1036,6 @@ TEST_F(OCClientDistMasterTest, GetObjMetaInfoRedirectToMetadataMaster)
     ASSERT_EQ(objMetas[0].locations, std::vector<std::string>{ workerAddr.ToString() });
 }
 
-class OCClientDistMasterDfxTest : public OCClientDistMasterTest {
-public:
-    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
-    {
-        opts.numWorkers = 3;
-        opts.numEtcd = 1;
-        opts.workerGflagParams = " -node_timeout_s=3";
-        opts.waitWorkerReady = false;
-    }
-
-    const int timeoutMs_ = 5000; // 5s timeout
-    const int requestTimeoutMs_ = 300; // 300ms request timeout
-};
-
 TEST_F(OCClientDistMasterDfxTest, LEVEL1_MasterTimeout)
 {
     InitTestClient(0, objClient0_, timeoutMs_, requestTimeoutMs_);
@@ -1046,8 +1043,8 @@ TEST_F(OCClientDistMasterDfxTest, LEVEL1_MasterTimeout)
     SetWorkerHashInjection({ 0, 1 });
     std::vector<std::string> failedMasterKeys;
     std::vector<std::string> healthyMasterKeys;
-    GetObjectKeysHashToWorker(db_.get(), 1, 2, failedMasterKeys);
-    GetObjectKeysHashToWorker(db_.get(), 0, 1, healthyMasterKeys);
+    GetObjectKeysHashToWorker(1, 2, failedMasterKeys);
+    GetObjectKeysHashToWorker(0, 1, healthyMasterKeys);
 
     {
         // fail if no success objects
@@ -1125,7 +1122,7 @@ public:
     {
         opts.numWorkers = 3;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = " -node_timeout_s=1800 -node_dead_timeout_s=864000 -client_reconnect_wait_s=5";
         opts.waitWorkerReady = false;
     }

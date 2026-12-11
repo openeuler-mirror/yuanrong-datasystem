@@ -73,7 +73,7 @@ std::string RemotePushTest::streamName_ = "stream";
 void RemotePushTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
     opts.numWorkers = 3;
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.workerGflagParams = "-shared_memory_size_mb=10000";
     opts.vLogLevel = 2;
     SCClientCommon::SetClusterSetupOptions(opts);
@@ -234,7 +234,7 @@ public:
     {
         const int workerNumber = 2;
         opts.numWorkers = workerNumber;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=10000";
         opts.vLogLevel = 0;
         SCClientCommon::SetClusterSetupOptions(opts);

@@ -48,7 +48,6 @@ ds_cc_library(
     }),
     deps = [
         "//src/datasystem/common/ak_sk:ak_sk_manager",
-        "//src/datasystem/common/kvstore/etcd:etcd_store",
         "//src/datasystem/common/kvstore/rocksdb:replica",
         "//src/datasystem/common/l2cache:persistence_api_header",
         "//src/datasystem/common/util:common_util",

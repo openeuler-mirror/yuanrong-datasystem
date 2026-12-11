@@ -55,30 +55,30 @@ dscli --version
 
 ### 进程部署
 
-- 准备ETCD
+- 准备Coordinator
   
-  openYuanrong datasystem 的集群管理依赖 ETCD，请先在后台启动单节点 ETCD（示例端口 2379）：
+  openYuanrong datasystem 的集群管理依赖 Coordinator，请先在后台启动单节点 Coordinator（示例端口 31511）：
   ```bash
-  etcd --listen-client-urls http://0.0.0.0:2379 \
-       --advertise-client-urls http://localhost:2379 &
+  dscli start -c --coordinator_address "127.0.0.1:31511"
   ```
 - 一键部署
 
   安装 openYuanrong datasystem 完整发行版后，即可通过随包自带的 dscli 命令行工具一键完成集群部署。在当前启动一个监听端口号为 31501 的服务端进程：
   ```bash
-  dscli start -w --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+  dscli start -w --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
   ```
 
 - 一键卸载
   ```bash
   dscli stop --worker_address "127.0.0.1:31501"
+  dscli stop --coordinator_address "127.0.0.1:31511"
   ```
 
 更多进程部署参数与部署方式请参考文档：[openYuanrong datasystem 进程部署](../deployment/deploy.md#裸进程部署worker)
 
 ### Kubernetes 部署
 
-openYuanrong datasystem 还提供了基于 Kubernetes 容器化部署方式，部署前请确保部署环境集群已就绪 Kubernetes、Helm 及可访问的 ETCD 集群。
+openYuanrong datasystem 还提供了基于 Kubernetes 容器化部署方式，部署前请确保部署环境集群已就绪 Kubernetes、Helm 及可访问的 Coordinator 集群。
 
 - 获取 openYuanrong datasystem helm chart 包
 
@@ -101,9 +101,9 @@ openYuanrong datasystem 还提供了基于 Kubernetes 容器化部署方式，�
     images:
       datasystem: "openyuanrong-datasystem:0.5.0"
     
-    etcd:
-      # ETCD集群地址
-      etcdAddress: "127.0.0.1:2379"
+    coordinator:
+      # 替换为所有 Worker 均可访问的 Coordinator 地址
+      coordinatorAddress: "192.0.2.10:31511"
   ```
 
 - 集群部署

@@ -20,8 +20,8 @@
 
 #include "cluster/test_port_allocator.h"
 #include "cluster/topology_token_helper.h"
+#include "datasystem/cluster/membership/membership_value_codec.h"
 #include "datasystem/cluster/repository/topology_key_helper.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/hash_algorithm.h"
@@ -111,23 +111,6 @@ std::string GetMembershipTableName()
     return GetMembershipTableName(FLAGS_cluster_name);
 }
 
-Status RegisterTopologyTables(EtcdStore &store, const std::string &clusterName)
-{
-    std::unique_ptr<cluster::TopologyKeyHelper> keys;
-    RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create(clusterName, keys));
-    auto rc = store.CreateTableWithExactPrefix(keys->TopologyTable(), keys->TopologyTable());
-    RETURN_IF_NOT_OK_EXCEPT(rc, K_DUPLICATED);
-    rc = store.CreateTableWithExactPrefix(keys->MembershipTable(), keys->EtcdMembershipTablePrefix());
-    return rc.GetCode() == K_DUPLICATED ? Status::OK() : rc;
-}
-
-Status RegisterTopologyTables(EtcdStore &store)
-{
-    return RegisterTopologyTables(store, FLAGS_cluster_name);
-}
-
-
-
 ClusterTest::ClusterTest()
 {
     static auto pidHash = std::hash<std::size_t>()(getpid());
@@ -194,13 +177,6 @@ void ExternalClusterTest::SetDefaultOptions(ExternalClusterOptions &opts) const
         roles.emplace_back("worker_rpc_" + std::to_string(i));
         roles.emplace_back("worker_direct_" + std::to_string(i));
     }
-    const bool needDefaultEtcd = opts.etcdIpAddrs.empty();
-    if (needDefaultEtcd) {
-        for (uint32_t i = 0; i < opts.numEtcd; ++i) {
-            roles.emplace_back("etcd_client_" + std::to_string(i));
-            roles.emplace_back("etcd_peer_" + std::to_string(i));
-        }
-    }
     for (uint32_t i = 0; i < opts.numCoordinators; ++i) {
         roles.emplace_back("coordinator_" + std::to_string(i));
     }
@@ -218,21 +194,6 @@ void ExternalClusterTest::SetDefaultOptions(ExternalClusterOptions &opts) const
         int port = leases[leaseIdx++].Port();
         ASSERT_NE(port, -1);
         opts.workerConfigs.emplace_back("127.0.0.1", port);
-    }
-
-    // If a testcase has manually added etcd addresses already, then do not add the default ones
-    // here.
-    if (needDefaultEtcd) {
-        for (uint32_t i = 0; i < opts.numEtcd; ++i) {
-            int clientPort = leases[leaseIdx++].Port();
-            ASSERT_NE(clientPort, -1);
-            int serverPort = leases[leaseIdx++].Port();
-            ASSERT_NE(serverPort, -1);
-            opts.etcdIpAddrs.emplace_back(
-                std::make_pair(HostPort("127.0.0.1", clientPort), HostPort("127.0.0.1", serverPort)));
-        }
-    } else {
-        LOG(INFO) << "External cluster setup detected custom etcd ip addresses. Default has been bypassed.";
     }
 
     for (uint32_t i = 0; i < opts.numCoordinators; ++i) {
@@ -273,6 +234,49 @@ int ExternalClusterTest::GetFreePort(const int maxPort) const
     int port;
     GetFreePort(port, maxPort);
     return port;
+}
+
+Status ExternalClusterTest::WaitForWorkerInjectHit(uint32_t workerIndex, const std::string &name) const
+{
+    constexpr int timeoutSec = 15;
+    auto rc = cluster_->WaitForExpectedResult([&]() {
+        uint64_t count = 0;
+        RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, workerIndex, name, count));
+        CHECK_FAIL_RETURN_STATUS(count > 0, K_TRY_AGAIN, "Waiting for " + name);
+        return Status::OK();
+    }, timeoutSec, K_OK);
+    RETURN_IF_NOT_OK_APPEND_MSG(rc, "Worker injection not hit: " + name);
+    return Status::OK();
+}
+
+Status ExternalClusterTest::ExpireAndRecoverWorkerMembership(uint32_t workerIndex) const
+{
+    constexpr int timeoutSec = 15;
+    constexpr char renewal[] = "CoordinationBackend.KeepAlive.returnError";
+    HostPort worker;
+    RETURN_IF_NOT_OK(cluster_->GetWorkerAddr(workerIndex, worker));
+    const auto key = GetMembershipTableName() + "/" + worker.ToString();
+    std::string bytes;
+    auto checkReady = [&]() {
+        RETURN_IF_NOT_OK(cluster_->ReadCoordinatorValue(key, bytes));
+        cluster::MembershipValue value;
+        RETURN_IF_NOT_OK(cluster::MembershipValueCodec::Decode(bytes, value));
+        CHECK_FAIL_RETURN_STATUS(value.lifecycleState == cluster::MemberLifecycleState::READY, K_TRY_AGAIN,
+                                 "Worker membership is not ready");
+        return Status::OK();
+    };
+    RETURN_IF_NOT_OK(cluster_->WaitForExpectedResult(checkReady, timeoutSec, K_OK));
+    RETURN_IF_NOT_OK(cluster_->SetInjectAction(WORKER, workerIndex, renewal, "pause()"));
+    auto rc = WaitForWorkerInjectHit(workerIndex, renewal);
+    if (rc.IsOk()) {
+        rc = cluster_->WaitForExpectedResult([&]() { return cluster_->ReadCoordinatorValue(key, bytes); },
+                                             timeoutSec, K_NOT_FOUND);
+    }
+    RETURN_IF_NOT_OK(cluster_->ClearInjectAction(WORKER, workerIndex, renewal));
+    RETURN_IF_NOT_OK_APPEND_MSG(rc, "Waiting for membership expiry: " + key);
+    RETURN_IF_NOT_OK_APPEND_MSG(cluster_->WaitForExpectedResult(checkReady, timeoutSec, K_OK),
+                                "Waiting for membership recovery: " + key);
+    return Status::OK();
 }
 
 Status ExternalClusterTest::FindKeyRoutedToWorker(uint32_t workerIndex, const std::string &prefix,

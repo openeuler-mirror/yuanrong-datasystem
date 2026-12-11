@@ -69,7 +69,7 @@ DS_DEFINE_string(log_filename, "",
 DS_DEFINE_string(encrypt_kit, "plaintext", "Choose the encryptService, can be 'plaintext'. Default is 'plaintext'.");
 DS_DEFINE_string(
     cluster_name, "",
-    "cluster_name is typically used in scenarios where multiple AZ datasystem share a single etcd cluster, "
+    "cluster_name is typically used in scenarios where multiple AZ datasystem share a Coordinator cluster, "
     "allowing different clusters to be distinguished by the cluster_name.");
 DS_DEFINE_string(
     log_monitor_exporter, "harddisk",
@@ -244,7 +244,7 @@ DS_DEFINE_bool(rebalance_keep_local_copy, false,
 DS_DEFINE_uint32(node_timeout_s, 60, "maximum time interval before a node is considered lost");
 DS_DEFINE_bool(enable_sched_runtime, true,
                "Enable selected threads to set the Linux scheduler runtime. Default is true.");
-DS_DEFINE_string(etcd_address, "", "Address of ETCD server");
+DS_DEFINE_string(host_id_env_name, "", "Environment variable name used to obtain the current host_id.");
 DS_DEFINE_string(coordinator_address, "",
                  "Address of datasystem coordinator service. Empty means coordinator mode is disabled.");
 DS_DEFINE_string(kv_events_config, "", "KV event publisher JSON config. Empty means disabled.");

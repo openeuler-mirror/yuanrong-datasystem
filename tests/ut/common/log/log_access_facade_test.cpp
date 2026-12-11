@@ -216,22 +216,15 @@ TEST_F(LogAccessFacadeTest, StreamFacadeSharedPtrCrossThread)
 TEST_F(LogAccessFacadeTest, RequestOutFacadeBasic)
 {
     EnableSampler(1.0, 1.0, 1.0);
-    auto access = AccessRecorder::RequestOut(AccessRecorderKey::DS_ETCD_PUT);
+    auto access = AccessRecorder::RequestOut(AccessRecorderKey::DS_REQUEST_OUT);
     access.OutReq("my_key").DataSize(64).Result(0, "OK").Record();
-}
-
-TEST_F(LogAccessFacadeTest, RequestOutFacadeDS_ETCD_UNKNOWNNoOp)
-{
-    EnableSampler(1.0, 1.0, 1.0);
-    auto access = AccessRecorder::RequestOut(AccessRecorderKey::DS_ETCD_UNKNOWN);
-    access.OutReq("ignored").Result(0, "ignored").Record();
 }
 
 TEST_F(LogAccessFacadeTest, RequestOutFacadeProviderDeferred)
 {
     EnableSampler(1.0, 1.0, 1.0);
     int providerCallCount = 0;
-    auto access = AccessRecorder::RequestOut(AccessRecorderKey::DS_ETCD_GET);
+    auto access = AccessRecorder::RequestOut(AccessRecorderKey::DS_REQUEST_OUT);
     access.OutReqProvider([&providerCallCount] {
         ++providerCallCount;
         return "ShortDebugString_result";

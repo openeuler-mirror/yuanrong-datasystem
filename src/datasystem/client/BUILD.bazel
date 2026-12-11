@@ -141,8 +141,6 @@ ds_cc_library(
         "//src/datasystem/common/coordinator:coordinator_store",
         "//src/datasystem/common/coordinator:static_coordinator_discovery",
         "//src/datasystem/common/kvstore:kv_store",
-        "//src/datasystem/common/kvstore/etcd:etcd_constants",
-        "//src/datasystem/common/kvstore/etcd:etcd_store",
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/util:common_util",
         "//src/datasystem/common/util:random_data",

@@ -54,7 +54,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const uint32_t numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -authorization_enable=true ";
         opts.systemAccessKey = accessKey_;
@@ -183,9 +183,8 @@ TEST_F(KVCacheClientExistTest, TestNotExistKeys)
 
 TEST_F(KVCacheClientExistTest, TestNotExistWhenMetadataHasNoLocations)
 {
-    auto db = InitTestEtcdInstance();
     SetWorkerHashInjection();
-    std::string key = GetObjectKeyHashToWorker(db.get(), 0);
+    std::string key = GetObjectKeyHashToWorker(0);
     DS_ASSERT_OK(client_->Set(key, "value"));
 
     HostPort workerAddr;

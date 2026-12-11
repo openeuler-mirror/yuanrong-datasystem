@@ -76,7 +76,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts)
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 };
 

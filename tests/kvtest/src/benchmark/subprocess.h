@@ -2,6 +2,7 @@
 #include "common/config.h"
 #include "common/client_config.h"
 #include "common/cpu_affinity.h"
+#include "common/jf_service_discovery.h"
 #include "common/simple_log.h"
 #include "benchmark/benchmark_runner.h"
 #include "benchmark/kv_client_adapter.h"
@@ -228,23 +229,19 @@ inline bool NeedsSeparateGetChild(TestMode testMode) {
 inline std::shared_ptr<datasystem::IServiceDiscovery> CreateBenchmarkServiceDiscovery(const Config &cfg)
 {
     using namespace datasystem;
-    std::shared_ptr<IServiceDiscovery> serviceDiscovery;
-    if (!cfg.coordinatorAddress.empty()) {
-        CoordinatorServiceDiscoveryOptions opts;
-        opts.serviceAddress = cfg.coordinatorAddress;
-        opts.clusterName = cfg.clusterName;
-        opts.hostIdEnvName = cfg.hostIdEnvName;
-        serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(opts);
+    CoordinatorServiceDiscoveryOptions opts;
+    if (!cfg.jfAddress.empty()) {
+        auto jfClient = std::make_shared<kvtest::JfClient>(cfg.jfAddress);
+        opts.coordinatorDiscovery = std::make_shared<kvtest::UserCoordinatorDiscovery>(jfClient, cfg.jfService);
     } else {
-        ServiceDiscoveryOptions opts;
-        opts.etcdAddress = cfg.etcdAddress;
-        opts.clusterName = cfg.clusterName;
-        opts.hostIdEnvName = cfg.hostIdEnvName;
-        serviceDiscovery = std::make_shared<ServiceDiscovery>(opts);
+        opts.serviceAddress = cfg.coordinatorAddress;
     }
+    opts.clusterName = cfg.clusterName;
+    opts.hostIdEnvName = cfg.hostIdEnvName;
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(opts);
     Status rc = serviceDiscovery->Init();
     if (!rc.IsOk()) {
-        SLOG_ERROR("Child ServiceDiscovery init failed: " << rc.GetMsg());
+        SLOG_ERROR("Coordinator service discovery init failed: " << rc.GetMsg());
         return nullptr;
     }
     return serviceDiscovery;
@@ -592,7 +589,7 @@ inline bool StartScheduledThreads(KVClientAdapter *adapter, const Config &cfg, c
 {
     try {
         for (int threadId = 0; threadId < cmd.numThreads; ++threadId) {
-            threads.emplace_back([&, threadId]() {
+            threads.emplace_back([&, threadId, adapter, successfulSetMask]() {
                 std::unique_lock<std::mutex> lock(gate.mutex);
                 ++gate.readyThreads;
                 gate.condition.notify_all();

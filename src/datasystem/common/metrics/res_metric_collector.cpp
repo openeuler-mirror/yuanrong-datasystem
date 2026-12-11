@@ -156,13 +156,12 @@ void ResMetricCollector::CollectMetrics()
                 handlerResults[i] = collectMetrics;
                 metricString += collectMetrics + " | ";
             }
-            if (!metricString.empty()) {
-                metricString.pop_back();
-            }
             Uri uri(__FILE__);
             LogTime logTime;
             const std::string timestamp = FormatLogTimestamp(logTime.getTm(), logTime.getUsec());
             if (FLAGS_log_monitor && exporter_ != nullptr && !metricString.empty()) {
+                // A single rate column in earlier logs could represent etcd or OBS.
+                metricString += "schema=2";
                 exporter_->Send(metricString, uri, __LINE__);
                 exporter_->SubmitWriteMessage();
             }

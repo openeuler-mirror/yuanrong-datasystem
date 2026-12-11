@@ -43,7 +43,7 @@
 - Disk or file-maintenance pressure:
   - compression, rolling, or heavy file I/O correlate with latency spikes.
 - Backend or metadata pressure:
-  - ETCD, OBS, or other backend success-rate families degrade alongside request behavior.
+  - OBS or other backend success-rate families degrade alongside request behavior.
 
 ## First Investigation Order
 

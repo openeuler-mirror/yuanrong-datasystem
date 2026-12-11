@@ -50,7 +50,7 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-v=2 -page_size=" + std::to_string(pageSize_);
         SCClientCommon::SetClusterSetupOptions(opts);
     }
@@ -1526,7 +1526,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = numWorkers;
-        opts.numEtcd = numEtcd;
+        opts.numCoordinators = numCoordinators;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
 
@@ -1596,7 +1596,7 @@ protected:
 
     // cluster config
     int numWorkers = 3;
-    int numEtcd = 1;
+    int numCoordinators = 1;
 };
 
 /*
@@ -1739,7 +1739,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = numWorkers;
-        opts.numEtcd = numEtcd;
+        opts.numCoordinators = numCoordinators;
         opts.workerGflagParams = " -sc_local_cache_memory_size_mb=2 -page_size=" + std::to_string(pageSize_);
         SCClientCommon::SetClusterSetupOptions(opts);
     }

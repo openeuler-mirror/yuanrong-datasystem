@@ -65,6 +65,7 @@
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
 #include "datasystem/common/transfer/hixl/hixl_runtime.h"
+#include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/status_helper.h"
@@ -1049,7 +1050,7 @@ public:
         gRefProc_ = std::make_shared<WorkerOcServiceGlobalReferenceImpl>(param, globalRefTable_, requestAuthenticator_,
                                                                          localAddress_);
         impl_ = std::make_shared<WorkerOCServiceImpl>(
-            localAddress_, localAddress_, objectTable_, requestAuthenticator_, evictionManager_, nullptr, nullptr,
+            localAddress_, localAddress_, objectTable_, requestAuthenticator_, evictionManager_, nullptr,
             nullptr, topologyRuntime_.Engine(), metadataRoute_, topologyRuntime_.Engine()->Membership(),
             &exitRequested_, topologyRuntime_.Engine()->IsRestart(), false);
         dataClearImpl_ = std::make_shared<WorkerOcServiceClearDataFlow>(
@@ -3804,7 +3805,7 @@ TEST_F(WorkerOcServiceImplTest, TopologyWatchIsolationLeavesWorkerProbeUnchanged
     auto watchedEvictionManager = std::make_shared<WorkerOcEvictionManager>(
         watchedObjectTable, localAddress_, localAddress_, watchedRoute, nullptr);
     watchedImpl = std::make_shared<WorkerOCServiceImpl>(
-        localAddress_, localAddress_, watchedObjectTable, nullptr, watchedEvictionManager, nullptr, nullptr, nullptr,
+        localAddress_, localAddress_, watchedObjectTable, nullptr, watchedEvictionManager, nullptr, nullptr,
         watchedRuntime.Engine(), watchedRoute, watchedRuntime.Engine()->Membership(), &exitRequested_, false, false);
     watchedImpl->healthStateUpdatesEnabled_.store(true, std::memory_order_release);
     watchedImpl->reconciliationReady_.store(true, std::memory_order_release);
@@ -3917,7 +3918,7 @@ TEST_F(WorkerOcServiceImplTest, GiveUpReconciliationDoesNotBypassTopologyHealthG
     DS_ASSERT_OK(topologyRuntime_.StartWithActiveLocalMember(localAddress_));
     ASSERT_TRUE(topologyRuntime_.Engine()->HasEstablishedMemberLease());
     auto restartImpl = std::make_shared<WorkerOCServiceImpl>(
-        localAddress_, localAddress_, objectTable_, nullptr, evictionManager_, nullptr, nullptr, nullptr,
+        localAddress_, localAddress_, objectTable_, nullptr, evictionManager_, nullptr, nullptr,
         topologyRuntime_.Engine(), metadataRoute_, topologyRuntime_.Engine()->Membership(), &exitRequested_, true,
         true);
     restartImpl->healthStateUpdatesEnabled_.store(true, std::memory_order_release);
@@ -6572,7 +6573,7 @@ TEST_F(WorkerOcServiceImplTest, ValidateWorkerStateReturnsTryAgainDuringStartupR
 
     // controlBackendAvailableAtStartup=true: start reconciliation (reconciliationReady_=false)
     auto restartImpl = std::make_shared<WorkerOCServiceImpl>(
-        localAddress_, localAddress_, objectTable_, nullptr, evictionManager_, nullptr, nullptr, nullptr,
+        localAddress_, localAddress_, objectTable_, nullptr, evictionManager_, nullptr, nullptr,
         topologyRuntime_.Engine(), metadataRoute_, topologyRuntime_.Engine()->Membership(), &exitRequested_,
         /*isRestart=*/true, /*controlBackendAvailableAtStartup=*/true);
     restartImpl->InitServiceImpl();
@@ -6601,7 +6602,7 @@ TEST_F(WorkerOcServiceImplTest, ValidateWorkerStateReturnsNotReadyWhenReconcilia
 
     // controlBackendAvailableAtStartup=false: reconciliationReady_=true (skip reconciliation)
     auto skipImpl = std::make_shared<WorkerOCServiceImpl>(
-        localAddress_, localAddress_, objectTable_, nullptr, evictionManager_, nullptr, nullptr, nullptr,
+        localAddress_, localAddress_, objectTable_, nullptr, evictionManager_, nullptr, nullptr,
         topologyRuntime_.Engine(), metadataRoute_, topologyRuntime_.Engine()->Membership(), &exitRequested_,
         /*isRestart=*/true, /*controlBackendAvailableAtStartup=*/false);
     skipImpl->InitServiceImpl();

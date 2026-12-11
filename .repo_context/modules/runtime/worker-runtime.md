@@ -46,7 +46,7 @@
     - `perf_service` when enabled
   - `worker_main.cpp` initializes the singleton worker, runs a signal-driven loop, performs periodic perf ticking and config monitoring, then runs `PreShutDown` and `ShutDown`.
   - `data_worker.cpp` owns top-level startup/shutdown orchestration, log initialization, THP handling, and RocksDB pre-init.
-  - Parameterized `DataWorker::InitAndRun` requires a non-null `ICoordinatorDiscovery`; that overload always selects the Coordinator backend and passes the injected Discovery to `WorkerOCServer`, while paired `onStart`/`onStop` callbacks remain optional. Command-line startup instead uses `coordinator_address` to select Coordinator versus ETCD mode and constructs a static Discovery only for Coordinator mode. Coordinator proxy initialization calls its provider once, validates and caches only the first returned address, and keeps all later RPCs fixed to it. Provider updates require rebuilding the runtime object or restarting the Worker.
+  - Parameterized `DataWorker::InitAndRun` requires a non-null `ICoordinatorDiscovery`; that overload always selects the Coordinator backend and passes the injected Discovery to `WorkerOCServer`, while paired `onStart`/`onStop` callbacks remain optional. Command-line startup instead uses `coordinator_address` to construct a static Coordinator discovery provider. Coordinator proxy initialization calls its provider once, validates and caches only the first returned address, and keeps all later RPCs fixed to it. Provider updates require rebuilding the runtime object or restarting the Worker.
   - `worker_service_impl.cpp` implements common worker service behavior such as client registration, client disconnect, shared-memory FD transfer, version checks, and auth-related request handling.
   - `authenticate.*` supplies the original method-policy table and cold-built callbacks for generic RPC entry
     authentication. ON clears untrusted PB access_key/signature, verifies the captured MAC, then publishes validated
@@ -151,7 +151,7 @@
     epoch mutation. A persistence failure keeps the in-memory entry so the caller can retry without losing recovery state.
   - topology member ids remain binary, topology-internal identities. Worker business UUIDs and public object-location
     ids remain printable and must not expose the topology id bytes.
-  - the ETCD-phase Controller role preserves each distinct `RESTARTING` membership generation before generic watch
+  - the topology controller preserves each distinct `RESTARTING` membership generation before generic watch
     doorbell coalescing and forwards it to the Worker host on the Controller state thread. Surviving Workers then restore
     locally held metadata to the restarted current owner. Fast-restart recovery is independent of confirmed-Failure
     cleanup, which does not restore Object Cache metadata. Owner selection must use the business metadata-route helper
@@ -230,7 +230,7 @@
     `WorkerFlagValidateSpecial` (no clamping)
   - pre-initialize RocksDB storage
   - set up runtime services and signal handling
-  - `DataWorker` selects the coordination backend before constructing `WorkerOCServer`: parameterized startup always passes its required injected Discovery and therefore selects Coordinator mode, while command-line startup wraps a non-empty `coordinator_address` in internal `StaticCoordinatorDiscovery` or passes null for ETCD.
+  - `DataWorker` passes injected Coordinator discovery or constructs discovery from the configured address.
   - Coordinator routing preserves the last application-level status from a valid Coordinator response when the shared
     routing budget or discovery refresh later expires. Transport/deadline status remains authoritative only when no
     Coordinator response was observed, so a recovering control plane is not misreported as network unreachability.
@@ -254,9 +254,9 @@
     setting is exposed by `cli/deploy/conf/worker_config.json`, the DaemonSet Helm value
     `global.rpc.brpc.eventDispatcherNum`, and the Deployment image's `worker.config`; changing
     it requires a worker restart because brpc consumes it during process-wide one-shot init.
-  - `WorkerOCServer::Init()` constructs and explicitly initializes a discovery-backed Coordinator proxy from the injected provider, or selects ETCD, then configures `TopologyEngine::Builder`. Coordinator proxy `Init` requires a non-empty provider result, caches only `front()`, and ignores the remaining candidates. All subsequent RPCs use that cached address once. Changing the provider output or selected endpoint requires rebuilding the runtime object or restarting the Worker, while multi-node Coordinator availability remains the responsibility of the Coordinator Raft layer. The Engine creates and owns both role backends, the hash algorithm, Worker runtime, Controller runtime, Janitor, and optional recovery reporter. Worker code does not assemble or retain those concrete components. Callback targets are initialized before
+  - `WorkerOCServer::Init()` initializes the Coordinator proxy and builds the Worker topology engine. Callback targets are initialized before
     `TopologyEngine::Start()`, so callbacks cannot run against partially constructed services. A missing initial topology
-    keeps Engine `NOT_READY` while the co-located Controller establishes authority. The Worker publishes READY only after
+    keeps Engine `NOT_READY` while the Coordinator establishes authority. The Worker publishes READY only after
     the first membership lease succeeds. Object-cache health remains closed until both startup reconciliation and
     committed topology placement are ready. `TopologyEngine::CheckLocalServingReady` checks availability, committed
     local membership, and placement against one immutable Snapshot, then rechecks availability; `ROLE_ISOLATED` and
@@ -373,7 +373,7 @@
   - manage shared-memory or socket-based FD passing for client-worker IPC
   - serve object-cache and stream-cache requests
   - tick perf manager, drive lightweight metrics summary emission, and monitor config changes
-  - after either ETCD or Coordinator becomes unreachable, a Worker with a last-good committed Snapshot keeps business
+  - after Coordinator becomes unreachable, a Worker with a last-good committed Snapshot keeps business
     admission open in `CONTROL_DEGRADED` while periodic authoritative exact reads continue. The Engine reuses the
     bounded Worker-to-Worker control-backend probe against every committed peer: a peer quorum reporting the same fresh
     `UNAVAILABLE` authority stamp confirms a cluster-wide backend outage, while any matching `AVAILABLE` report confirms
@@ -440,6 +440,13 @@
   - `DataWorker` relinquishes its `WorkerOCServer` owner before returning from `ShutDown`, including error paths. The
     server and topology component destructors provide the final safe-stop/join fallback, so runtime-owned objects are
     destroyed before later-created function-local singleton dependencies begin static teardown.
+  - During voluntary ScaleIn, the leaving node's local RocksDB cannot recover metadata created after the migration
+    scan. Route creates to the committed owner first so existing keys retain NX and overwrite semantics. For missing
+    keys on a LEAVING owner, `EvaluateRedirectInSnapshot` redirects to the batch-final owner, which can serve locally.
+    Overlapping batches retain committed ownership. Follow explicit redirects with bounded hops and return
+    `K_TRY_AGAIN` on an unreachable chain. For `CreateMultiMeta`, retry only unconfirmed keys and preserve original
+    indices for per-key fields. Replaying a committed NX create can roll back a payload whose metadata survives.
+    A create routed before the batch arrives can still commit after the one-shot scan.
   - voluntary ScaleIn records exit intent, immediately returns `K_SCALE_DOWN` from RPC health, rejects routed Create and
     Publish requests at all four client-write entrypoints, starts both local drain helpers, and then starts the existing
     retrying EXITING publisher. Helper construction must succeed before the irreversible publication is scheduled. With the
@@ -520,9 +527,7 @@
     gate closed and returns an explicit error. Concurrent leavers cannot exchange objects after either member takes its
     drain snapshot.
   - tear down runtime services and service threads
-  - `WorkerOCServer` first drains business RPC ingress and then calls only `TopologyEngine::Shutdown(deadline)`. In ETCD
-    mode Engine closes the Worker-owned Store's unified watch and keepalive once, drains Worker execution, and stops the
-    externally-fed Controller/Janitor before fully shutting down that Store once. Coordinator mode closes role-specific
+  - `WorkerOCServer` first drains business RPC ingress and then calls only `TopologyEngine::Shutdown(deadline)`. The Engine closes role-specific
     event sources through its existing ingress/backend ownership. Any timeout preserves the full dependency chain for a
     later retry; borrowed Store/Proxy
     and business callback owners outlive the Engine. The abnormal destructor path first stops Rebalance, NodeSelector,
@@ -534,13 +539,9 @@
 ## Cluster And Metadata Notes
 
 - Verified:
-  - current docs and code support ETCD and Coordinator cluster coordination, with local RocksDB object metadata.
-  - `WorkerOCServer` uses injected Coordinator discovery, or requires `etcd_address` in ETCD mode.
-  - `WorkerOCServer` uses the constructor-selected Discovery pointer for proxy creation, Controller Store construction, watch-service construction, and `TopologyEngine` backend selection; these branches must not independently re-read `coordinator_address`.
-  - `WorkerOCServer` constructs `TopologyEngine` only through its nested Builder. ETCD supplies existing role Store
-    resources and Coordinator supplies a Proxy plus bind/drain ingress; Engine internally creates the role backends,
-    algorithm and Controller Runtime. Engine also registers the ETCD topology keyspace on both role Stores.
-    `WorkerTopologyReferences` no longer exists.
+  - Workers use Coordinator for membership, leases and topology, and local RocksDB for object metadata.
+  - `WorkerOCServer` shares the selected discovery instance between its Coordinator proxy and watch service.
+    Its topology builder passes the proxy and watch ingress to the existing Coordinator backend.
   - topology Snapshot publication only coalesces the newest master-RPC warmup request on the Engine callback thread.
     One Worker background task scans that Snapshot, warms only new or changed member generations, and never queues one
     task or repeats one RPC for every unchanged member on every topology version.
@@ -571,12 +572,11 @@
     Both ranges are represented in object lock metadata. Only primary sessions use the SHM decrement-reference queue.
     On client loss, the worker releases the session's object latches before returning its lock ID.
   - `PreShutDown` is a meaningful phase distinct from `ShutDown`;
-  - coordination uses injected Coordinator discovery or a configured external ETCD backend.
+  - coordination uses injected Coordinator discovery or a configured Coordinator endpoint.
   - changes that must finish before Kubernetes readiness should run before `ReadinessProbe()` writes the ready-check
     file; background work that only optimizes later traffic should start after core services are registered and avoid
     delaying `Worker::InitWorker()` completion.
-  - URMA connection warmup must not add client/KVClient dependencies; worker-side discovery uses existing `EtcdStore`
-    state and worker-side remote-get helpers.
+  - URMA connection warmup must not add client/KVClient dependencies; worker-side discovery uses Worker topology state and worker-side remote-get helpers.
   - URMA warmup object races should stay out of normal warning/error logs so operators do not confuse internal best-effort
     warmup misses with user request failures.
   - Worker-master RPC warmup is one-way per initiating worker. Startup Snapshot reads warm each Worker's outbound paths,
@@ -673,7 +673,7 @@ Coordinator WORKER adds a membership-prefix watch. `TopologyEngine::EnqueueCoord
   persists auxiliary records before reporting migration success; the source retains acknowledgement ordering.
 - ETCD write queues, queue metrics and migration replay of ETCD pending elements are removed. RocksDB, object-data
   persistence, slot recovery coordination, and business task completion remain separate lifecycle responsibilities.
-- Coordination startup selects an injected Coordinator discovery or external ETCD. Metastore service and parameters
+- Coordination startup uses Coordinator discovery. Metastore service and parameters
   are removed; CLI and Helm select only retained backends.
 
 - Pending Worker operations participate in TCP migration even without a main object metadata record. Batch-local

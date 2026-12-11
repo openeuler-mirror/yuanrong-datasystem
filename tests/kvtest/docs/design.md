@@ -86,7 +86,7 @@ classDiagram
     }
 
     class Config {
-        +string etcdAddress
+        +string coordinatorAddress
         +int instanceId, listenPort, targetQps
         +string role, cpuAffinity
         +vector~string~ pipeline, notifyPipeline
@@ -317,11 +317,11 @@ graph TB
             W_SDK["KVClient SDK"]
             W_HTTP["HttpServer<br/>:9000"]
         end
-        W_ETCD["etcd"]
+        W_COORDINATOR["Coordinator"]
         W_Worker["ds-worker<br/>:31501"]
         W --> W_SDK
         W_SDK --> W_Worker
-        W_SDK -.->|service discovery| W_ETCD
+        W_SDK -.->|service discovery| W_COORDINATOR
     end
 
     subgraph "K8s Pod / 物理机 Node-2"
@@ -330,11 +330,11 @@ graph TB
             R_SDK["KVClient SDK"]
             R_HTTP["HttpServer<br/>:9000"]
         end
-        R_ETCD["etcd"]
+        R_COORDINATOR["Coordinator"]
         R_Worker["ds-worker<br/>:31501"]
         R --> R_SDK
         R_SDK --> R_Worker
-        R_SDK -.->|service discovery| R_ETCD
+        R_SDK -.->|service discovery| R_COORDINATOR
     end
 
     W_HTTP -->|"HTTP POST /notify<br/>{keys, sender, size}"| R_HTTP
@@ -364,7 +364,7 @@ graph TB
 | 通道 | 协议 | 方向 | 数据 |
 |------|------|------|------|
 | kvtest → ds-worker | SDK RPC (brpc) | 客户端 → Worker | Set/Get/Exist 等 KV 操作 |
-| kvtest → etcd | HTTP | 客户端 → etcd | ServiceDiscovery 查询 Worker 地址 |
+| kvtest → Coordinator | brpc | 客户端 → Coordinator | ServiceDiscovery 查询 Worker 地址 |
 | Writer → Reader | brpc Notify（bazel）/ HTTP POST（cmake） | 进程间 | notify 载荷: action + keys + sender + size |
 | 部署工具 → 节点 | SSH / kubectl | 运维 → 远程 | SCP 二进制、启动/停止命令 |
 | 用户 → kvtest | HTTP（路径不变：/stats /stop /summary /notify） | 运维 → 进程 | 查看/停止/汇总（bazel brpc restful 映射保留路径） |
@@ -385,7 +385,7 @@ sequenceDiagram
     participant W as KVWorker
 
     Main->>CPU: sched_setaffinity（所有子线程继承）
-    Main->>SD: Init() → 连接 etcd 发现 worker
+    Main->>SD: Init() → 连接 Coordinator 发现 Worker
     Main->>KC: Init() → 建立 SDK 连接
     Main->>M: Start() → 预创建 Op、启动 flush 线程
     Main->>Main: signal(SIGTERM/SIGINT)
@@ -806,8 +806,7 @@ JSON 配置文件，使用 nlohmann/json 解析。
 |------|------|--------|------|------|
 | `instance_id` | int | 0 | ≥ 0 | 实例唯一标识 |
 | `listen_port` | int | 9000 | (0, 65535] | HTTP 监听端口 |
-| `etcd_address` | string | 二选一 | 非空 | etcd 地址（host:port）。与 `coordinator_address` 二选一 |
-| `coordinator_address` | string | "" | 非空（启用时） | coordinator 服务发现地址（host:port）。设置后走 `CoordinatorServiceDiscovery`，`etcd_address` 留空 |
+| `coordinator_address` | string | "" | 非空（启用时） | coordinator 服务发现地址（host:port）。数据系统客户端通过 `CoordinatorServiceDiscovery` 发现 Worker |
 | `cluster_name` | string | "" | - | 集群名称，本地测试留空 |
 | `host_id_env_name` | string | "HOST_IP" | - | 主机 IP 环境变量名 |
 | `connect_timeout_ms` | int | 1000 | > 0 | SDK 连接超时 |
@@ -843,7 +842,7 @@ JSON 配置文件，使用 nlohmann/json 解析。
 
 LoadConfig 解析后执行以下校验，失败则拒绝启动：
 
-- `etcd_address` 非空
+- `coordinator_address` 和 `jf_address` 至少一项非空
 - `listen_port` 在 (0, 65535]
 - `num_threads` > 0
 - Pipeline 模式下 `num_total_threads` > `num_threads`
@@ -910,7 +909,7 @@ LoadConfig 解析后执行以下校验，失败则拒绝启动：
 
 | 约束 | 说明 |
 |------|------|
-| 需要 etcd | ServiceDiscovery 依赖 etcd 进行服务发现 |
+| 服务发现 | 使用 Coordinator 或 JF 发现 Worker |
 | 每个 instance_id 唯一 | 同一集群内不能有重复 instance_id |
 | peers 需可达 | Writer → Reader 的 HTTP 通知需网络可达 |
 | CPU 绑核需要权限 | 容器环境需要 `CAP_SYS_NICE` 或不受 cgroup cpuset 限制 |
@@ -1009,7 +1008,7 @@ python3 deploy_worker.py exec -p my-worker -c "cat /tmp/metrics.csv"
 {
   "instance_id": 0,
   "listen_port": 9000,
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "data_sizes": ["1KB", "4KB"],
   "target_qps": 10,
   "num_threads": 4,
@@ -1024,7 +1023,7 @@ python3 deploy_worker.py exec -p my-worker -c "cat /tmp/metrics.csv"
 {
   "instance_id": 0,
   "listen_port": 9000,
-  "etcd_address": "192.168.0.223:2379",
+  "coordinator_address": "192.168.0.223:31511",
   "data_sizes": ["8MB"],
   "target_qps": 100,
   "num_threads": 4,

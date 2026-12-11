@@ -38,7 +38,7 @@ class SingleConsumerTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = DEFAULT_WORKER_NUM;
         opts.workerGflagParams = " -log_monitor=true ";
         opts.vLogLevel = DEFAULT_LOG_LEVEL;

@@ -41,7 +41,7 @@ public:
         auto workerNum = 3;
         opts.numOBS = 1;
         opts.numWorkers = workerNum;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.systemAccessKey.clear();
         opts.systemSecretKey.clear();
         opts.tenantAccessKey.clear();
@@ -53,7 +53,7 @@ public:
         }
         opts.workerGflagParams = "-log_monitor_interval_ms=1000 -shared_memory_size_mb=1 -v=1 ";
         opts.enableSpill = true;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
     void SetUp() override

@@ -17,9 +17,6 @@ function(ds_static_sdk_dependency_options name)
     elseif (_name STREQUAL "protobuf")
         list(APPEND _options -Dprotobuf_BUILD_SHARED_LIBS:BOOL=OFF -Dprotobuf_BUILD_STATIC_LIBS:BOOL=ON
             -DCMAKE_SKIP_RPATH:BOOL=OFF)
-    elseif (_name STREQUAL "grpc")
-        list(APPEND _options -DgRPC_BUILD_CSHARP_EXT:BOOL=OFF -DgRPC_BUILD_GRPC_CSHARP_PLUGIN:BOOL=OFF
-            -DOPENSSL_USE_STATIC_LIBS:BOOL=ON -DZLIB_USE_STATIC_LIBS:BOOL=ON)
     elseif (_name STREQUAL "brpc")
         list(APPEND _options -DWITH_BRPC_SHARED_LIB:BOOL=OFF -DDS_PROTOBUF_CONFIG:BOOL=ON
             -DOPENSSL_USE_STATIC_LIBS:BOOL=ON)

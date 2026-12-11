@@ -40,7 +40,7 @@ public:
     {
         const char *hostIp = "127.0.0.1";
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         int port = GetFreePort();
         opts.workerConfigs.emplace_back(hostIp, port);
         workerHostPort_ = HostPort(hostIp, port);
@@ -65,7 +65,7 @@ public:
     {
         const char *hostIp = "127.0.0.1";
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         int port = GetFreePort();
         opts.workerConfigs.emplace_back(hostIp, port);
         workerHostPort_ = HostPort(hostIp, port);
@@ -323,7 +323,7 @@ public:
     {
         const char *hostIp = "127.0.0.1";
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         int port = GetFreePort();
         opts.workerConfigs.emplace_back(hostIp, port);
         workerHostPort_ = HostPort(hostIp, port);

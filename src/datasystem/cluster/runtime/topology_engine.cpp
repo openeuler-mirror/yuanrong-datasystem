@@ -19,7 +19,6 @@
 #include "datasystem/cluster/algorithm/hash_algorithm.h"
 #include "datasystem/cluster/control/topology_controller_runtime.h"
 #include "datasystem/cluster/coordination_backend/ds_coordination_backend.h"
-#include "datasystem/cluster/coordination_backend/etcd_coordination_backend.h"
 #include "datasystem/cluster/coordination_backend/topology_recovery_reporter.h"
 #include "datasystem/cluster/coordination_backend/worker_leader_reconciler.h"
 #include "datasystem/cluster/membership/membership_value_codec.h"
@@ -27,11 +26,11 @@
 #include "datasystem/cluster/repository/topology_repository_codec.h"
 #include "datasystem/common/coordinator/coordinator_log.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/log/trace.h"
 #include "datasystem/common/log/spdlog/provider.h"
 #include "datasystem/common/rpc/bthread_utils.h"
+#include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/common/util/random_data.h"
 #include "datasystem/common/util/rpc_util.h"
@@ -50,23 +49,11 @@ constexpr int MARK_EXITING_FAILURE_LOG_INTERVAL = 30;
 constexpr auto COORDINATOR_READY_RETRY_INTERVAL = std::chrono::milliseconds(100);
 constexpr auto COORDINATOR_READY_MAX_RETRY_INTERVAL = std::chrono::milliseconds(1'000);
 constexpr auto DEFAULT_COORDINATOR_READY_TIMEOUT = std::chrono::seconds(10);
-// This background write is retried by the Controller; keep one attempt below the default Engine stop grace so
-// Controller shutdown is not pinned by ETCD's 50-second default RPC timeout.
+// Keep a background membership write within the Engine shutdown grace period.
 constexpr int32_t LOCAL_RECOVERY_READY_TIMEOUT_MS = 3'000;
 // Synthetic key that only wakes the serial Run loop after a progress-pool completion rescheduled executor work
 // (ScaleIn metadata-gate handoff, retries). It carries no coordination payload and never reaches the backend.
 constexpr char PROGRESS_DOORBELL_KEY[] = "topology/progress-doorbell";
-
-Status RegisterEtcdTopologyTables(EtcdStore &store, const TopologyKeyHelper &keys)
-{
-    RETURN_IF_NOT_OK(store.CreateTableWithExactPrefix(keys.TopologyTable(), keys.TopologyTable()));
-    RETURN_IF_NOT_OK(store.CreateTableWithExactPrefix(keys.MigrateTaskTable(), keys.MigrateTaskTable()));
-    RETURN_IF_NOT_OK(store.CreateTableWithExactPrefix(keys.DeleteTaskTable(), keys.DeleteTaskTable()));
-    RETURN_IF_NOT_OK(store.CreateTableWithExactPrefix(keys.NotifyTable(), keys.NotifyTable()));
-    RETURN_IF_NOT_OK(
-        store.CreateTableWithExactPrefix(keys.ScaleInMetadataDoneTable(), keys.ScaleInMetadataDoneTable()));
-    return store.CreateTableWithExactPrefix(keys.MembershipTable(), keys.EtcdMembershipTablePrefix());
-}
 
 bool IsCanonicalAddress(const std::string &address)
 {
@@ -172,12 +159,8 @@ BackendFailureScope ClassifyBackendFailure(const ControlBackendObservation &loca
 }  // namespace
 
 struct TopologyEngine::Builder::Config {
-    enum class BackendKind : uint8_t { NONE, ETCD, COORDINATOR };
-
     std::string clusterName;
     std::string localAddress;
-    BackendKind backendKind{ BackendKind::NONE };
-    EtcdStore *memberStore{ nullptr };
     ICoordinatorServiceProxy *coordinatorProxy{ nullptr };
     CoordinatorWatchIngress ingress;
     ITopologyPhaseCallbacks *callbacks{ nullptr };
@@ -193,14 +176,12 @@ struct TopologyEngine::Builder::Config {
     std::chrono::seconds coordinatorReadyTimeout{ DEFAULT_COORDINATOR_READY_TIMEOUT };
     std::chrono::seconds localIsolationTimeout{ TopologyControllerOptions{}.nodeDeadTimeout };
     std::chrono::milliseconds scopeProbeInterval{ 5'000 };
-    std::chrono::milliseconds scaleInCollectWindow{ TopologyControllerOptions{}.scaleInCollectWindow };
     size_t progressThreads{ TopologyEngine::DEFAULT_PROGRESS_THREADS };
     bool buildAttempted{ false };
     bool backendSelectionInvalid{ false };
     bool isRestart{ false };
     std::unique_ptr<TopologyKeyHelper> keys;
     std::unique_ptr<ICoordinationBackend> memberBackend;
-    std::unique_ptr<ICoordinationBackend> controllerBackend;
     std::unique_ptr<HashAlgorithm> algorithm;
 };
 
@@ -226,30 +207,15 @@ TopologyEngine::Builder &TopologyEngine::Builder::SetLocalAddress(std::string lo
     return *this;
 }
 
-TopologyEngine::Builder &TopologyEngine::Builder::UseEtcd(EtcdStore &store)
-{
-    if (config_ == nullptr) {
-        return *this;
-    }
-    config_->backendSelectionInvalid = config_->backendKind != Config::BackendKind::NONE;
-    config_->backendKind = Config::BackendKind::ETCD;
-    config_->memberStore = &store;
-    config_->coordinatorProxy = nullptr;
-    config_->ingress = {};
-    return *this;
-}
-
 TopologyEngine::Builder &TopologyEngine::Builder::UseCoordinator(ICoordinatorServiceProxy &proxy,
                                                                  CoordinatorWatchIngress ingress)
 {
     if (config_ == nullptr) {
         return *this;
     }
-    config_->backendSelectionInvalid = config_->backendKind != Config::BackendKind::NONE;
-    config_->backendKind = Config::BackendKind::COORDINATOR;
+    config_->backendSelectionInvalid = config_->coordinatorProxy != nullptr;
     config_->coordinatorProxy = &proxy;
     config_->ingress = std::move(ingress);
-    config_->memberStore = nullptr;
     return *this;
 }
 
@@ -361,14 +327,6 @@ TopologyEngine::Builder &TopologyEngine::Builder::SetLocalIsolationTimeout(std::
     return *this;
 }
 
-TopologyEngine::Builder &TopologyEngine::Builder::SetScaleInCollectWindow(std::chrono::milliseconds window)
-{
-    if (config_ != nullptr) {
-        config_->scaleInCollectWindow = window;
-    }
-    return *this;
-}
-
 TopologyEngine::Builder &TopologyEngine::Builder::SetProgressThreads(size_t threads)
 {
     if (config_ != nullptr) {
@@ -384,41 +342,23 @@ Status TopologyEngine::Builder::Validate() const
                                  && config_->coordinatorReadyTimeout.count() >= 0
                                  && config_->localIsolationTimeout.count() >= 0
                                  && config_->scopeProbeInterval.count() > 0
-                                 && config_->scaleInCollectWindow.count() >= 0
-                                 && config_->scaleInCollectWindow.count() <= MAX_SCALE_IN_COLLECT_WINDOW_MS
                                  && config_->progressThreads <= TopologyEngine::MAX_PROGRESS_THREADS
                                  && !config_->backendSelectionInvalid,
                              K_INVALID, "invalid cluster topology Engine Builder settings");
-    if (config_->backendKind == Config::BackendKind::ETCD) {
-        CHECK_FAIL_RETURN_STATUS(config_->memberStore != nullptr && config_->controlBackendProbe != nullptr, K_INVALID,
-                                 "ETCD topology Engine requires one shared Store and one Worker liveness probe");
-    } else if (config_->backendKind == Config::BackendKind::COORDINATOR) {
-        CHECK_FAIL_RETURN_STATUS(config_->coordinatorProxy != nullptr && config_->ingress.bind != nullptr
-                                     && config_->ingress.unbindAndDrain != nullptr
-                                     && config_->workerProbeHandler != nullptr,
-                                 K_INVALID, "Coordinator topology Engine requires ingress and worker probe handlers");
-    } else {
-        RETURN_STATUS(K_INVALID, "cluster topology Engine backend is not selected");
-    }
+    CHECK_FAIL_RETURN_STATUS(config_->coordinatorProxy != nullptr && config_->ingress.bind != nullptr
+                                 && config_->ingress.unbindAndDrain != nullptr
+                                 && config_->workerProbeHandler != nullptr,
+                             K_INVALID, "Coordinator topology Engine requires ingress and worker probe handlers");
     return Status::OK();
 }
 
 Status TopologyEngine::Builder::CreateOwnedDependencies()
 {
     RETURN_IF_NOT_OK(TopologyKeyHelper::Create(config_->clusterName, config_->keys));
-    if (config_->backendKind == Config::BackendKind::ETCD) {
-        RETURN_IF_NOT_OK(RegisterEtcdTopologyTables(*config_->memberStore, *config_->keys));
-    }
     config_->algorithm = std::make_unique<HashAlgorithm>();
-    if (config_->backendKind == Config::BackendKind::ETCD) {
-        config_->memberBackend = std::make_unique<EtcdCoordinationBackend>(config_->memberStore);
-        config_->controllerBackend = std::make_unique<EtcdCoordinationBackend>(config_->memberStore);
-    } else {
-        config_->memberBackend =
-            std::make_unique<DsCoordinationBackend>(config_->coordinatorProxy, config_->localAddress);
-        static_cast<DsCoordinationBackend *>(config_->memberBackend.get())
-            ->SetMembershipRecreateGate(std::move(config_->membershipRecreateGate));
-    }
+    auto backend = std::make_unique<DsCoordinationBackend>(config_->coordinatorProxy, config_->localAddress);
+    backend->SetMembershipRecreateGate(std::move(config_->membershipRecreateGate));
+    config_->memberBackend = std::move(backend);
     return Status::OK();
 }
 
@@ -436,8 +376,7 @@ Status TopologyEngine::Builder::ReadRestartFact()
                   << " restart=false reason=topology_missing";
         return Status::OK();
     }
-    if (config_->backendKind == Config::BackendKind::COORDINATOR
-        && (rc.GetCode() == K_NOT_READY || IsBackendAccessFailure(rc))) {
+    if (rc.GetCode() == K_NOT_READY || IsBackendAccessFailure(rc)) {
         LOG(INFO) << "CLUSTER_LIFECYCLE cluster=" << config_->clusterName
                   << " role=worker action=skip_restart_fact reason=coordinator_bootstrap_read_unavailable"
                   << " status=" << rc.ToString();
@@ -460,10 +399,8 @@ Status TopologyEngine::Builder::Build(std::unique_ptr<TopologyEngine> &engine)
     try {
         RETURN_IF_NOT_OK(CreateOwnedDependencies());
         RETURN_IF_NOT_OK(ReadRestartFact());
-        const auto nodeDeadTimeout = config_->nodeDeadTimeout;
-        const auto scaleInCollectWindow = config_->scaleInCollectWindow;
         auto candidate = std::unique_ptr<TopologyEngine>(new TopologyEngine(std::move(config_)));
-        RETURN_IF_NOT_OK(candidate->InitializeOwnedComponents(nodeDeadTimeout, scaleInCollectWindow));
+        RETURN_IF_NOT_OK(candidate->InitializeCoordinatorComponents());
         engine = std::move(candidate);
     } catch (const std::exception &error) {
         RETURN_STATUS(K_RUNTIME_ERROR, std::string("construct cluster topology Engine failed: ") + error.what());
@@ -477,7 +414,6 @@ TopologyEngine::RuntimeOptions TopologyEngine::ConsumeRuntimeOptions(Builder::Co
     options.clusterName = config.clusterName;
     options.localAddress = config.localAddress;
     options.isRestart = config.isRestart;
-    options.unifiedEtcdWatch = config.backendKind == Builder::Config::BackendKind::ETCD;
     options.nodeDeadTimeout = config.nodeDeadTimeout;
     options.coordinatorReadyTimeout = config.coordinatorReadyTimeout;
     options.localIsolationTimeout = config.localIsolationTimeout;
@@ -495,7 +431,6 @@ TopologyEngine::RuntimeOptions TopologyEngine::ConsumeRuntimeOptions(Builder::Co
 TopologyEngine::TopologyEngine(std::unique_ptr<Builder::Config> config)
     : options_(ConsumeRuntimeOptions(*config)),
       memberBackend_(std::move(config->memberBackend)),
-      controllerBackend_(std::move(config->controllerBackend)),
       algorithm_(std::move(config->algorithm)),
       coordinatorProxy_(config->coordinatorProxy),
       coordinatorIngress_(std::move(config->ingress)),
@@ -509,57 +444,6 @@ TopologyEngine::TopologyEngine(std::unique_ptr<Builder::Config> config)
       executor_(options_.localAddress, repository_, snapshots_, *config->callbacks, dispatcher_,
                 membershipRestartHandler_, options_.executor)
 {
-}
-
-Status TopologyEngine::InitializeOwnedComponents(std::chrono::seconds nodeDeadTimeout,
-                                                 std::chrono::milliseconds scaleInCollectWindow)
-{
-    if (options_.unifiedEtcdWatch) {
-        TopologyControllerRuntime::Options runtimeOptions;
-        runtimeOptions.clusterName = options_.clusterName;
-        runtimeOptions.controller.nodeDeadTimeout = nodeDeadTimeout;
-        runtimeOptions.controller.scaleInCollectWindow = scaleInCollectWindow;
-        runtimeOptions.controller.failureProbeTimeout = options_.scopeProbeDeadline;
-        runtimeOptions.controller.localAddress = options_.localAddress;
-        runtimeOptions.controller.localMembershipRecoveryHandler =
-            [this] { return RestoreReadyAfterLocalRecovery(); };
-        if (membershipRestartHandler_ != nullptr) {
-            runtimeOptions.controller.membershipRestartHandler =
-                [handler = membershipRestartHandler_](const std::string &address, int64_t timestamp) {
-                    return handler({ { address, timestamp } }, RestartEffectMode::EVENTUAL);
-                };
-        }
-        runtimeOptions.controller.memberLivenessProbe =
-            [probe = options_.controlBackendProbe, localAddress = options_.localAddress](
-                const std::vector<MemberIdentity> &targets, std::chrono::steady_clock::time_point deadline) {
-                std::vector<MemberIdentity> remoteTargets;
-                std::vector<ControlBackendProbeResult> results;
-                remoteTargets.reserve(targets.size());
-                results.reserve(targets.size());
-                for (const auto &target : targets) {
-                    if (target.address == localAddress) {
-                        results.push_back(
-                            { target,
-                              ControlBackendObservation{ target, ControlBackendState::UNKNOWN, 0, 0, "",
-                                                         std::chrono::steady_clock::now() },
-                              ControlBackendProbeOutcome::RESPONSE, std::chrono::milliseconds(0) });
-                    } else {
-                        remoteTargets.push_back(target);
-                    }
-                }
-                if (!remoteTargets.empty()) {
-                    auto remote = probe({}, remoteTargets, deadline);
-                    results.insert(results.end(), std::make_move_iterator(remote.begin()),
-                                   std::make_move_iterator(remote.end()));
-                }
-                return results;
-            };
-        runtimeOptions.controller.eventSourceMode = TopologyEventSourceMode::EXTERNAL_ETCD;
-        runtimeOptions.janitor = TopologyTaskJanitorOptions{};
-        RETURN_IF_NOT_OK(TopologyControllerRuntime::Create(
-            std::move(runtimeOptions), *controllerBackend_, *algorithm_, controllerRuntime_));
-    }
-    return InitializeCoordinatorComponents();
 }
 
 Status TopologyEngine::InitializeCoordinatorComponents()
@@ -684,33 +568,6 @@ Status TopologyEngine::EnqueueCoordinationEvent(CoordinationEvent &&event)
     return rc;
 }
 
-Status TopologyEngine::RouteUnifiedEtcdWatchEvent(CoordinationEvent &&event)
-{
-    CHECK_FAIL_RETURN_STATUS(controllerRuntime_ != nullptr, K_NOT_READY,
-                             "unified ETCD Controller runtime is not ready");
-    const auto kind = event.type == CoordinationEventType::RESET
-                          ? TopologyPhysicalKeyKind::TOPOLOGY
-                          : keys_->ClassifyPhysicalKey(event.key, options_.localAddress);
-    if (kind == TopologyPhysicalKeyKind::TOPOLOGY) {
-        CoordinationEvent controllerEvent = event;
-        auto memberStatus = EnqueueCoordinationEvent(std::move(event));
-        auto controllerStatus = controllerRuntime_->SubmitCoordinationEvent(std::move(controllerEvent));
-        return memberStatus.IsError() ? memberStatus : controllerStatus;
-    }
-    if (kind == TopologyPhysicalKeyKind::LOCAL_NOTIFY) {
-        return EnqueueCoordinationEvent(std::move(event));
-    }
-    if (kind == TopologyPhysicalKeyKind::MEMBERSHIP) {
-        auto rc = ApplyMembershipEvent(event, keys_->EtcdMembershipTablePrefix() + "/");
-        LOG_IF_ERROR(rc, "Apply local ETCD membership event failed");
-    }
-    if (kind == TopologyPhysicalKeyKind::MEMBERSHIP || kind == TopologyPhysicalKeyKind::MIGRATE_TASK
-        || kind == TopologyPhysicalKeyKind::DELETE_TASK) {
-        return controllerRuntime_->SubmitCoordinationEvent(std::move(event));
-    }
-    RETURN_STATUS(K_INVALID, "unified ETCD watch received an unregistered physical key");
-}
-
 Status TopologyEngine::Start()
 {
     {
@@ -762,64 +619,23 @@ Status TopologyEngine::Start()
 Status TopologyEngine::StartMemberRole()
 {
     RETURN_IF_NOT_OK(dispatcher_.Start());
-    if (options_.unifiedEtcdWatch) {
-        memberBackend_->SetEventHandler([this](CoordinationEvent &&event) {
-            auto rc = RouteUnifiedEtcdWatchEvent(std::move(event));
-            if (rc.IsError() && rc.GetCode() != K_TRY_AGAIN && rc.GetCode() != K_NOT_READY) {
-                LOG(ERROR) << "Route unified ETCD topology watch event failed: " << rc.ToString();
-            }
-        });
-    } else {
-        memberBackend_->SetEventHandler(
-            [this](CoordinationEvent &&event) { (void)EnqueueCoordinationEvent(std::move(event)); });
-    }
-    // Start membership keepalive before the bootstrap read. Coordinator publishes synchronously; ETCD establishes its
-    // first lease and membership Put asynchronously.
+    memberBackend_->SetEventHandler(
+        [this](CoordinationEvent &&event) { (void)EnqueueCoordinationEvent(std::move(event)); });
     RETURN_IF_NOT_OK(
         memberBackend_->InitKeepAlive(keys_->MembershipTable(), options_.localAddress, options_.isRestart, true));
-    if (options_.unifiedEtcdWatch) {
-        auto rc = controllerRuntime_->Start();
-        if (rc.IsError()) {
-            return rc;
-        }
-    }
-
-    if (options_.unifiedEtcdWatch) {
-        RETURN_IF_NOT_OK(RefreshMemberships());
-    }
-    const int64_t controllerRevision =
-        options_.unifiedEtcdWatch ? controllerRuntime_->GetBootstrapRevision() : 0;
-    CHECK_FAIL_RETURN_STATUS(!options_.unifiedEtcdWatch || controllerRevision > 0, K_INVALID,
-                             "unified ETCD Controller bootstrap revision is invalid");
-    int64_t watchRevision = 0;
-    auto readStatus = coordinatorProxy_ == nullptr ? ReloadTopology(true) : WaitForCoordinatorReady();
+    auto readStatus = WaitForCoordinatorReady();
     if (readStatus.IsError()) {
         RecordError(readStatus);
         if (readStatus.GetCode() != K_NOT_FOUND && readStatus.GetCode() != K_NOT_READY) {
             return readStatus;
         }
-        if (options_.unifiedEtcdWatch) {
-            watchRevision = WATCH_FROM_NOW;
-        }
         LOG(INFO) << "CLUSTER_LIFECYCLE cluster=" << options_.clusterName
                   << " role=worker state=waiting_for_topology_bootstrap";
-    } else if (options_.unifiedEtcdWatch) {
-        std::shared_ptr<const TopologySnapshot> published;
-        RETURN_IF_NOT_OK(snapshots_.Load(published));
-        watchRevision = published->AuthorityRevision();
     }
 
     std::vector<WatchKey> watches;
-    const auto role = options_.unifiedEtcdWatch ? TopologyRuntimeRole::UNIFIED_ETCD : TopologyRuntimeRole::WORKER;
-    const auto factRevision = options_.unifiedEtcdWatch ? controllerRevision : watchRevision;
-    RETURN_IF_NOT_OK(BuildTopologyRoleWatchPlan(role, options_.localAddress, *keys_, factRevision, watches));
-    if (options_.unifiedEtcdWatch) {
-        for (auto &watch : watches) {
-            if (watch.tableName == keys_->NotifyTable()) {
-                watch.startRevision = watchRevision;
-            }
-        }
-    }
+    RETURN_IF_NOT_OK(
+        BuildTopologyRoleWatchPlan(TopologyRuntimeRole::WORKER, options_.localAddress, *keys_, 0, watches));
     if (coordinatorProxy_ != nullptr) {
         for (auto &watch : watches) {
             if (watch.tableName == keys_->MembershipTable()) {
@@ -838,20 +654,8 @@ Status TopologyEngine::StartMemberRole()
     if (rc.IsError()) {
         return rc;
     }
-    if (options_.unifiedEtcdWatch) {
-        rc = controllerRuntime_->SubmitCoordinationEvent({ CoordinationEventType::RESET, "", "", 0, 0 });
-        if (rc.IsError()) {
-            return rc;
-        }
-    }
-    const bool watchFromNow = factRevision == WATCH_FROM_NOW;
     LOG(INFO) << "CLUSTER_WATCH cluster=" << options_.clusterName
-              << " role=" << (options_.unifiedEtcdWatch ? "unified_etcd" : "worker")
-              << " scope_count=" << watches.size()
-              << " facts_start_mode=" << (watchFromNow ? "from_now" : "after_revision")
-              << " facts_last_processed_revision=" << (watchFromNow ? "none" : std::to_string(factRevision))
-              << " notify_revision=" << (watchRevision == WATCH_FROM_NOW ? "none" : std::to_string(watchRevision))
-              << " status=registered";
+              << " role=worker scope_count=" << watches.size() << " status=registered";
 
     StartProgressPool();
     RETURN_IF_NOT_OK(executor_.Start());
@@ -1033,14 +837,8 @@ Status TopologyEngine::ShutdownComponents(std::chrono::steady_clock::time_point 
         // can outlast stopGrace. The process lifecycle manager owns the outer hard bound, as with callback drain.
         progressPool_.reset();
     }
-    if (controllerRuntime_ != nullptr) {
-        PreserveFirstError(controllerRuntime_->Stop(deadline), firstError);
-    }
     if (firstError.IsOk()) {
         PreserveFirstError(memberBackend_->Shutdown(), firstError);
-        if (controllerBackend_ != nullptr) {
-            PreserveFirstError(controllerBackend_->Shutdown(), firstError);
-        }
     }
     return firstError;
 }
@@ -1428,7 +1226,7 @@ Status TopologyEngine::ReloadTopology(bool fullRebuildAllowed, int32_t timeoutMs
     const bool hasPrevious = snapshots_.Load(previous).IsOk();
     auto candidate = previous;
     bool unchanged = false;
-    auto rc = !options_.unifiedEtcdWatch && hasPrevious && previous->AuthorityRevision() > 0
+    auto rc = hasPrevious && previous->AuthorityRevision() > 0
                   ? reader_.ReadIfChanged(timeoutMs, *previous, candidate, unchanged)
                   : reader_.Read(timeoutMs, candidate);
     if (rc.IsError()) {
@@ -1536,7 +1334,7 @@ Status TopologyEngine::FinalizeTopologyPublication(std::shared_ptr<const Topolog
 
 void TopologyEngine::RestoreReadyAfterCoordinatorTopologyUpdate(const TopologySnapshot &snapshot) noexcept
 {
-    if (options_.unifiedEtcdWatch || state_.load() != TopologyEngineState::RUNNING) {
+    if (state_.load() != TopologyEngineState::RUNNING) {
         return;
     }
     const Member *local = nullptr;

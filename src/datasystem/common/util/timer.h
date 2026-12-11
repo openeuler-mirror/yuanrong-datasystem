@@ -118,12 +118,6 @@ public:
         stopped_ = false;
     }
 
-    void AdjustTimeoutAndReset(int64_t timeoutMs)
-    {
-        timeoutMs_ = timeoutMs;
-        Reset();
-    }
-
     void Clear()
     {
         timeoutMs_ = 0;

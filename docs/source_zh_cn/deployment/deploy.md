@@ -29,8 +29,6 @@ openYuanrong datasystem进程部署所需的系统环境依赖如下：
 | openEuler |22.03/24.04|推荐运行openYuanrong datasystem的操作系统|
 |[CANN](#安装cann非必须)|8.5|运行异构相关特性的依赖库|
 |[Python](#安装python)|3.9-3.13|openYuanrong datasystem dscli的使用依赖Python环境|
-|[dscli](#安装dscli)|-|用于部署openYuanrong datasystem的命令行工具|
-|[ETCD](#安装并部署etcd)|3.5|使用 ETCD 集群管理方式时的依赖组件；使用 Coordinator 时无需部署|
 |[SSH互信配置](#ssh互信配置)|-|仅多机部署需要，配置SSH互信用于机器间互相访问|
 
 下面给出以上依赖的安装方法。
@@ -98,61 +96,7 @@ dscli -h
 ```
 如果输出dscli帮助文档说明安装成功。
 
-### 安装并部署ETCD
-#### 1. 下载 ETCD 二进制文件
-从 [ETCD GitHub Releases](https://github.com/etcd-io/etcd/releases) 下载最新版本的二进制包：
-```bash
-ETCD_VERSION="v3.5.12"  
-wget https://github.com/etcd-io/etcd/releases/download/${ETCD_VERSION}/etcd-${ETCD_VERSION}-linux-amd64.tar.gz
-```
-
-#### 2. 解压并安装
-```bash
-tar -xvf etcd-${ETCD_VERSION}-linux-amd64.tar.gz
-cd etcd-${ETCD_VERSION}-linux-amd64
-# 复制可执行文件到系统路径
-sudo cp etcd etcdctl /usr/local/bin/
-```
-
-#### 3. 验证安装
-```bash
-etcd --version
-etcdctl version
-```
-如果能输出版本号说明安装成功。
-
-#### 4. 部署ETCD
-> 注意：
-> 此章节仅给出了最简单的ETCD部署方式，更多ETCD部署方式请参考[ETCD官网部署教程](https://etcd.io/docs/current/op-guide/clustering/)
-
-以部署一个端口号为 2379 的单节点ETCD为例，运行命令如下：
-```bash
-etcd \
-  --name etcd-single \
-  --data-dir /tmp/etcd-data \
-  --listen-client-urls http://0.0.0.0:2379 \
-  --advertise-client-urls http://0.0.0.0:2379 \
-  --listen-peer-urls http://0.0.0.0:2380 \
-  --initial-advertise-peer-urls http://0.0.0.0:2380 \
-  --initial-cluster etcd-single=http://0.0.0.0:2380 &
-```
-参数说明：
-- --name：节点名称，单机可以随便命名。
-- --data-dir：数据存储目录。
-- --listen-client-urls：监听客户端请求的地址（0.0.0.0 允许所有 IP 访问）。
-- --advertise-client-urls：对外暴露的客户端访问地址。
-- --listen-peer-urls：监听其他 etcd 节点通信的 URL（集群内部端口）。
-- --initial-advertise-peer-urls：向其他节点宣告的访问地址（集群内部通信地址）。
-- --initial-cluster：初始集群成员列表（格式：节点名=节点peerURL）。
-
-部署完成之后通过 `etcdctl` 命令访问 ETCD 集群验证：
-```bash
-etcdctl --endpoints "127.0.0.1:2379" put key "value"
-etcdctl --endpoints "127.0.0.1:2379" get key
-```
-命令行操作能正常写入/读取数据说明部署ETCD成功。
-
-### 安装并部署Coordinator
+### 启动 Coordinator
 
 `datasystem_coordinator` 和 `dscli` 随 openYuanrong datasystem 完整发行版安装，无需额外安装第三方协调组件。安装 openYuanrong datasystem 和 dscli 的方法参见[安装dscli](#安装dscli)。
 
@@ -263,12 +207,7 @@ ssh username@hostname
 
 ### 集群部署
 
-本节介绍 Worker 对接 ETCD 或 Coordinator 的单机和多机部署方式。两种方式只能选择其一：
-
-- 选择 ETCD：部署前先完成[安装并部署ETCD](#安装并部署etcd)，并确认 Worker 使用 `etcd_address`。
-- 选择 Coordinator：部署前先完成[安装并部署Coordinator](#安装并部署coordinator)，并确认 Worker 使用 `coordinator_address`。
-
-Worker 的 `coordinator_address` 和 `etcd_address` 必须且只能配置一个；请不要同时配置 ETCD 与 Coordinator。
+先[启动 Coordinator](#启动-coordinator)，再通过 `coordinator_address` 将各 Worker 加入同一集群。
 
 #### 单机部署
 
@@ -276,21 +215,12 @@ Worker 的 `coordinator_address` 和 `etcd_address` 必须且只能配置一个�
 
 ##### 快速部署
 
-- 对接 ETCD
+```bash
+dscli start --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
+# [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
+```
 
-    ```bash
-    dscli start --worker_args --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
-    # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-    ```
-
-- 对接 Coordinator
-
-    ```bash
-    dscli start --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
-    # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-    ```
-
-输出 OK 说明 Worker 部署成功。更多快速部署方式参见 dscli 的 [ETCD部署](../deployment/dscli.md#openyuanrong-datasystem集群使用etcd部署)和 [Coordinator部署](../deployment/dscli.md#openyuanrong-datasystem集群使用coordinator部署)章节。
+输出 OK 说明 Worker 部署成功。更多快速部署方式参见 dscli 的 [Coordinator部署](../deployment/dscli.md#openyuanrong-datasystem集群使用coordinator部署)章节。
 
 ##### 通过配置项部署
 
@@ -304,27 +234,15 @@ dscli generate_config -o ./
 # [INFO] Configuration generation completed successfully
 ```
 
-根据集群管理后端修改 `worker_config.json`，并确保另外两个后端地址为空。
+在 `worker_config.json` 中填写 Coordinator 的 IPv4 地址和端口。
 
-- 对接 ETCD
-
-    ```json
-    {
-        "etcd_address": {
-            "value": "127.0.0.1:2379"
-        }
+```json
+{
+    "coordinator_address": {
+        "value": "127.0.0.1:31511"
     }
-    ```
-
-- 对接 Coordinator
-
-    ```json
-    {
-        "coordinator_address": {
-            "value": "127.0.0.1:31511"
-        }
-    }
-    ```
+}
+```
 
 配置完成后，启动 Worker：
 
@@ -333,11 +251,13 @@ dscli start --worker_config_path ./worker_config.json
 # [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
 ```
 
-输出 OK 说明 Worker 部署成功。更多配置项部署方式参见 dscli 的 [ETCD部署](../deployment/dscli.md#openyuanrong-datasystem集群使用etcd部署)和 [Coordinator部署](../deployment/dscli.md#openyuanrong-datasystem集群使用coordinator部署)章节。
+输出 OK 说明 Worker 部署成功。更多配置项部署方式参见 dscli 的 [Coordinator部署](../deployment/dscli.md#openyuanrong-datasystem集群使用coordinator部署)章节。
 
 #### 多机部署
 
-在当前目录生成 `cluster_config.json`、`worker_config.json` 和 `coordinator_config.json`：
+以下示例在 `192.0.2.10:31511` 启动 Coordinator，在 `192.0.2.11` 和 `192.0.2.12` 启动 Worker。请替换为实际节点地址，并确保所有 Worker 均可访问 Coordinator。
+
+在 Coordinator 节点执行 `dscli start --coordinator_args --coordinator_address "192.0.2.10:31511"`。确认启动成功后，在部署节点生成配置文件。
 
 ```bash
 dscli generate_config -o ./
@@ -351,61 +271,47 @@ dscli generate_config -o ./
 
 ```json
 {
-    // ssh互信
     "ssh_auth": {
         "ssh_private_key": "~/.ssh/id_rsa",
         "ssh_user_name": "test_user"
     },
-    // Worker配置文件，在第一步生成
     "worker_config_path": "./worker_config.json",
     "worker_nodes": [
-        "127.0.0.1",
-        "127.0.0.2"
+        "192.0.2.11",
+        "192.0.2.12"
     ],
     "worker_port": 31501
 }
 ```
 
-根据集群管理后端修改 `worker_config.json`，该配置会应用到所有 Worker。
+在 `worker_config.json` 中填写所有 Worker 共用的 Coordinator 地址。
 
-- 对接 ETCD
-
-    ```json
-    {
-        "etcd_address": {
-            "value": "127.0.0.1:2379"
-        }
+```json
+{
+    "coordinator_address": {
+        "value": "192.0.2.10:31511"
     }
-    ```
+}
+```
 
-- 对接 Coordinator
-
-    ```json
-    {
-        "coordinator_address": {
-            "value": "127.0.0.1:31511"
-        }
-    }
-    ```
-
-确保另外两个后端地址为空，然后部署 Worker 集群：
+启动 Worker 集群：
 
 ```bash
 dscli up -f ./cluster_config.json
-# [INFO] Start worker service @ 127.0.0.1:31501 success.
-# [INFO] Start worker service @ 127.0.0.2:31501 success.
+# [INFO] Start worker service @ 192.0.2.11:31501 success.
+# [INFO] Start worker service @ 192.0.2.12:31501 success.
 ```
 
 当输出如上信息时，说明 Worker 集群部署成功。
 
 > 注意事项：
 >
-> - 对接 Coordinator 时，本节只部署 Worker，不会启动 Coordinator。请提前按照[安装并部署Coordinator](#安装并部署coordinator)完成 Coordinator 部署。
+> - 本节仅部署 Worker，请先[启动 Coordinator](#启动-coordinator)。
 > - 多机集群部署依赖节点间的 SSH 互信，具体操作参见[SSH互信配置](#ssh互信配置)。
 > - 所有部署节点都需要安装 dscli，安装方法参见[安装dscli](#安装dscli)。
 >
 
-更多配置项部署方式参见 dscli 的 [ETCD部署](../deployment/dscli.md#openyuanrong-datasystem集群使用etcd部署)和 [Coordinator部署](../deployment/dscli.md#openyuanrong-datasystem集群使用coordinator部署)章节。
+更多配置项部署方式参见 dscli 的 [Coordinator部署](../deployment/dscli.md#openyuanrong-datasystem集群使用coordinator部署)章节。
 
 ### 快速验证
 
@@ -450,11 +356,11 @@ client.init()
 
 ```bash
 dscli down -f ./cluster_config.json                     
-# [INFO] Stop worker service @ 127.0.0.1:31501 success.
-# [INFO] Stop worker service @ 127.0.0.2:31501 success.
+# [INFO] Stop worker service @ 192.0.2.11:31501 success.
+# [INFO] Stop worker service @ 192.0.2.12:31501 success.
 ```
 
-当输出如上信息时说明集群卸载成功。
+`dscli down` 只停止 Worker。确认所有 Worker 已停止后，如需卸载整个集群，在 Coordinator 节点执行 `dscli stop --coordinator_address "192.0.2.10:31511"`。
 
 ## Kubernetes部署worker
 
@@ -469,7 +375,6 @@ openYuanrong datasystem Kubernetes部署所需的依赖如下：
 |[Kubernetes](#安装kubernetes)|-|Kubernetes集群，用于编排和管理openYuanrong datasystem的容器|
 |[Helm](#安装helm)|-|支持openYuanrong datasystem Kubernetes工程化部署的核心工具|
 |[Docker](#安装docker)|-|提供容器化平台，支持openYuanrong datasystem容器化部署和运行|
-|[ETCD](#安装并部署etcd)|3.5|openYuanrong datasystem集群管理依赖组件|
 |[openYuanrong datasystem镜像](#获取openyuanrong-datasystem镜像)|-|openYuanrong datasystem服务端组件镜像|
 |[openYuanrong datasystem helm chart](#获取openyuanrong-datasystem-helm-chart包)|-|openYuanrong datasystem helm chart包|
 
@@ -491,9 +396,9 @@ openYuanrong datasystem Kubernetes部署所需的依赖如下：
 
 安装详情请参考官方文档：[Install Docker Engine](https://docs.docker.com/engine/install/)
 
-#### 安装并部署ETCD
+#### 部署 Coordinator
 
-安装详情请参考 [安装并部署ETCD](#安装并部署etcd) 章节。
+先[启动 Coordinator](#启动-coordinator)，再将所有 Worker 均可访问的服务地址填入 Helm 配置。
 
 #### 获取openYuanrong datasystem镜像
 
@@ -547,15 +452,14 @@ global:
   # 镜像名字和镜像tag，<VERSION>需要替换为对应的版本号
   images:
     datasystem: "openyuanrong-datasystem:0.5.0"
-  # ETCD相关配置
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
+  # 替换为所有 Worker 均可访问的 Coordinator 地址
+  coordinator:
+    coordinatorAddress: "192.0.2.10:31511"
 ```
 
 > 注意事项：
 > 
 > - 镜像仓地址与镜像名称获取请参考：[获取openYuanrong datasystem镜像](#获取openYuanrong datasystem镜像)。
-> - ETCD集群的部署与IP地址获取请参考：[安装并部署ETCD](#安装并部署etcd)。
 
 配置完成后，通过 helm 命令即可轻松完成部署，命令如下：
 

@@ -46,7 +46,7 @@ public:
     {
         const int vLogLevel = 3;
         const uint32_t workerCout = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = workerCout;
         opts.vLogLevel = vLogLevel;
         SCClientCommon::SetClusterSetupOptions(opts);
@@ -218,10 +218,10 @@ TEST_F(StreamDfxSendRecvTest, DISABLED_TestPendingRecvWorkerCrash)
     fut1.get();
 }
 
-TEST_F(StreamDfxSendRecvTest, LEVEL1_TestWorkerCrashLateEtcdNotification)
+TEST_F(StreamDfxSendRecvTest, LEVEL1_TestWorkerCrashLateCoordinatorNotification)
 {
         GTEST_SKIP() << "brpc migration gap; flaky/failing under brpc. Tracked separately.";
-    LOG(INFO) << "TestWorkerCrashLateEtcdNotification start!";
+    LOG(INFO) << "TestWorkerCrashLateCoordinatorNotification start!";
     std::shared_ptr<StreamClient> client1;
     std::shared_ptr<StreamClient> client2;
 

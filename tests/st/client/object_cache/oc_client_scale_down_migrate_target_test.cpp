@@ -36,6 +36,7 @@
 #include "common.h"
 #include "common_distributed_ext.h"
 #include "oc_client_common.h"
+#include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/protos/cluster_topology.pb.h"
 
@@ -137,7 +138,6 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.workerGflagParams = "-shared_memory_size_mb=64 -log_monitor=true "

@@ -37,7 +37,6 @@
 #include "datasystem/common/coordinator/key_value_entry.h"
 #include "datasystem/common/coordinator/static_coordinator_discovery.h"
 #include "datasystem/common/flags/common_flags.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/validator.h"
 #include "datasystem/protos/cluster_topology.pb.h"
@@ -50,10 +49,7 @@ constexpr int32_t ADMIN_RPC_TIMEOUT_MS = 10'000;
 
 Status ValidateOptions(const ClusterAdminOptions &options)
 {
-    const bool hasEtcd = !options.etcdAddress.empty();
-    const bool hasCoordinator = !options.coordinatorAddress.empty();
-    CHECK_FAIL_RETURN_STATUS(hasEtcd != hasCoordinator, K_INVALID,
-        "exactly one coordination backend address is required");
+    CHECK_FAIL_RETURN_STATUS(!options.coordinatorAddress.empty(), K_INVALID, "coordinator_address is required");
     std::unique_ptr<cluster::TopologyKeyHelper> keys;
     return cluster::TopologyKeyHelper::Create(options.clusterName, keys);
 }
@@ -161,19 +157,12 @@ public:
         std::vector<DeleteClusterMemberResult> &results);
 
 private:
-    Status InitEtcd();
     Status InitCoordinator();
-    Status CheckMemberAbsentEtcd(const std::string &address, bool &absent);
     Status CheckMemberAbsentCoordinator(const std::string &address, bool &absent);
-    Status DeletePerAddressKeysEtcd(const std::vector<std::string> &addresses,
-        std::vector<DeleteClusterMemberResult> &results);
     Status DeletePerAddressKeysCoordinator(const std::vector<std::string> &addresses,
-        std::vector<DeleteClusterMemberResult> &results);
-    Status DeleteClusterMembersEtcd(const std::vector<std::string> &addresses,
         std::vector<DeleteClusterMemberResult> &results);
     Status DeleteClusterMembersCoordinator(const std::vector<std::string> &addresses,
         std::vector<DeleteClusterMemberResult> &results);
-    Status ReadTopologyEtcd(std::string &value);
     Status ReadTopologyCoordinator(std::string &value);
     void PreCheckAddresses(const std::vector<std::string> &addresses,
         const std::function<Status(const std::string &, bool &)> &absentChecker,
@@ -186,28 +175,9 @@ private:
 
     ClusterAdminOptions options_;
     std::unique_ptr<cluster::TopologyKeyHelper> keys_;
-    std::unique_ptr<EtcdStore> etcdStore_;
     std::unique_ptr<ICoordinatorServiceProxy> coordinatorProxy_;
     bool initialized_{ false };
 };
-
-Status ClusterAdminClient::Impl::InitEtcd()
-{
-    CHECK_FAIL_RETURN_STATUS(Validator::ValidateEtcdAddresses("etcd_address", options_.etcdAddress), K_INVALID,
-        "invalid etcd address");
-    if (FLAGS_etcd_address.empty()) {
-        FLAGS_etcd_address = options_.etcdAddress;
-    }
-    etcdStore_ = std::make_unique<EtcdStore>(options_.etcdAddress);
-    RETURN_IF_NOT_OK(etcdStore_->Init());
-    RETURN_IF_NOT_OK(etcdStore_->CreateTableWithExactPrefix(keys_->MembershipTable(),
-        keys_->EtcdMembershipTablePrefix()));
-    RETURN_IF_NOT_OK(etcdStore_->CreateTableWithExactPrefix(keys_->TopologyTable(), keys_->TopologyTable()));
-    RETURN_IF_NOT_OK(etcdStore_->CreateTableWithExactPrefix(keys_->NotifyTable(), keys_->NotifyTable()));
-    RETURN_IF_NOT_OK(etcdStore_->CreateTableWithExactPrefix(keys_->ProbeTable(), keys_->ProbeTable()));
-    RETURN_IF_NOT_OK(etcdStore_->CreateTableWithExactPrefix(keys_->UbHealthTable(), keys_->UbHealthTable()));
-    return Status::OK();
-}
 
 Status ClusterAdminClient::Impl::InitCoordinator()
 {
@@ -226,25 +196,8 @@ Status ClusterAdminClient::Impl::Init()
     }
     RETURN_IF_NOT_OK(ValidateOptions(options_));
     RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create(options_.clusterName, keys_));
-    const Status rc = options_.etcdAddress.empty() ? InitCoordinator() : InitEtcd();
+    const Status rc = InitCoordinator();
     initialized_ = rc.IsOk();
-    return rc;
-}
-
-Status ClusterAdminClient::Impl::CheckMemberAbsentEtcd(const std::string &address, bool &absent)
-{
-    std::string key;
-    RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::MembershipKey(address, key));
-    std::string value;
-    auto rc = etcdStore_->Get(keys_->MembershipTable(), key, value);
-    if (rc.IsOk()) {
-        absent = false;
-        return Status::OK();
-    }
-    if (IsAddressNotFound(rc)) {
-        absent = true;
-        return Status::OK();
-    }
     return rc;
 }
 
@@ -261,60 +214,6 @@ Status ClusterAdminClient::Impl::CheckMemberAbsentCoordinator(const std::string 
     }
     absent = kvs.empty();
     return Status::OK();
-}
-
-Status ClusterAdminClient::Impl::DeletePerAddressKeysEtcd(const std::vector<std::string> &addresses,
-    std::vector<DeleteClusterMemberResult> &results)
-{
-    auto deleteKey = [this](const std::string &tableName, const std::string &address, bool &deleted) {
-        std::string key;
-        RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::MembershipKey(address, key));
-        auto rc = etcdStore_->Delete(tableName, key);
-        if (rc.IsOk()) {
-            deleted = true;
-            return Status::OK();
-        }
-        if (IsAddressNotFound(rc)) {
-            deleted = false;
-            return Status::OK();
-        }
-        return rc;
-    };
-    for (const auto &address : addresses) {
-        DeleteClusterMemberResult result;
-        result.address = address;
-        auto rc = deleteKey(keys_->MembershipTable(), address, result.membershipDeleted);
-        if (rc.IsError()) {
-            result.error = rc.ToString();
-            results.push_back(std::move(result));
-            continue;
-        }
-        rc = deleteKey(keys_->NotifyTable(), address, result.notifyDeleted);
-        if (rc.IsError()) {
-            result.error = rc.ToString();
-            results.push_back(std::move(result));
-            continue;
-        }
-        rc = deleteKey(keys_->ProbeTable(), address, result.probeDeleted);
-        if (rc.IsError()) {
-            result.error = rc.ToString();
-            results.push_back(std::move(result));
-            continue;
-        }
-        rc = deleteKey(keys_->UbHealthTable(), address, result.ubHealthDeleted);
-        if (rc.IsError()) {
-            result.error = rc.ToString();
-            results.push_back(std::move(result));
-            continue;
-        }
-        results.push_back(std::move(result));
-    }
-    return Status::OK();
-}
-
-Status ClusterAdminClient::Impl::ReadTopologyEtcd(std::string &value)
-{
-    return etcdStore_->Get(keys_->TopologyTable(), cluster::TopologyKeyHelper::TopologyKey(), value);
 }
 
 void ClusterAdminClient::Impl::PreCheckAddresses(const std::vector<std::string> &addresses,
@@ -394,32 +293,6 @@ Status ClusterAdminClient::Impl::CommitTopologyUpdate(const std::vector<std::str
     }
     FillResults(results, true, committed.version);
     return Status::OK();
-}
-
-Status ClusterAdminClient::Impl::DeleteClusterMembersEtcd(const std::vector<std::string> &addresses,
-    std::vector<DeleteClusterMemberResult> &results)
-{
-    std::vector<std::string> toDelete;
-    PreCheckAddresses(addresses, [this](const std::string &addr, bool &absent) {
-        return CheckMemberAbsentEtcd(addr, absent);
-    }, results, toDelete);
-    if (toDelete.empty()) {
-        return Status::OK();
-    }
-    RETURN_IF_NOT_OK(DeletePerAddressKeysEtcd(toDelete, results));
-    auto deleter = [this]() {
-        auto rc = etcdStore_->Delete(keys_->TopologyTable(), cluster::TopologyKeyHelper::TopologyKey());
-        return (rc.IsError() && !IsAddressNotFound(rc)) ? rc : Status::OK();
-    };
-    auto casWriter = [this, &toDelete](std::string &) {
-        return etcdStore_->CAS(keys_->TopologyTable(), cluster::TopologyKeyHelper::TopologyKey(),
-            [&toDelete](const std::string &curValue,
-                std::unique_ptr<std::string> &newValue, bool &retry) {
-                return BuildCasProcessFunc(curValue, toDelete, newValue, retry);
-            });
-    };
-    return CommitTopologyUpdate(toDelete,
-        [this](std::string &v) { return ReadTopologyEtcd(v); }, deleter, casWriter, results);
 }
 
 Status ClusterAdminClient::Impl::DeleteClusterMembersCoordinator(
@@ -524,8 +397,7 @@ Status ClusterAdminClient::Impl::DeleteClusterMembers(const std::vector<std::str
     CHECK_FAIL_RETURN_STATUS(initialized_, K_NOT_READY, "cluster admin client is not initialized");
     RETURN_IF_NOT_OK(ValidateAddresses(addresses));
     results.clear();
-    return options_.etcdAddress.empty() ? DeleteClusterMembersCoordinator(addresses, results)
-                                        : DeleteClusterMembersEtcd(addresses, results);
+    return DeleteClusterMembersCoordinator(addresses, results);
 }
 
 ClusterAdminClient::ClusterAdminClient(ClusterAdminOptions options)

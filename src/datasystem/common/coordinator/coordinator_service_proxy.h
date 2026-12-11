@@ -34,6 +34,7 @@
 #include "datasystem/common/coordinator/coordinator_discovery_cache.h"
 #include "datasystem/common/coordinator/coordinator_leader_router.h"
 #include "datasystem/common/coordinator/key_value_entry.h"
+#include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/protos/coordinator.pb.h"
 #include "datasystem/utils/coordinator_discovery.h"
@@ -295,10 +296,9 @@ public:
      * @brief Construct a proxy backed by Coordinator discovery.
      * @param[in] coordinatorDiscovery Coordinator endpoint provider; may be null for validation by Init.
      */
-    explicit CoordinatorServiceProxyBase(std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery)
-        : coordinatorDiscovery_(std::move(coordinatorDiscovery))
-    {
-    }
+    explicit CoordinatorServiceProxyBase(std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery);
+    CoordinatorServiceProxyBase(std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery,
+                                RpcStubCacheMgr &stubCache);
 
     /**
      * @brief Release proxy-local identity state after all callers stop.
@@ -483,6 +483,7 @@ private:
      */
     void CompleteRpc(const std::string &startedCoordinatorId);
 
+    RpcStubCacheMgr &stubCache_;
     std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery_;
     std::unique_ptr<CoordinatorDiscoveryCache> discoveryCache_;
     std::unique_ptr<CoordinatorLeaderRouter> router_;

@@ -19,7 +19,6 @@
  */
 #include "datasystem/common/flags/flag_manager.h"
 #include "datasystem/cluster/coordination_timing.h"
-#include "datasystem/common/kvstore/etcd/etcd_keep_alive.h"
 #include "datasystem/common/flags/dynamic_flag_config.h"
 
 #include <chrono>
@@ -328,12 +327,6 @@ TEST_F(FlagsConfigMonitorTest, KeepAliveIntervalUsesBoundedNodeTimeoutFraction)
     EXPECT_EQ(GetMembershipKeepAliveIntervalMs(15), 5'000);
     EXPECT_EQ(GetMembershipKeepAliveIntervalMs(60), 5'000);
     EXPECT_EQ(GetMembershipKeepAliveIntervalMs(std::numeric_limits<uint32_t>::max()), 5'000);
-}
-
-TEST_F(FlagsConfigMonitorTest, EtcdKeepAliveDerivesIntervalFromNodeTimeout)
-{
-    EtcdKeepAlive keepAlive("", 0);
-    EXPECT_EQ(keepAlive.GetLeaseRenewIntervalMs(), 5'000);
 }
 
 }  // namespace ut

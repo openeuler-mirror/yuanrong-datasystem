@@ -52,7 +52,6 @@ class CoordinatorServiceDiscoveryTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numWorkers = 2;
         opts.isObjectCache = true;

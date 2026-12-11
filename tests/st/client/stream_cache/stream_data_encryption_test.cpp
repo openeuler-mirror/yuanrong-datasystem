@@ -41,7 +41,7 @@ class StreamDataEncryptionTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = NUM_WORKERS;
         opts.systemAccessKey = "";
         opts.systemSecretKey = "";
@@ -269,7 +269,7 @@ class StreamDataEncryptionEmptyKeyTest : public StreamDataEncryptionTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = NUM_WORKERS;
         opts.systemAccessKey = "";
         opts.systemSecretKey = "";
@@ -305,7 +305,7 @@ class StreamDataEncryptionPlainTextTest : public StreamDataEncryptionTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = NUM_WORKERS;
         opts.systemAccessKey = "";
         opts.systemSecretKey = "";

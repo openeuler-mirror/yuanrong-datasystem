@@ -32,7 +32,6 @@ playbooks/
     │   ├── cluster-manager/
     │   │   ├── README.md
     │   │   └── implementation.md
-    │   ├── etcd-metadata/
     │   │   ├── README.md
     │   │   └── implementation.md
     │   └── hash-ring/
@@ -92,8 +91,6 @@ Task-oriented guidance now starts in:
 - `features/runtime/README.md`
 - `features/runtime/cluster-manager/README.md`
 - `features/runtime/cluster-manager/implementation.md`
-- `features/runtime/etcd-metadata/README.md`
-- `features/runtime/etcd-metadata/implementation.md`
 - `features/runtime/hash-ring/README.md`
 - `features/runtime/hash-ring/implementation.md`
 - `features/quality/README.md`

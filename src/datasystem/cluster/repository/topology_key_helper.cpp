@@ -12,7 +12,7 @@
  */
 
 /**
- * Description: Validated cluster topology keyspace and ETCD watch-key classifier.
+ * Description: Validated cluster topology keyspace and watch-key classifier.
  */
 #include "datasystem/cluster/repository/topology_key_helper.h"
 
@@ -164,9 +164,6 @@ TopologyKeyHelper::TopologyKeyHelper(std::string clusterName) : clusterName_(std
     probeTable_ = root + "/probe";
     membershipTable_ = root + "/cluster";
     ubHealthTable_ = root + "/ub_health";
-    const std::string legacyMembershipTable = "/" + std::string(COORDINATION_CLUSTER_TABLE);
-    etcdMembershipTablePrefix_ =
-        clusterName_.empty() ? legacyMembershipTable : "/" + clusterName_ + legacyMembershipTable;
     scaleInMetadataDoneTable_ = root + "/scale-in-metadata-done";
     rolloutTable_ = root + "/" + COORDINATION_CONTROL_TABLE;
 }
@@ -211,11 +208,6 @@ const std::string &TopologyKeyHelper::UbHealthTable() const noexcept
     return ubHealthTable_;
 }
 
-const std::string &TopologyKeyHelper::EtcdMembershipTablePrefix() const noexcept
-{
-    return etcdMembershipTablePrefix_;
-}
-
 TopologyPhysicalKeyKind TopologyKeyHelper::ClassifyPhysicalKey(const std::string &physicalKey,
                                                                const std::string &localAddress) const noexcept
 {
@@ -228,8 +220,7 @@ TopologyPhysicalKeyKind TopologyKeyHelper::ClassifyPhysicalKey(const std::string
     if (MatchesExactPhysicalKey(physicalKey, probeTable_, localAddress)) {
         return TopologyPhysicalKeyKind::LOCAL_PROBE;
     }
-    if (MatchesPhysicalTablePrefix(physicalKey, membershipTable_)
-        || MatchesPhysicalTablePrefix(physicalKey, etcdMembershipTablePrefix_)) {
+    if (MatchesPhysicalTablePrefix(physicalKey, membershipTable_)) {
         return TopologyPhysicalKeyKind::MEMBERSHIP;
     }
     if (MatchesPhysicalTablePrefix(physicalKey, migrateTaskTable_)) {

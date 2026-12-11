@@ -27,7 +27,6 @@
 #include "cluster/topology_token_helper.h"
 #include "common.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/hash_algorithm.h"
@@ -35,7 +34,6 @@
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/protos/cluster_topology.pb.h"
 
-DS_DECLARE_string(etcd_address);
 
 namespace datasystem {
 namespace st {
@@ -59,26 +57,6 @@ struct WorkerEntry {
 
 class CommonDistributedExt {
 public:
-    void InitTestEtcdInstance()
-    {
-        if (etcd_ != nullptr) {
-            return;
-        }
-        std::string etcdAddress;
-        for (size_t i = 0; i < GetCluster()->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            GetCluster()->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-        FLAGS_etcd_address = etcdAddress;
-        etcd_ = std::make_unique<EtcdStore>(etcdAddress);
-        DS_ASSERT_OK(etcd_->Init());
-        DS_ASSERT_OK(RegisterTopologyTables(*etcd_));
-    }
-
     void GetClusterTopologyPb(ClusterTopologyPb &ring)
     {
         DS_ASSERT_OK(GetCluster()->ReadClusterTopology(ring));
@@ -98,21 +76,6 @@ public:
                 hashTokens_.insert({ token, workerId });
             }
         }
-    }
-
-    void AssertAllNodesJoinIntoClusterTopology(int num)
-    {
-        ClusterTopologyPb ring;
-        GetClusterTopologyPb(ring);
-        ASSERT_EQ(ring.members_size(), num) << ring.ShortDebugString();
-        for (auto &worker : ring.members()) {
-            ASSERT_TRUE(worker.second.state() == MembershipPb::ACTIVE) << ring.ShortDebugString();
-        }
-    }
-
-    void AssertDelNodeInfoExist()
-    {
-        FAIL() << "Phase2 topology no longer stores legacy del_node_info in ClusterTopologyPb.";
     }
 
     void WaitAllMembersJoinClusterTopology(int num, uint64_t timeoutSec = 60)
@@ -137,16 +100,11 @@ public:
     template <typename F>
     void WaitClusterTopologyChange(F &&f, uint64_t timeoutMs = shutdownTimeoutMs)
     {
-        if (!etcd_) {
-            InitTestEtcdInstance();
-        }
         auto timeOut = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         bool flag = false;
         ClusterTopologyPb ring;
         while (std::chrono::steady_clock::now() < timeOut) {
-            std::string hashRingStr;
-            DS_ASSERT_OK(etcd_->Get(GetTopologyTableName(), "", hashRingStr));
-            ASSERT_TRUE(ring.ParseFromString(hashRingStr));
+            DS_ASSERT_OK(GetCluster()->ReadClusterTopology(ring));
             if (f(ring)) {
                 flag = true;
                 break;
@@ -165,14 +123,9 @@ public:
 
     void GetMemberIdMap(std::map<std::string, std::string> &workerUuids)
     {
-        if (!etcd_) {
-            InitTestEtcdInstance();
-        }
 
-        std::string value;
-        DS_ASSERT_OK(etcd_->Get(GetTopologyTableName(), "", value));
         ClusterTopologyPb ring;
-        ASSERT_TRUE(ring.ParseFromString(value));
+        DS_ASSERT_OK(GetCluster()->ReadClusterTopology(ring));
         workerUuids.clear();
         for (auto &kv : ring.members()) {
             workerUuids.emplace(BytesUuidToString(kv.second.id()), kv.first);
@@ -213,58 +166,6 @@ public:
         }
     }
 
-
-
-    bool GetTwoWorkerNotBackupEachOther(int &index1, int &index2)
-    {
-        ObtainTokens();
-        auto getEntryByAddr = [this](std::string &addr) {
-            WorkerEntry entry;
-            for (const auto &kv : workersInfo_) {
-                if (kv.second.addr.ToString() == addr) {
-                    entry = kv.second;
-                    break;
-                }
-            }
-            return entry;
-        };
-        LOG(INFO) << "hash tokens:" << MapToString(hashTokens_);
-        auto iter = hashTokens_.begin();
-        while (iter != hashTokens_.end()) {
-            auto addr1 = iter->second;
-            auto addr2 = LoopNext(hashTokens_, iter)->second;
-            auto entry1 = getEntryByAddr(addr1);
-            auto entry2 = getEntryByAddr(addr2);
-            if (entry1.uuid.empty() || entry2.uuid.empty()) {
-                continue;
-            }
-            if (entry1.nextUuid != entry2.uuid && entry1.uuid != entry2.nextUuid) {
-                index1 = entry1.index;
-                index2 = entry2.index;
-                return true;
-            }
-            iter++;
-        }
-        LOG(INFO) << "not found worker index.";
-        return false;
-    }
-
-    void InjectSyncCap(const std::vector<int> &indexes, uint64_t currLsn, uint64_t sendLsn)
-    {
-        for (auto idx : indexes) {
-            DS_ASSERT_OK(GetCluster()->SetInjectAction(WORKER, idx, "worker.CheckReplicaLocation", "call(1000)"));
-            DS_ASSERT_OK(GetCluster()->SetInjectAction(WORKER, idx, "replica.SyncGap",
-                                                       FormatString("return(%zu,%zu)", currLsn, sendLsn)));
-        }
-    }
-
-    void ResetSyncCap(const std::vector<int> &indexes)
-    {
-        for (auto idx : indexes) {
-            DS_ASSERT_OK(GetCluster()->ClearInjectAction(WORKER, idx, "replica.SyncGap"));
-        }
-    }
-
     void GetMetaLocationById(const std::string &id, const std::vector<int> &indexes, WorkerEntry &entry)
     {
         auto hash = MurmurHash3_32(id);
@@ -288,7 +189,6 @@ public:
 
 protected:
     virtual BaseCluster *GetCluster() = 0;
-    std::unique_ptr<EtcdStore> etcd_;
     const static uint64_t shutdownTimeoutMs = 60000;  // 1min
     std::map<int, WorkerEntry> workersInfo_;
     std::map<uint32_t, std::string> hashTokens_;

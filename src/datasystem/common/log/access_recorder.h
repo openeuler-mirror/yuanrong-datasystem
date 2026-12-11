@@ -26,7 +26,6 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -498,18 +497,6 @@ public:
 
     RequestOutRecorder &OutReq(std::string_view req);
     RequestOutRecorder &OutReqOwned(std::string req);
-    template <typename Proto>
-    RequestOutRecorder &OutReqKeyIfPresent(const Proto &req)
-    {
-        if (!core_.ShouldRecordInternal()) {
-            return *this;
-        }
-        if constexpr (HasMemberFunc_key<Proto>::value) {
-            state_.outReqKind = RequestOutState::VIEW;
-            state_.outReqView = req.key();
-        }
-        return *this;
-    }
     template <typename Provider>
     RequestOutRecorder &OutReqProvider(Provider &&provider)
     {
@@ -530,10 +517,6 @@ public:
 private:
     friend class AccessRecorder;
     explicit RequestOutRecorder(AccessRecorderKey key);
-    template <typename T, typename = void>
-    struct HasMemberFunc_key : std::false_type {};
-    template <typename T>
-    struct HasMemberFunc_key<T, std::void_t<decltype(std::declval<T>().key())>> : std::true_type {};
     AccessRecorder core_;
     RequestOutState state_;
 };

@@ -148,7 +148,7 @@ graph TB
 | Mode 3 | SD → Worker A | direct → Worker B | A→B | `GET_REMOTE_CROSS` |
 | Mode 4 | direct → Worker B | SD → Worker A | B→A | `GET_CROSS_NODE` |
 
-**「cross」的本质** = set 和 get 打到不同 Worker，自然触发跨节点数据流。不需要新增配置项，复用现有 `remoteWorker` + `etcdAddress`。
+**「cross」的本质** = set 和 get 打到不同 Worker，自然触发跨节点数据流。不需要新增配置项，复用现有 `remoteWorker` + `coordinatorAddress`。
 
 ## 3. 读写比例与线程分配
 

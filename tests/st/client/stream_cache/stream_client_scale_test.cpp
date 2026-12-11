@@ -33,7 +33,6 @@
 #include "cluster/topology_token_helper.h"
 #include "client/stream_cache/sc_client_common.h"
 #include "datasystem/common/flags/common_flags.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/common/util/thread_pool.h"
@@ -43,7 +42,6 @@
 #include "datasystem/stream_client.h"
 #include "datasystem/utils/status.h"
 
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_string(log_dir);
 
 namespace datasystem {
@@ -67,7 +65,7 @@ class StreamClientScaleTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = workerNum_;
         opts.workerGflagParams = FormatString(" -v=2 -node_timeout_s=%d -node_dead_timeout_s=%d -log_monitor=true",
                                               nodeTimeoutS_, nodeDeadTimeoutS_);
@@ -81,7 +79,6 @@ public:
         InitStreamClient(1, w2Client_);
         defaultProducerConf_.maxStreamSize = TEST_STREAM_SIZE;
 
-        InitTestEtcdInstance();
     }
 
     void TearDown() override
@@ -133,30 +130,10 @@ public:
         kill(cluster_->GetWorkerPid(workerIdx), SIGTERM);
     }
 
-    void InitTestEtcdInstance()
-    {
-        if (db_ != nullptr) {
-            return;
-        }
-        std::string etcdAddress;
-        for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            cluster_->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-        FLAGS_etcd_address = etcdAddress;
-        db_ = std::make_unique<EtcdStore>(etcdAddress);
-        DS_ASSERT_OK(db_->Init());
-        (void)RegisterTopologyTables(*db_);
-    }
-
     bool CheckScaleDownFinished(const std::string &workerAddr)
     {
         std::string value;
-        auto status = db_->Get(GetMembershipTableName(), workerAddr, value);
+        auto status = cluster_->ReadCoordinatorValue(GetMembershipTableName() + "/" + workerAddr, value);
         if (status.GetCode() == K_NOT_FOUND) {
             return true;
         }
@@ -314,18 +291,11 @@ public:
     template <typename F>
     void WaitClusterTopologyChange(F &&f, uint64_t timeoutMs = 30'000, std::string azName = "")
     {
-        if (!db_) {
-            InitTestEtcdInstance();
-        }
-        const auto topologyTable = azName.empty() ? GetTopologyTableName() : GetTopologyTableName(azName);
-        DS_ASSERT_OK(azName.empty() ? RegisterTopologyTables(*db_) : RegisterTopologyTables(*db_, azName));
         auto timeOut = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         bool flag = false;
         ClusterTopologyPb topology;
         while (std::chrono::steady_clock::now() < timeOut) {
-            std::string topologyValue;
-            DS_ASSERT_OK(db_->Get(topologyTable, "", topologyValue));
-            ASSERT_TRUE(topology.ParseFromString(topologyValue));
+            DS_ASSERT_OK(cluster_->ReadClusterTopology(topology, azName));
             if (f(topology)) {
                 flag = true;
                 break;
@@ -476,7 +446,6 @@ protected:
     ProducerConf defaultProducerConf_;
     std::string accessKey_ = "QTWAOYTTINDUT2QVKYUC";
     std::string secretKey_ = "MFyfvK41ba2giqM7**********KGpownRZlmVmHc";
-    std::unique_ptr<EtcdStore> db_;
     int nodeTimeoutS_ = 3;
     int nodeDeadTimeoutS_ = 5;
     const size_t SEND_COUNT = 100000;
@@ -947,7 +916,7 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         // Start 3 workers
         opts.numWorkers = ++workerNum_;
         opts.vLogLevel = 1;
@@ -988,10 +957,10 @@ public:
     }
 };
 
-TEST_F(StreamClientPassiveScaleTest, DISABLED_TestRestartDuringEtcdCrash)
+TEST_F(StreamClientPassiveScaleTest, DISABLED_TestRestartDuringCoordinatorCrash)
 {
     auto externalCluster = dynamic_cast<ExternalCluster *>(cluster_.get());
-    DS_ASSERT_OK(externalCluster->ShutdownEtcds());
+    DS_ASSERT_OK(externalCluster->ShutdownCoordinators());
 
     std::vector<uint8_t> writeElement = RandomData().RandomBytes(TEST_SIZE);
     Element element = Element(reinterpret_cast<uint8_t *>(writeElement.data()), writeElement.size());
@@ -1023,7 +992,7 @@ TEST_F(StreamClientPassiveScaleTest, DISABLED_TestRestartDuringEtcdCrash)
     DS_ASSERT_OK(consumerPostRestart->Receive(1, receiveMaxWaitTimeMs, outElements));
 
     DS_ASSERT_OK(externalCluster->SetInjectAction(WORKER, 1, "WorkerOCServiceImpl.Reconciliation.SkipWait", "call()"));
-    DS_ASSERT_OK(externalCluster->StartEtcdCluster());
+    DS_ASSERT_OK(externalCluster->StartCoordinatorCluster());
 
     int waitReconciliationSec = 5;
     sleep(waitReconciliationSec);
@@ -1127,7 +1096,7 @@ class StreamClientVoluntaryScaleDownTest : public StreamClientScaleTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         // Start 3 workers
         opts.numWorkers = ++workerNum_;
         // Use a short dead-node timeout so a new metadata owner can be selected during passive scale-down.
@@ -1144,13 +1113,11 @@ public:
     {
         StreamClientScaleTest::SetUp();
         defaultProducerConf_.maxStreamSize = TEST_STREAM_SIZE << 1;
-        InitTestEtcdInstance();
     }
 
     void GetHashOnWorker(int workerIndex, int64_t &hash)
     {
         hash = -1;
-        ASSERT_NE(db_, nullptr) << "The etcd store instance is not initialized";
         HostPort workerAddr;
         DS_ASSERT_OK(cluster_->GetWorkerAddr(workerIndex, workerAddr));
         ClusterTopologyPb ring;
@@ -1591,7 +1558,7 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         // Start 3 workers
         opts.numWorkers = ++workerNum_;
         opts.vLogLevel = 1;

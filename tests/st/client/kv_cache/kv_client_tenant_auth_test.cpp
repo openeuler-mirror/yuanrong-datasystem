@@ -35,14 +35,14 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         for (auto addr : opts.workerConfigs) {
             workerAddress_.emplace_back(addr.ToString());
         }
         opts.workerGflagParams = " -authorization_enable=true ";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
     void InitTestKVClient(std::shared_ptr<KVClient> &client)
@@ -117,7 +117,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         for (auto addr : opts.workerConfigs) {
@@ -164,14 +164,14 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         for (auto addr : opts.workerConfigs) {
             workerAddress_.emplace_back(addr.ToString());
         }
         opts.workerGflagParams = "";
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
     }
 
     void KVClientTest(std::shared_ptr<KVClient> &client)

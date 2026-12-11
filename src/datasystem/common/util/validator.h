@@ -213,33 +213,6 @@ public:
     }
 
     /**
-     * @brief Validate a string is a a valid set of addresses in the format "ip:port,ip:port".
-     * IPv6 formats are also support, like "[ipv6]:port,[ipv6]:port
-     * @param[in] flagName IP address flag.
-     * @param[in] value The string to be checked.
-     * @return Returns true if the value is empty or all are valid ip:port addresses, false otherwise.
-     */
-    static bool ValidateEtcdAddresses(const char *flagName, const std::string &value)
-    {
-        // Regex to match the address for etcd with port from 0.0.0.0:0 to 255.255.255.255:65535
-        char delimiter = ',';
-        std::stringstream sstream(value);
-        std::string word;
-        while (std::getline(sstream, word, delimiter)) {
-            // Regex to match ipv4 address with port from 0.0.0.0:0 to 255.255.255.255:65535
-            if (ValidateHostPortString("etcd_address", word, false)
-                || ValidateDomainNamePort("etcd_address", word, false)) {
-                continue;
-            }
-            LOG(ERROR) << FormatString(
-                "The value of %s flag is %s, which contains some illegal IP address or domain name formats.", flagName,
-                value);
-            return false;
-        }
-        return true;
-    }
-
-    /**
      * @brief Validate a string is a valid set of coordinator addresses in the format "ip:port,ip:port".
      * IPv6 formats are also supported, like "[ipv6]:port,[ipv6]:port".
      *
@@ -1015,36 +988,6 @@ public:
     static bool IsExistBatchSizeUnderLimit(size_t objectSize)
     {
         return objectSize <= EXIST_KEYS_MAX_SIZE_LIMIT;
-    }
-
-    /**
-     * @brief Validate a string is a valid domain name with port as the format domain_name:port.
-     * @param[in] flagName Domain name with port flag.
-     * @param[in] value The string to be checked.
-     * @return True if valid.
-     */
-    static bool ValidateDomainNamePort(const char *flagName, const std::string &value, bool printLog = true)
-    {
-        // Regex to match domain name with port.
-        // The rule of domain name:
-        // Domain name include a-z, A-Z, 0-9 and -
-        // The length of domain name is between 1 and 63
-        // The domain name cannot start with -
-        // "^(?=^.{3,255}$)[a-zA-Z0-9][-a-zA-Z0-9]{0,62}(\\.[a-zA-Z0-9][-a-zA-Z0-9]{0,62})+(:((6553[0-5])|(655[0-2][0-"
-        // "9])|(65[0-4][0-9]{2})|(6[0-4][0-9]{3})|([1-5][0-9]{4})|([0-5]{1,5})|([0-9]{1,4})))$"
-        static RE2 re(
-            "^[a-zA-Z0-9][-a-zA-Z0-9]{0,62}(\\.[a-zA-Z0-9][-a-zA-Z0-9]{0,62})+(:((6553[0-5])|(655[0-2][0-"
-            "9])|(65[0-4][0-9]{2})|(6[0-4][0-9]{3})|([1-5][0-9]{4})|([0-5]{1,5})|([0-9]{1,4})))$");
-        // Allow value size 0 due to certain circumstances that indicates default or function disabled.
-        // min size is 3, max size is 255
-        if ((re2::RE2::FullMatch(value, re) && value.size() >= 3 && value.size() <= 255) || value.empty()) {
-            return true;
-        }
-        if (printLog) {
-            LOG(ERROR) << FormatString("The value of %s flag is %s, which is a illegal DomainName:Port address format.",
-                                       flagName, value);
-        }
-        return false;
     }
 
     /**

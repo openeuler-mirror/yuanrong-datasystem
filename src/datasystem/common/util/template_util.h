@@ -29,15 +29,5 @@ template <typename T>
 struct is_shared_ptr : std::false_type {};
 template <typename T>
 struct is_shared_ptr<std::shared_ptr<T>> : std::true_type {};
-
-#define DEFINE_MEMBER_FUNCTION_CHECKER(FuncName) \
-template <typename T_##FuncName, typename... Args> \
-struct HasMemberFunc_##FuncName { \
-    template <typename U> \
-    static auto test(int) -> decltype(std::declval<U>().FuncName(std::declval<Args>()...), std::true_type{}); \
-    template <typename U> \
-    static std::false_type test(...); \
-    static constexpr bool value = decltype(test<T_##FuncName>(0))::value; \
-};
 }  // namespace datasystem
 #endif  // DATASYSTEM_COMMON_UTIL_template_UTIL_H

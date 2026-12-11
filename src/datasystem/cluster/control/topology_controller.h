@@ -44,7 +44,6 @@ inline constexpr int64_t DEFAULT_SCALE_IN_COLLECT_WINDOW_MS = 1'000;
 enum class TopologyEventSourceMode : uint8_t {
     SELF_MANAGED,  // Controller owns the watch and exact-reads facts.
     EXTERNAL,      // Another owner sends doorbells; Controller exact-reads facts.
-    EXTERNAL_ETCD  // Worker forwards revisioned ETCD values; Controller compensates with exact reads.
 };
 
 /**
@@ -83,11 +82,6 @@ struct TopologyControllerOptions {
     std::function<Status(const std::string &, int64_t)> membershipRestartHandler;
 
     /**
-     * @brief Promote this process's post-admission RECOVERING membership back to READY.
-     */
-    std::function<Status()> localMembershipRecoveryHandler;
-
-    /**
      * @brief Directly probe all supplied members before the absolute deadline.
      * @return One structured result per target, including an optional direct observation, completion reason and elapsed
      *         time. Incomplete evidence still proves transport reachability; an exception aborts the current reconcile
@@ -100,7 +94,7 @@ struct TopologyControllerOptions {
     /**
      * @brief Return the current authority epoch for collective stale-topology recovery.
      *
-     * An empty callback preserves the existing self-managed/ETCD behavior. A callback returning std::nullopt means
+     * An empty callback preserves the existing self-managed behavior. A callback returning std::nullopt means
      * this Controller currently has no authority to probe or replace a stale topology.
      */
     std::function<std::optional<uint64_t>()> collectiveControlEpoch;
@@ -226,8 +220,6 @@ public:
      */
     Status SubmitWorkerLivenessReport(WorkerLivenessReport report);
 
-    int64_t GetBootstrapRevision() const noexcept;  // Immutable revision for external watch registration.
-
     /**
      * @brief Return a no-IO diagnostic snapshot.
      * @return Current diagnostics.
@@ -257,10 +249,6 @@ private:
 
     Status ObserveMembershipRestart(const CoordinationEvent &event);
 
-    Status ResyncExternalFacts();
-    Status ApplyExternalEvent(const CoordinationEvent &event);
-    Status PublishExternalTopology(std::shared_ptr<const TopologySnapshot> candidate, bool fullRebuild);
-
     void ObserveMembershipRestarts(const std::vector<MembershipRecord> &memberships);
 
     void RecordMembershipRestart(const std::string &address, int64_t timestamp);
@@ -281,9 +269,6 @@ private:
     Status ReconcileOnce();
 
     Status RecoverFromLatestTopology();
-
-    Status RestoreReadyAfterLocalRecovery(const TopologySnapshot &latest,
-                                          const std::vector<MembershipRecord> &memberships);
 
     Status EnsureTopologyAuthority();
 
@@ -540,14 +525,6 @@ private:
     std::mutex membershipRestartMutex_;
     std::unordered_map<std::string, int64_t> latestRestartTimestampByAddress_;
     std::unordered_map<std::string, int64_t> pendingRestartTimestampByAddress_;
-    TopologySnapshotState externalTopology_;  // Synchronous bootstrap, then Controller state-thread-owned.
-    std::map<std::string, MembershipRecord> externalMemberships_;
-    std::unordered_map<std::string, int64_t> membershipEventRevisionByAddress_;
-    int64_t bootstrapRevision_{ 0 };
-    int64_t membershipRevisionFloor_{ 0 };
-    int64_t topologyEventRevision_{ 0 };
-    bool externalResyncRequired_{ true };
-    bool externalEventSourceReady_{ false };
     // State-thread-owned admission quarantine for exhausted READY process generations.
     std::unordered_map<std::string, int64_t> quarantinedReadyTimestampByAddress_;
     std::unordered_map<std::string, SuspectProbeRound> suspectRoundsByTarget_;

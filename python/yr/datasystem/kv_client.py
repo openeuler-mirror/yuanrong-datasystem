@@ -23,7 +23,7 @@ import warnings
 from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.object_client import WriteMode
 from yr.datasystem.util import Validator as validator
-from yr.datasystem.service_discovery import CoordinatorServiceDiscovery, ServiceDiscovery
+from yr.datasystem.service_discovery import CoordinatorServiceDiscovery
 
 DEFAULT_FAST_TRANSPORT_MEM_SIZE = 256 * 1024 * 1024
 MAX_FAST_TRANSPORT_MEM_SIZE = 2 * 1024 * 1024 * 1024
@@ -186,7 +186,7 @@ class KVClient:
             with connect_timeout_ms.
             fast_transport_mem_size(int): The memory pool size in bytes used by client fast transport. Default is
             256MB. The valid range is [1, 2GB].
-            service_discovery(ServiceDiscovery|CoordinatorServiceDiscovery): The service discovery instance for
+            service_discovery(CoordinatorServiceDiscovery): The service discovery instance for
             discovering available workers. If provided, the native client will use service discovery to find worker
             addresses instead of using the provided host and port. Call service_discovery.init() before creating
             KVClient.
@@ -215,7 +215,7 @@ class KVClient:
         ]
 
         if service_discovery is not None:
-            args.insert(0, ["service_discovery", service_discovery, ServiceDiscovery, CoordinatorServiceDiscovery])
+            args.insert(0, ["service_discovery", service_discovery, CoordinatorServiceDiscovery])
             if host or port:
                 warnings.warn("host and port are ignored when service_discovery is provided", stacklevel=2)
         else:

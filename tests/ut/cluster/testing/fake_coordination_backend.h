@@ -76,11 +76,8 @@ public:
     void ReleaseBlockedGet();
     void ResetReadCounts();
     size_t ExactGetCount(const std::string &table, const std::string &key) const;
-    size_t GetAllCount(const std::string &table) const;
     size_t RevisionGetAllCount(const std::string &table) const;
     int64_t CurrentRevision() const;
-    void SetStorePrefix(std::string table, std::string prefix);
-    void SetAfterRevisionGetAllHandler(std::function<void()> handler);
     void SetBeforeCasHandler(std::function<void()> handler);
     void SetBeforeDeleteHandler(std::function<void()> handler);
 
@@ -103,13 +100,10 @@ private:
     std::condition_variable getCv_;
     size_t getAttempts_{ 0 };
     std::map<std::string, size_t> getAttemptsByKey_;
-    std::map<std::string, size_t> getAllAttemptsByTable_;
     std::map<std::string, size_t> revisionGetAllAttemptsByTable_;
-    std::map<std::string, std::string> storePrefixes_;
     bool blockNextGet_{ false };
     bool getBlocked_{ false };
     bool releaseGet_{ false };
-    std::function<void()> afterRevisionGetAllHandler_;
     std::function<void()> beforeCasHandler_;
     std::function<void()> beforeDeleteHandler_;
 };

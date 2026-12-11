@@ -38,7 +38,6 @@
 #include "datasystem/common/ak_sk/signature.h"
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/rpc/rpc_message.h"
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
@@ -92,23 +91,6 @@ std::string RemoteHostIdValue(uint32_t workerIndex)
     return std::string(REMOTE_HOST_ID_VALUE_PREFIX) + std::to_string(workerIndex);
 }
 
-bool IsCoordinatorTransportSetCase()
-{
-    static const std::unordered_set<std::string> coordinatorCases = {
-        "RoutedSetPublishesDataAndMetadata",
-        "LocalCacheEnabledSetUsesConnectedWorker",
-        "RoutedMSetGroupsObjectsByMetadataOwner",
-        "LocalCacheEnabledMSetUsesConnectedWorker",
-        "ScaleDownPublishReroutesWholeTransaction",
-        "AmbiguousPublishFailureIsNotReplayedOnAnotherWorker",
-        "MetadataOwnerFailureRefreshesRingWithoutEvictingIngress"
-    };
-    std::string suiteName;
-    std::string caseName;
-    GetCurTestName(suiteName, caseName);
-    return coordinatorCases.count(caseName) > 0;
-}
-
 const char *ExpectedTransport()
 {
 #ifdef USE_URMA
@@ -124,8 +106,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         FLAGS_v = 1;
-        opts.numEtcd = IsCoordinatorTransportSetCase() ? 0 : 1;
-        opts.numCoordinators = IsCoordinatorTransportSetCase() ? 1 : 0;
+        opts.numCoordinators = 1;
         opts.numWorkers = IsRemoteTransportSetCase() ? REMOTE_TRANSPORT_WORKER_NUM : WORKER_NUM;
         opts.workerGflagParams =
             " -shared_memory_size_mb=512 -ipc_through_shared_memory=false -arena_per_tenant=1";
@@ -159,10 +140,6 @@ public:
         DS_ASSERT_OK(RpcStubCacheMgr::Instance().Init(100, HostPort(), akSkManager_));
         ExternalClusterTest::SetUp();
 
-        if (!IsCoordinatorTransportSetCase()) {
-            etcd_ = InitTestEtcdInstance();
-            ASSERT_NE(etcd_, nullptr);
-        }
         InitRoutedClient();
         InitLocalClient();
         InitTestKVClient(READER_WORKER_INDEX, readerClient_);
@@ -176,7 +153,6 @@ public:
         routedClient_.reset();
         localClient_.reset();
         readerClient_.reset();
-        etcd_.reset();
         (void)inject::Clear(CREATE_INJECT);
         (void)inject::Clear(PUBLISH_INJECT);
         (void)inject::Clear(MULTI_CREATE_INJECT);
@@ -465,7 +441,6 @@ protected:
     std::shared_ptr<KVClient> localClient_;
     std::shared_ptr<KVClient> readerClient_;
     std::shared_ptr<AkSkManager> akSkManager_;
-    std::unique_ptr<EtcdStore> etcd_;
     std::vector<std::unique_ptr<worker::WorkerRemoteMasterOCApi>> masterApis_;
     std::string queryAddress_;
     DataPlacementPolicy routedDataPlacementPolicy_ = DataPlacementPolicy::PREFERRED_META_OWNER;
@@ -1166,7 +1141,7 @@ public:
 
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        // Reuse the base layout (URMA, distributed master, etcd) but flip SHM fd-passing on and
+        // Reuse the base layout (URMA, distributed master, Coordinator) but flip SHM fd-passing on and
         // add per-worker SCMTCP ports. Worker 0 keeps the SDK hostId (same-host control); worker 1
         // gets a distinct hostId so the advisor classifies it as cross-host. The base class emits a
         // global host_id_env_name; move it per-worker so worker 1 can override it without a duplicate.

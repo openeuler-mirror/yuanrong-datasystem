@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Resource log columns remain aligned after removing the object ETCD queue."""
+from datetime import datetime
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -52,6 +53,33 @@ class ResourceReportSchemaTest(unittest.TestCase):
         self.assertEqual(metrics["etcd_success_rate"], -1)
         self.assertEqual(metrics["obs_success_rate"], 0.8)
         self.assertEqual(metrics["stream_count"], 11)
+
+    def test_coordinator_only_obs_rate(self):
+        parts = [""] * 7 + ["1/2/3/4/5/6", "7", "8", "9", "0.8", "1/2/3/4/5",
+                            "1/2/3/4/5", "0", "0", "schema=2"]
+        metrics = report._parse_resource_metrics(parts)
+        self.assertEqual(metrics["obs_success_rate"], 0.8)
+        self.assertNotIn("etcd_success_rate", metrics)
+        self.assertEqual(metrics["oc_miss"], 5)
+
+    def test_report_shows_only_available_legacy_rates(self):
+        for rate in (None, -1, 0, 0.9):
+            with self.subTest(rate=rate), tempfile.TemporaryDirectory() as directory:
+                metrics = self.parse_record(False)
+                if rate is None:
+                    metrics.pop("etcd_success_rate")
+                else:
+                    metrics["etcd_success_rate"] = rate
+                data = {"worker": [(datetime(2026, 1, 1), metrics)]}
+                path = Path(directory) / "report.html"
+                report.generate_html(report.compute_cluster_stats(data), report.compute_per_host_stats(data),
+                                     data, path, None, None)
+                html = path.read_text(encoding="utf-8")
+                show_rate = rate is not None and rate >= 0
+                self.assertEqual("success_rate_chart" in html, show_rate)
+                self.assertEqual("var etcdRate" in html, show_rate)
+                self.assertEqual("c8,c9" in html, show_rate)
+                self.assertIn("per_host_chart", html)
 
     def test_legacy_queue_column_does_not_shift_metrics(self):
         self.assertEqual(self.parse_record(True), self.parse_record(False))

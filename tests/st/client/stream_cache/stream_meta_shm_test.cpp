@@ -75,7 +75,7 @@ protected:
 
 void StreamMetaShmTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = DEFAULT_WORKER_NUM;
     opts.vLogLevel = DEFAULT_LOG_LEVEL;
     SCClientCommon::SetClusterSetupOptions(opts);

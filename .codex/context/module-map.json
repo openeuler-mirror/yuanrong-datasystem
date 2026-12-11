@@ -14,8 +14,8 @@
       "docs": [".repo_context/modules/overview/repository-overview.md"]
     },
     {
-      "prefixes": ["src/datasystem/common/kvstore/etcd", "third_party/protos/etcd"],
-      "docs": [".repo_context/modules/runtime/etcd-metadata/README.md"]
+      "prefixes": ["src/datasystem/cluster/coordination_backend", "src/datasystem/coordinator"],
+      "docs": [".repo_context/modules/runtime/topology/README.md"]
     },
     {
       "prefixes": ["src/datasystem/worker/cluster_manager"],

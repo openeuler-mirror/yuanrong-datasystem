@@ -78,11 +78,11 @@ void FillKeyValueEntries(const google::protobuf::RepeatedPtrField<coordinator::K
 }
 
 template <typename StubT>
-Status GetCoordinatorStub(const HostPort &coordinatorAddr, std::shared_ptr<StubT> &stub)
+Status GetCoordinatorStub(RpcStubCacheMgr &cache, const HostPort &coordinatorAddr, std::shared_ptr<StubT> &stub)
 {
     RETURN_IF_NOT_OK(CheckCoordinatorAddress(coordinatorAddr));
     std::shared_ptr<RpcStubBase> rpcStub;
-    RETURN_IF_NOT_OK(RpcStubCacheMgr::Instance().GetStub(coordinatorAddr, StubType::TO_COORDINATOR_SVC, rpcStub));
+    RETURN_IF_NOT_OK(cache.GetStub(coordinatorAddr, StubType::TO_COORDINATOR_SVC, rpcStub));
     stub = std::dynamic_pointer_cast<StubT>(rpcStub);
     RETURN_RUNTIME_ERROR_IF_NULL(stub);
     return Status::OK();
@@ -118,6 +118,17 @@ CoordinatorLeaderRouter::RpcResult RouteResult(Status status, const coordinator:
 }
 }  // namespace
 
+CoordinatorServiceProxyBase::CoordinatorServiceProxyBase(std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery)
+    : CoordinatorServiceProxyBase(std::move(coordinatorDiscovery), RpcStubCacheMgr::Instance())
+{
+}
+
+CoordinatorServiceProxyBase::CoordinatorServiceProxyBase(std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery,
+                                                         RpcStubCacheMgr &stubCache)
+    : stubCache_(stubCache), coordinatorDiscovery_(std::move(coordinatorDiscovery))
+{
+}
+
 CoordinatorServiceProxyBase::~CoordinatorServiceProxyBase() = default;
 
 Status CoordinatorServiceProxyBase::Init()
@@ -126,7 +137,7 @@ Status CoordinatorServiceProxyBase::Init()
         return Status::OK();
     }
     CHECK_FAIL_RETURN_STATUS(coordinatorDiscovery_ != nullptr, StatusCode::K_INVALID, "Coordinator Discovery is null");
-    RETURN_IF_NOT_OK(RpcStubCacheMgr::Instance().Init(COORDINATOR_PROXY_RPC_STUB_CACHE_SIZE));
+    RETURN_IF_NOT_OK(stubCache_.Init(COORDINATOR_PROXY_RPC_STUB_CACHE_SIZE));
 
     std::vector<std::string> candidates;
     Status discoveryStatus;
@@ -215,7 +226,7 @@ Status CoordinatorServiceProxyBase::CallRawAt(const HostPort &address, RpcOption
         return rc;
     };
     std::shared_ptr<coordinator::CoordinatorService_BrpcGenericStub> stub;
-    RETURN_IF_NOT_OK(reportCoordinatorFailure(GetCoordinatorStub(address, stub)));
+    RETURN_IF_NOT_OK(reportCoordinatorFailure(GetCoordinatorStub(stubCache_, address, stub)));
     return reportCoordinatorFailure(call(*stub, options, req, rsp));
 }
 

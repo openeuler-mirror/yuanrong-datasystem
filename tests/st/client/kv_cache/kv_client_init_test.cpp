@@ -80,7 +80,7 @@ class KVClientInitTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 1;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -client_dead_timeout_s=1 ";
     }

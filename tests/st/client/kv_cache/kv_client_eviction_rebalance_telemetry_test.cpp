@@ -588,10 +588,6 @@ public:
     {
         DS_ASSERT_OK(inject::Set("ObjectClientImpl.ClientWorkerWarmup.skip", "call()"));
         ExternalClusterTest::SetUp();
-        if (WorkerNum() > 1) {
-            // GenerateKeySets reads the topology table to choose keys owned by each worker.
-            KVClientCommon::InitTestEtcdInstance();
-        }
         for (int i = 0; i < WorkerNum(); ++i) {
             std::shared_ptr<KVClient> client;
             InitTestKVClient(i, client, [](ConnectOptions &) {});
@@ -923,8 +919,6 @@ protected:
 
     bool WaitHashRingReady()
     {
-        // Hash ring is no longer published as a single etcd key on master (topology engine replaced it).
-        // Fall back to the cluster-level readiness check, which waits for workers to join and reach ready state.
         return cluster_->WaitUntilClusterReadyOrTimeout(kHashRingReadyTimeoutSec).IsOk();
     }
 
@@ -964,7 +958,7 @@ protected:
             AssignKeySizes(keySet);
             return { std::move(keySet) };
         }
-        EXPECT_TRUE(WaitHashRingReady()) << "hash ring was not published in etcd";
+        EXPECT_TRUE(WaitHashRingReady()) << "workers did not reach cluster readiness";
 
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(kHashRingReadyTimeoutSec);
@@ -973,7 +967,7 @@ protected:
             bool enough = true;
             for (size_t workerIdx = 0; workerIdx < counts.size(); ++workerIdx) {
                 WorkerKeySet keySet;
-                GetObjectKeysHashToWorker(db_.get(), static_cast<uint32_t>(workerIdx), counts[workerIdx], keySet.keys);
+                GetObjectKeysHashToWorker(static_cast<uint32_t>(workerIdx), counts[workerIdx], keySet.keys);
                 keySet.residentKeyCount = std::min(residentKeyCounts[workerIdx], keySet.keys.size());
                 keySet.hotKeyLimit = std::min(hotKeyLimits[workerIdx], keySet.residentKeyCount);
                 AssignKeySizes(keySet);
@@ -1983,7 +1977,7 @@ class EXCLUSIVE_LEVEL1_KVClientWorkloadTelemetryTest : public KVClientWorkloadTe
 public:
     void ConfigureCluster(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 0;
         switch (GetParam().scenario) {
             case TelemetryScenario::EVICTION:
@@ -2116,7 +2110,7 @@ public:
         constexpr size_t kSpillLimitBytes = 2UL * 1024UL * 1024UL * 1024UL;
         const int memoryMb = GetPositiveEnvInt(kBlockMemoryMbEnv, kDefaultBlockMemoryMb);
         opts.numWorkers = kBlockTestWorkers;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.enableSpill = true;
         opts.workerGflagParams = FormatString(

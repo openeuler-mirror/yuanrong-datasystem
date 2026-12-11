@@ -1,6 +1,6 @@
 {
   "mode": "benchmark",
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "cluster_name": "",
   "test_mode": "mset_local",
   "worker_memory_mb": 4096,

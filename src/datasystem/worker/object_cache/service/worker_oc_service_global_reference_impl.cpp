@@ -330,7 +330,7 @@ Status WorkerOcServiceGlobalReferenceImpl::ReleaseGRefs(const ReleaseGRefsReqPb 
     access.RemoteClientId(req.remote_client_id());
     HostPort masterAddr;
     if (metadataRouteResolver_ == nullptr || endpointPolicy_ == nullptr) {
-        RETURN_STATUS(StatusCode::K_NOT_FOUND, "ETCD cluster manager is not provided");
+        RETURN_STATUS(StatusCode::K_NOT_FOUND, "Metadata route resolver or endpoint policy is unavailable");
     }
     RETURN_IF_NOT_OK(metadataRouteResolver_->ResolveOwner(req.remote_client_id(), masterAddr));
     if (masterAddr != localAddress_) {

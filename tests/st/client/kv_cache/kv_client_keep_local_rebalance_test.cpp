@@ -89,7 +89,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.workerGflagParams =
             "-shared_memory_size_mb=64 -log_monitor=true -log_monitor_interval_ms=1000 "

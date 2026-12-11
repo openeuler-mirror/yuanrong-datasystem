@@ -32,7 +32,7 @@ class DeleteStreamTest : public SCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 2;
         SCClientCommon::SetClusterSetupOptions(opts);
     }
@@ -433,7 +433,7 @@ class DeleteStreamTimingTest : public DeleteStreamTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 2;
         DeleteStreamTest::SetClusterSetupOptions(opts);
     }

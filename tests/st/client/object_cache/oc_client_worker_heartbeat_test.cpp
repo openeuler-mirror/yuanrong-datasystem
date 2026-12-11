@@ -34,7 +34,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-node_timeout_s=3 -enable_reconciliation=true";
         opts.disableRocksDB = false;
         datasystem::inject::Set("ListenWorker.CheckHeartbeat.interval", "call(500)");
@@ -154,7 +154,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams =
             "-node_timeout_s=3 -rocksdb_write_mode=none -enable_reconciliation=false";
         opts.disableRocksDB = true;
@@ -195,7 +195,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.disableRocksDB = false;
         opts.workerGflagParams =
             " -shared_memory_size_mb=64 -v=1"
@@ -203,7 +203,7 @@ public:
             " -node_timeout_s=3"
             " -node_dead_timeout_s=6 ";
 
-        // Assign distinct hostIds so ServiceDiscovery can distinguish same-node vs remote workers.
+        // Assign distinct hostIds so CoordinatorServiceDiscovery can distinguish same-node vs remote workers.
         std::string hostIp = "127.0.0.1";
         for (size_t i = 0; i < opts.numWorkers; i++) {
             HostPort hostPort(hostIp, GetFreePort());
@@ -223,13 +223,12 @@ public:
 
 TEST_F(OCClientWorkerRediscoverTest, TestRouteAfterWorkerEndpointChange)
 {
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = etcdAddress;
+    CoordinatorServiceDiscoveryOptions sdOpts;
+    sdOpts.serviceAddress = cluster_->GetCoordinatorAddrs();
     sdOpts.clusterName = GetTestClusterName();
     sdOpts.hostIdEnvName = "rediscover_host_id_env0";
     sdOpts.affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
+    auto serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(sdOpts);
     DS_ASSERT_OK(serviceDiscovery->Init());
 
     HostPort workerAddr;

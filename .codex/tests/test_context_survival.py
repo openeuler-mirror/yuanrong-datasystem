@@ -68,16 +68,16 @@ class ContextSurvivalTest(unittest.TestCase):
             state = context_survival.WorkingState(
                 repo_root=root,
                 event_name="Stop",
-                touched_paths=["src/datasystem/common/kvstore/etcd/etcd_keep_alive.cpp"],
-                recent_tools=["Bash: rtk rg -n etcd src/datasystem/common/kvstore"],
+                touched_paths=["src/datasystem/cluster/coordination_backend/ds_coordination_backend.cpp"],
+                recent_tools=["Bash: rtk rg -n KeepAlive src/datasystem/cluster/coordination_backend"],
                 last_assistant_message="Implemented the first pass and still need validation.",
             )
 
             rendered = context_survival.render_working_state(state)
 
         self.assertIn("# Codex Working State", rendered)
-        self.assertIn("src/datasystem/common/kvstore/etcd/etcd_keep_alive.cpp", rendered)
-        self.assertIn(".repo_context/modules/runtime/etcd-metadata/README.md", rendered)
+        self.assertIn("src/datasystem/cluster/coordination_backend/ds_coordination_backend.cpp", rendered)
+        self.assertIn(".repo_context/modules/runtime/topology/README.md", rendered)
         self.assertLessEqual(len(rendered.splitlines()), context_survival.MAX_WORKING_STATE_LINES)
 
     def test_session_start_emits_json_additional_context(self):

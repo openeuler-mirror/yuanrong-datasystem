@@ -47,8 +47,7 @@ class FakeNative:
 def make_args(**overrides):
     values = {
         "query_command": "cluster",
-        "etcd_address": "127.0.0.1:2379",
-        "coordinator_address": None,
+        "coordinator_address": "127.0.0.1:31511",
         "cluster_name": "",
         "keys": None,
     }
@@ -106,8 +105,8 @@ class CliQueryTest(unittest.TestCase):
         self.assertEqual(FakeNative.route_keys, ["key-1", "key-1"])
         self.assertEqual(payload["routes"][0]["keys"], ["key-1", "key-1"])
 
-    def test_backend_selection_error_is_minimal_json(self):
-        args = make_args(coordinator_address="127.0.0.1:31511")
+    def test_missing_coordinator_is_minimal_json(self):
+        args = make_args(coordinator_address=None)
         exit_code, _, payload = self.run_command(args)
         self.assertEqual(exit_code, 1)
         self.assertEqual(list(payload), ["schema_version", "cluster_name", "status", "error"])

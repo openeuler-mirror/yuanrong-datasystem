@@ -86,7 +86,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = kWorkerCount;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         for (uint32_t i = 0; i < kWorkerCount; ++i) {
             opts.workerConfigs.emplace_back(kHostIp, GetFreePort());
         }

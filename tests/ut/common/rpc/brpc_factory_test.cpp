@@ -23,7 +23,7 @@
  *   - Controller factory applies non-zero overrides and leaves zero fields at
  *     channel default (no override).
  *
- * Port note: fixed port 18600 is chosen outside the worker/etcd range and
+ * Port note: fixed port 18600 is chosen outside the worker/coordinator range and
  * distinct from hello_test's 18500 to avoid collision when both run under a
  * single bazel invocation. If this ever collides with concurrent CI matrix
  * runs, switch to ST TestPortAllocator.

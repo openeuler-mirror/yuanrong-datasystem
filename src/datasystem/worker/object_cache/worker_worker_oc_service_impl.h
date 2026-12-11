@@ -82,9 +82,9 @@ public:
     Status GetObjectRemote(GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &payload);
 
     /**
-     * @brief Check etcd state.
-     * @param[in] req Check etcd state request.
-     * @param[out] rsp Check etcd state response.
+     * @brief Check Coordinator state.
+     * @param[in] req Check Coordinator state request.
+     * @param[out] rsp Check Coordinator state response.
      * @return Status of the call.
      */
     Status CheckCoordinatorState(const CheckCoordinatorStateReqPb &req, CheckCoordinatorStateRspPb &rsp) override;

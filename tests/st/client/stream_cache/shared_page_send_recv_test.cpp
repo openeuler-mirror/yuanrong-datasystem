@@ -80,7 +80,7 @@ protected:
 
 void SharedPageSendRecvTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = DEFAULT_WORKER_NUM;
     opts.vLogLevel = DEFAULT_LOG_LEVEL;
     opts.workerGflagParams = " -shared_memory_size_mb=2048 ";
@@ -860,7 +860,7 @@ public:
 
 void SharedPageSendRecvOOMTest::SetClusterSetupOptions(ExternalClusterOptions &opts)
 {
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.numWorkers = DEFAULT_WORKER_NUM;
     opts.vLogLevel = DEFAULT_LOG_LEVEL;
     SCClientCommon::SetClusterSetupOptions(opts);

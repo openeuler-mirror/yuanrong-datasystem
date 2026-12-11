@@ -312,25 +312,6 @@ function random_range()
   shuf -i $1-$2 -n1
 }
 
-function check_etcd_ready()
-{
-  echo "start check etcd status"
-  local check_flag=false
-  for i in $(seq 1 ${WAIT_COMPONENT_READY_TIMES}); do
-    if etcdctl --endpoints ${etcd_client_url} endpoint health; then
-      echo "Etcd is healthy."
-      check_flag=true
-      break
-    else
-      sleep ${WAIT_COMPONENT_READY_INTERLEAVED_SECS}
-    fi
-  done
-  if [ "${check_flag}" = false ] ; then
-    echo "Etcd is unhealthy after 120s."
-    exit 1
-  fi
-}
-
 function check_worker_ready()
 {
   if [ $# != 1 ] ; then
@@ -364,35 +345,38 @@ function start_all()
   local root_dir=$1
   local deploy_dir=$2
 
-  # Save the pid for shutting it down later
-  etcd_pid="0"
-
- # start etcd cluster
-  echo -e "---- Start the etcd cluster"
-  local etcd_dir="${root_dir}/etcd_store"
-  [[ -d "${etcd_dir}" ]] && rm -rf "${etcd_dir}"
+  coordinator_pid=""
   ST_ROOT_DIR="${root_dir}"
   export ST_ROOT_DIR
   ST_DEPLOY_DIR="${deploy_dir}"
   ST_STOPPED=0
   trap 'st_cleanup_on_exit' EXIT INT TERM
-  local etcd_client_port
-  local etcd_peer_port
-  reserve_st_port "etcd_client" etcd_client_port
-  reserve_st_port "etcd_peer" etcd_peer_port
-  local etcd_client_url="http://127.0.0.1:${etcd_client_port}"
-  local etcd_peer_url="http://127.0.0.1:${etcd_peer_port}"
-  etcd -name "etcd0" --data-dir "${etcd_dir}/etcd0" --log-level "error" --listen-client-urls "${etcd_client_url}" --advertise-client-urls "${etcd_client_url}" --listen-peer-urls "${etcd_peer_url}" --initial-advertise-peer-urls "${etcd_peer_url}" --initial-cluster "etcd0=${etcd_peer_url}" --initial-cluster-token "etcd-cluster" > /dev/null 2>&1 &
-  local etcd_rc=$?
-  if [ ${etcd_rc} -ne 0 ] ; then
-    echo "Launching etcd-server failed"
-    exit 1
+  local coordinator_port
+  reserve_st_port "coordinator" coordinator_port
+  local coordinator_address="127.0.0.1:${coordinator_port}"
+  local coordinator_dir="${root_dir}/coordinator"
+  local service_dir="${deploy_dir}/datasystem/service"
+  mkdir -p "${coordinator_dir}"
+  LD_LIBRARY_PATH="${service_dir}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" "${service_dir}/datasystem_coordinator" \
+    -coordinator_address="${coordinator_address}" -log_dir="${coordinator_dir}/log" \
+    -coordinator_raft_data_dir="${coordinator_dir}/raft" >"${coordinator_dir}/startup.log" 2>&1 &
+  coordinator_pid=$!
+  st_port_register_child "${coordinator_port}" "${coordinator_pid}"
+  local i
+  for ((i=0; i<WAIT_COMPONENT_READY_TIMES; ++i)); do
+    if ! kill -0 "${coordinator_pid}" 2>/dev/null; then
+      tail -n 20 "${coordinator_dir}/startup.log" >&2
+      return 1
+    fi
+    if (echo >"/dev/tcp/127.0.0.1/${coordinator_port}") 2>/dev/null; then
+      break
+    fi
+    sleep "${WAIT_COMPONENT_READY_INTERLEAVED_SECS}"
+  done
+  if ((i == WAIT_COMPONENT_READY_TIMES)); then
+    echo "Coordinator failed to start, see ${coordinator_dir}/startup.log" >&2
+    return 1
   fi
-  check_etcd_ready
-  etcd_pid=$!
-  st_port_register_child "${etcd_client_port}" "${etcd_pid}"
-  st_port_register_child "${etcd_peer_port}" "${etcd_pid}"
-  echo "ETCD cluster launched on port ${etcd_client_port} in process id ${etcd_pid}"
 
   # start worker
   DSCLI=$(command -v dscli 2>/dev/null || {
@@ -408,14 +392,13 @@ function start_all()
 
   reserve_st_port "worker_rpc" worker_port
   WORKER_ADDRESS="127.0.0.1:${worker_port}"
-  WORKER_ETCD_ADDRESS="127.0.0.1:${etcd_client_port}"
   # make this parameter available to python unit tests.
   # Create SFS directory
   mkdir -p "${root_dir}/datasystem/sfs"
   
   sed -i \
     -e '/"worker_address": {/,/}/ s|"value": "[^"]*"|"value": "'"${WORKER_ADDRESS}"'"|' \
-    -e '/"etcd_address": {/,/}/ s|"value": "[^"]*"|"value": "'"${WORKER_ETCD_ADDRESS}"'"|' \
+    -e '/"coordinator_address": {/,/}/ s|"value": "[^"]*"|"value": "'"${coordinator_address}"'"|' \
     -e '/"l2_cache_type": {/,/}/ s|"value": "[^"]*"|"value": "sfs"|' \
     -e '/"sfs_path": {/,/}/ s|"value": "[^"]*"|"value": "'"${root_dir}/datasystem/sfs"'"|' \
     "${deploy_dir}/datasystem/service/worker_config.json"
@@ -434,12 +417,16 @@ function stop_all()
     exit 1;
   fi
   local deploy_dir=$1
-  ${DSCLI} stop -f "${deploy_dir}/datasystem/service/worker_config.json"
-  if ps -p ${etcd_pid} >/dev/null; then
-    # interrupt signal will shutdown the etcd cluster
-    echo "Shutting down etcd service pid: ${etcd_pid}"
-    kill -2 ${etcd_pid} || echo "stop etcd failed: $!"
+  local stop_rc=0
+  if [[ -n "${DSCLI:-}" && -f "${deploy_dir}/datasystem/service/worker_config.json" ]]; then
+    "${DSCLI}" stop -f "${deploy_dir}/datasystem/service/worker_config.json" || stop_rc=$?
+  fi
+  if [[ -n "${coordinator_pid:-}" ]]; then
+    kill "${coordinator_pid}" 2>/dev/null || true
+    wait "${coordinator_pid}" 2>/dev/null || true
+    coordinator_pid=""
   fi
   release_all_st_ports
   ST_STOPPED=1
+  return "${stop_rc}"
 }

@@ -526,7 +526,7 @@ companion. The source currently implements the following consolidation boundary:
     request-level routing state without changing the primary registration identity.
   - Python bindings are not a separate reimplementation; they bind to C++ classes and helper types through `libds_client_py`.
   - `src/datasystem/client/cluster_query` is a dscli-only read facade with protobuf hidden behind its native
-    boundary. It reads one explicitly selected ETCD or Coordinator backend, decodes raw facts locally, and
+    boundary. It reads one Coordinator backend, decodes raw facts locally, and
     projects node health, committed hash ranges, and key routes from one immutable `TopologySnapshot`. It is linked only
     into `libds_client_py`; it is not part of the public C++ `datasystem` SDK ABI or the Worker request path.
   - Synchronous `HeteroClient::MSetD2H(..., outLocalSetKeys)` writes device-memory data to host objects and returns, in
@@ -581,7 +581,7 @@ companion. The source currently implements the following consolidation boundary:
 | `StreamClient` | `src/datasystem/client/stream_cache/stream_client.cpp` -> `client::stream_cache::StreamClientImpl` | separate stream cache implementation family |
 | `Context` | `src/datasystem/client/context/context.cpp` | thread-local trace and tenant context helpers |
 
-| `IServiceDiscovery` / `ServiceDiscovery` / `CoordinatorServiceDiscovery` | `src/datasystem/client/service_discovery.cpp` | SDK worker selection for C++ callers using `ConnectOptions.serviceDiscovery`; both implementations accept an optional `clusterName`. ETCD discovery maps the logical membership table to the legacy physical prefix `/<clusterName>/datasystem/cluster` (or `/datasystem/cluster` when empty), while Coordinator discovery reads `/datasystem/<clusterName>/cluster` (or `/datasystem/cluster` when empty); `hostIdEnvName` is read from the process env first and then recovered from `<log_dir>/env`, and the resolved SDK host ID is exposed to the shared client backend for Routing and Transport locality. Public `CoordinatorServiceDiscovery::Init` initializes membership/random state and a temporary shared Coordinator proxy handle, publishing it only after the proxy's `Init` succeeds. The discovery object then retains that long-lived handle; repeated successful `Init` calls are idempotent, and all later worker snapshots reuse the same proxy, which routes each Coordinator RPC to the current leader across the asynchronously refreshed candidate snapshot. |
+| `IServiceDiscovery` / `CoordinatorServiceDiscovery` | `src/datasystem/client/service_discovery.cpp` | SDK worker selection for C++ callers using `ConnectOptions.serviceDiscovery`; Coordinator discovery accepts an optional `clusterName` and reads `/datasystem/<clusterName>/cluster` (or `/datasystem/cluster` when empty); `hostIdEnvName` is read from the process env first and then recovered from `<log_dir>/env`, and the resolved SDK host ID is exposed to the shared client backend for Routing and Transport locality. Public `CoordinatorServiceDiscovery::Init` initializes membership/random state and a temporary shared Coordinator proxy handle, publishing it only after the proxy's `Init` succeeds. The discovery object then retains that long-lived handle; repeated successful `Init` calls are idempotent, and all later worker snapshots reuse the same proxy, which routes each Coordinator RPC to the current leader across the asynchronously refreshed candidate snapshot. |
 | `ICoordinatorDiscovery` | `include/datasystem/utils/coordinator_discovery.h` | Shared public candidate-provider contract used by SDK, Worker, and Coordinator startup. Proxy `Init` calls the provider once, requires a non-empty result, validates and deduplicates candidates via `HostPort::ParseString`, then constructs `CoordinatorLeaderRouter` over a `CoordinatorDiscoveryCache` snapshot. Router retries and per-attempt RPC timeouts consume the caller's one absolute deadline, and it divides the remaining budget across untried candidates so one unavailable endpoint cannot starve the rest. A retryable completed candidate round requests an asynchronous Discovery refresh; the RPC thread reads snapshots only and never calls Discovery. Transport-only candidate exhaustion returns the last transport status without starting another round. `SERVING` and recovery-control `RECOVERING` responses publish fenced Leader identity through `CoordinatorServiceProxyBase`; ordinary `RECOVERING` responses keep retrying that Leader until its state changes or the deadline expires. The fixed-address fallback uses internal `StaticCoordinatorDiscovery`. |
 | `dscli query` | `cli/query.py` -> native query facade | Explicit backend, 5-second budget, local projection |
 
@@ -627,7 +627,7 @@ handler. Clearing the Router handler synchronously excludes later callback acces
     enum (`ds.DataPlacementPolicy.PREFERRED_SAME_NODE / REQUIRED_SAME_NODE / PREFERRED_META_OWNER`).
     `HeteroClient` exposes both as keyword-only arguments. Its HCCS reads use the instance's placement policy,
     independently of `enable_local_cache`; synchronous and asynchronous callers use the same rule.
-  - optional `IServiceDiscovery`; the public implementations are ETCD-backed `ServiceDiscovery` and coordinator-backed `CoordinatorServiceDiscovery`
+  - optional `IServiceDiscovery`; the SDK provides `CoordinatorServiceDiscovery`
   - fast transport shared-memory size
   - routed single-key `Set(StringView)` copy tuning: `DATASYSTEM_SET_MEMCOPY_THREAD_NUM` selects 0 to 4 copy
     workers (default 4; 0 or 1 keeps serial copy), and `DATASYSTEM_SET_MEMCOPY_PARALLEL_THRESHOLD` sets the
@@ -709,8 +709,8 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   its own reachable IPv4 via `DS_HIXL_D2RH_LOCAL_IP`. Endpoint selection does not probe the network or select a replica.
   Only the HIXL engines consume the relay-pool specification. FabricMem and BufferPool transfers not using SHM
   group descriptors by **target engine endpoint**. `MultiPublish` follows the confirmed copy in both paths.
-- Python exposes both ETCD-backed `ServiceDiscovery` and coordinator-backed `CoordinatorServiceDiscovery`. When a
-  `KVClient` or `HeteroClient` is constructed with either discovery wrapper, the Python layer passes the native `IServiceDiscovery`
+- Python exposes `CoordinatorServiceDiscovery`. When a
+  `KVClient` or `HeteroClient` is constructed with the discovery wrapper, the Python layer passes the native `IServiceDiscovery`
   object from the wrapper's public `native_discovery` property into the native client constructor so the C++
   `ObjectClientImpl` owns initial worker selection and later route rediscovery through
   `ConnectOptions.serviceDiscovery`. Python callers must call `service_discovery.init()` before constructing
@@ -814,7 +814,7 @@ handler. Clearing the Router handler synchronously excludes later callback acces
 ## Review And Bugfix Notes
 
 - Common change risks:
-  - `ConnectOptions` can affect multiple language bindings and shared backend initialization at once; `serviceDiscovery` is intentionally typed as `std::shared_ptr<IServiceDiscovery>` so SDK clients do not depend on the ETCD implementation;
+  - `ConnectOptions` can affect multiple language bindings and shared backend initialization at once; `serviceDiscovery` is intentionally typed as `std::shared_ptr<IServiceDiscovery>` so SDK clients do not depend on a concrete discovery implementation;
   - `ObjectClientImpl` is shared by both KV and Object API families, so “KV-only” changes may regress object behavior;
   - direct-read metadata and replica retries share the caller's API deadline. The metadata phase queries the selected
     metadata-owner Worker first. Metadata-owner connection, dispatch-deadline, peer-dead, client-disconnect, and
@@ -906,7 +906,7 @@ handler. Clearing the Router handler synchronously excludes later callback acces
     `K_RPC_DEADLINE_EXCEEDED` under the zmq transport, where a post-TCP-probe RPC timeout is the
     only dead-worker signal) is skipped for the remainder of THAT Init call so the bounded retry
     switches to a different candidate instead of re-selecting a dead worker still shown READY
-    inside the etcd lease window. The set is a function-local `unordered_set<HostPort>`, not a
+    inside the membership lease window. The set is a function-local `unordered_set<HostPort>`, not a
     member, so it is cleared when Init returns (no cross-Init persistence, no permanent
     blacklist); a worker that restarts is selectable in the next Init call and re-enters ordinary routing after a
     topology refresh. Under `REQUIRED_SAME_NODE` remote fallback is never admitted even when all same-node candidates

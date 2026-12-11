@@ -53,7 +53,7 @@ HTML Report Sections:
   4. Cache Hit Rate            - Hit rate trend + hit/miss stacked distribution
   5. Thread Pool Utilization   - Master async pool (Idle/Total/Max/Waiting/Utilization)
   7. Active Clients            - Connected client count trend
-  8. ETCD Success Rate         - ETCD request success rate
+  8. ETCD Success Rate         - ETCD request success rate in legacy logs
   9. Per-Host Memory           - Interactive per-host memory trend
   10. Hourly Detail Table      - All metrics in tabular form
 
@@ -112,9 +112,11 @@ _LEGACY_RESOURCE_COLUMNS = {
 }
 
 
-def _build_resource_layouts():
+def _build_resource_layouts(include_etcd=True):
     layouts = {}
     for spill, etcd, obs, stream, watermark in product((False, True), repeat=5):
+        if etcd and not include_etcd:
+            continue
         groups = [
             ("shared_memory", 6),
             *([("spill_hard_disk", 4)] if spill else []),
@@ -136,6 +138,7 @@ def _build_resource_layouts():
 
 
 _RESOURCE_LAYOUTS = _build_resource_layouts()
+_COORDINATOR_RESOURCE_LAYOUTS = _build_resource_layouts(include_etcd=False)
 
 # Cumulative counter keys (OC_HIT_NUM)
 _OC_HIT_KEYS = ["oc_mem_hit", "oc_disk_hit", "oc_l2_hit", "oc_remote_hit", "oc_miss"]
@@ -190,12 +193,16 @@ def _parse_metric_groups(parts):
     values = parts[_RESOURCE_LOG_PREFIX_FIELD_COUNT:]
     if values and not values[-1]:
         values = values[:-1]
-    if len(values) in _LEGACY_METRIC_FIELD_COUNTS:
+    layouts = _RESOURCE_LAYOUTS
+    if values and values[-1] == "schema=2":
+        values = values[:-1]
+        layouts = _COORDINATOR_RESOURCE_LAYOUTS
+    elif len(values) in _LEGACY_METRIC_FIELD_COUNTS:
         queue_offset = int(len(values) in (21, 25))
         return {name: parts[index + (queue_offset if index >= 16 else 0)]
                 for index, name in _LEGACY_RESOURCE_COLUMNS.items()}
     widths = tuple(len(value.split("/")) for value in values)
-    names = _RESOURCE_LAYOUTS.get(widths)
+    names = layouts.get(widths)
     if names is None:
         return {}
     for value, width in zip(values, widths):
@@ -564,6 +571,26 @@ def generate_html(cluster_stats, per_host_stats, all_data, output_path, since, u
             <td>{s.get('tp_async_waiting_avg', 0):.0f}</td>
         </tr>"""
 
+    legacy_rate_section = legacy_rate_script = legacy_resize = ""
+    if any(rate != "null" for rate in etcd_rate):
+        legacy_rate_section = """
+<h2>8. ETCD Request Success Rate (历史日志)</h2>
+<div id="success_rate_chart" class="chart"></div>
+"""
+        legacy_rate_script = """
+var etcdRate = __ETCD_RATE__;
+var c8 = echarts.init(document.getElementById('success_rate_chart'));
+c8.setOption({
+  title: { text: 'ETCD Request Success Rate (%)', left: 'center' },
+  tooltip: { trigger: 'axis' },
+  grid: { left: 60, right: 20, top: 50, bottom: 60 },
+  xAxis: { type: 'category', data: timeLabels, axisLabel: { rotate: 45 } },
+  yAxis: { type: 'value', min: 0, max: 100, name: '%' },
+  series: [{ type: 'line', data: safeArr(etcdRate), smooth: true, itemStyle: { color: '#5470c6' } }]
+});
+"""
+        legacy_resize = "c8,"
+
     report_html = f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -668,15 +695,7 @@ select {{ padding: 6px 12px; border-radius: 4px; border: 1px solid #ccc; font-si
 </div>
 <div id="clients_chart" class="chart"></div>
 
-<h2>8. ETCD Request Success Rate (ETCD 请求成功率)</h2>
-<div class="info">
-<b>指标说明</b>：ETCD 请求的成功率，反映元数据服务的可用性。单位: %。<br>
-<b>正常值</b>：100%。任何低于 100% 都意味着有请求失败。<br>
-<b>异常特征</b>：成功率 &lt; 100%，出现下跌；持续低于 99%。<br>
-<b>排查建议</b>：① 检查 ETCD 集群是否有节点故障（etcdctl member list）；② 检查 Worker 到 ETCD 的网络连通性和延迟；③ 检查 ETCD 是否触发空间配额限制；④ 查看 Worker 日志中 ETCD 相关错误信息。
-</div>
-<div id="success_rate_chart" class="chart"></div>
-
+{legacy_rate_section}
 <h2>9. Per-Host Memory Usage (按 Host 查看内存)</h2>
 <div style="margin:10px 0">
   <select id="host_select" onchange="updateHostChart()">
@@ -725,7 +744,6 @@ var tpAsyncWaiting = __TP_ASYNC_WAITING__;
 var tpAsyncUsage = __TP_ASYNC_USAGE__;
 var activeClientsAvg = __ACTIVE_CLIENTS_AVG__;
 var activeClientsMax = __ACTIVE_CLIENTS_MAX__;
-var etcdRate = __ETCD_RATE__;
 var perHostMem = __PER_HOST_MEM__;
 
 function safeArr(arr) {{
@@ -888,16 +906,7 @@ c7.setOption({{
   ]
 }});
 
-// 8. ETCD Request Success Rate
-var c8 = echarts.init(document.getElementById('success_rate_chart'));
-c8.setOption({{
-  title: {{ text: 'ETCD Request Success Rate (%)', left: 'center' }},
-  tooltip: {{ trigger: 'axis' }},
-  grid: {{ left: 60, right: 20, top: 50, bottom: 60 }},
-  xAxis: {{ type: 'category', data: timeLabels, axisLabel: {{ rotate: 45 }} }},
-  yAxis: {{ type: 'value', min: 0, max: 100, name: '%' }},
-  series: [{{ type: 'line', data: safeArr(etcdRate), smooth: true, itemStyle: {{ color: '#5470c6' }} }}]
-}});
+{legacy_rate_script}
 
 // 9. Per-Host Memory
 function updateHostChart() {{
@@ -937,7 +946,7 @@ updateHostChart();
 
 // Responsive
 window.addEventListener('resize', function() {{
-  [c1,c2a,c2b,c3a,c3b,c4a,c4b,c5,c7,c8,c9].forEach(function(c) {{ c.resize(); }});
+  [c1,c2a,c2b,c3a,c3b,c4a,c4b,c5,c7,{legacy_resize}c9].forEach(function(c) {{ c.resize(); }});
 }});
 </script>
 </body>
@@ -1034,7 +1043,7 @@ def main():
               4. Cache Hit Rate            (hit rate trend + hit/miss breakdown)
               5. Thread Pool Utilization   (Master async: Idle/Total/Max/Waiting/Utilization)
               7. Active Clients            (connected client count)
-              8. ETCD Success Rate         (ETCD request success rate)
+              8. ETCD Success Rate         (ETCD request success rate in legacy logs)
               9. Per-Host Memory           (interactive per-host selector)
              10. Hourly Detail Table       (all metrics in tabular form)
 

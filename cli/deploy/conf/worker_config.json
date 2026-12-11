@@ -5,20 +5,8 @@
     },
     "coordinator_address": {
 	      "value": "",
-	      "description": "Address of datasystem coordinator service. Empty means coordinator mode is disabled."
+	      "description": "Address of datasystem coordinator service. Required for standalone Worker startup."
 	  },
-    "etcd_address": {
-        "value": "",
-        "description": "Address of ETCD server, (such as \"192.168.0.1:10001,192.168.0.2:10001,192.168.0.3:10001\")."
-    },
-    "etcd_username": {
-        "value": "",
-        "description": "Username for ETCD authentication. Leave empty to disable ETCD auth."
-    },
-    "etcd_password": {
-        "value": "",
-        "description": "Password for ETCD authentication. Leave empty to disable ETCD auth."
-    },
     "shared_memory_size_mb": {
         "value": "1024",
         "description": "Upper limit of the shared memory, the unit is mb, must be greater than 0."
@@ -61,7 +49,7 @@
     },
     "host_id_env_name": {
         "value": "",
-        "description": "Environment variable name used to obtain the current host_id. Worker reports this host_id to ETCD for same-node worker affinity."
+        "description": "Environment variable name used to obtain the current host_id. Worker reports this host_id to Coordinator for same-node worker affinity."
     },
     "sc_regular_socket_num": {
         "value": "32",
@@ -269,7 +257,7 @@
     },
     "node_dead_timeout_s": {
         "value": "300",
-        "description": "Maximum time interval before a node is considered dead, shared by heartbeat-based death detection and etcd keepalive timeout. must be greater than node_timeout_s and greater than or equal to 3, otherwise startup fails; dynamic update with an invalid value is rejected. Dynamic update takes effect in the worker process only; the coordinator process does not support dynamic update of this parameter and requires a restart."
+        "description": "Maximum time interval before a node is considered dead, shared by heartbeat-based death detection and membership lease timeout. must be greater than node_timeout_s and greater than or equal to 3, otherwise startup fails; dynamic update with an invalid value is rejected. Dynamic update takes effect in the worker process only; the coordinator process does not support dynamic update of this parameter and requires a restart."
     },
     "arena_per_tenant": {
         "value": "16",
@@ -426,30 +414,6 @@
     "brpc_enable_builtin_services": {
         "value": "false",
         "description": "Expose BRPC builtin diagnostic HTTP services such as /flags, /pprof, /vars, and /status. Enable only on trusted networks."
-    },
-    "enable_etcd_auth": {
-        "value": "false",
-        "description": "Whether to enable ETCD auth, default is false. ETCD certificate will be obtained."
-    },
-    "etcd_target_name_override": {
-        "value": "",
-        "description": "Set etcd target name override for SSL host name checking, default is none. The configuration value should be consistent with the DNS content of the Subject Alternate Names of the TLS certificate."
-    },
-    "etcd_ca": {
-        "value": "",
-        "description": "The path of encrypted root etcd certificate, default is none."
-    },
-    "etcd_cert": {
-        "value": "",
-        "description": "The path of encrypted client's etcd certificate chain, default is none."
-    },
-    "etcd_key": {
-        "value": "",
-        "description": "The path of encrypted client's etcd private key, default is none."
-    },
-    "etcd_passphrase_path": {
-        "value": "",
-        "description": "The path of passphrase for the encrypted etcd encypted private key, default is none."
     },
     "max_rpc_session_num": {
         "value": "2048",

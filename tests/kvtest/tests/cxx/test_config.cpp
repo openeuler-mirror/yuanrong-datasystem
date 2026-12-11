@@ -49,7 +49,7 @@ TEST(CudaConfig_OrderAndModes) {
 }
 
 TEST(CudaConfig_Json) {
-    const auto path = WriteTempConfig(R"({"etcd_address":"127.0.0.1:2379","data_sizes":["1KB"],
+    const auto path = WriteTempConfig(R"({"coordinator_address":"127.0.0.1:31511","data_sizes":["1KB"],
         "cuda":{"transfer_enabled":true,"pin":false,"device_id":1,"runtime_library":"/opt/cuda/libcudart.so",
                 "client_init_wait_seconds":60},
         "pipeline":["createBuffer","d2h","setBuffer"],"notify_pipeline":["getBuffer","h2d"]})");
@@ -116,10 +116,10 @@ TEST(ParseSize_Fractional) {
 // --- LoadConfig tests ---
 
 TEST(LoadConfig_Minimal) {
-    auto path = WriteTempConfig(R"({"etcd_address":"127.0.0.1:2379","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"127.0.0.1:31511","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
-    ASSERT_EQ(cfg.etcdAddress, "127.0.0.1:2379");
+    ASSERT_EQ(cfg.coordinatorAddress, "127.0.0.1:31511");
     ASSERT_EQ(cfg.listenPort, 9000);
     ASSERT_EQ(cfg.dataSizes.size(), 1u);
     ASSERT_EQ(cfg.dataSizes[0], 8ULL * 1024 * 1024);
@@ -131,7 +131,7 @@ TEST(LoadConfig_Minimal) {
 
 TEST(LoadConfig_ClientUrmaSendLaneCountPerPeer) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "client_config":{"urma_send_lane_count_per_peer":16}
     })");
     Config cfg;
@@ -146,7 +146,7 @@ TEST(LoadConfig_RejectsInvalidClientConfig) {
     for (const auto &clientConfig : { "[]", R"({"urma_send_lane_count_per_peer":0})",
                                       R"({"urma_send_lane_count_per_peer":-1})",
                                       R"({"urma_send_lane_count_per_peer":"8"})" }) {
-        auto path = WriteTempConfig("{\"etcd_address\":\"x:1\",\"listen_port\":9000,\"client_config\":"
+        auto path = WriteTempConfig("{\"coordinator_address\":\"x:1\",\"listen_port\":9000,\"client_config\":"
                                     + std::string(clientConfig) + "}");
         Config cfg;
         ASSERT_FALSE(LoadConfig(path, cfg));
@@ -155,7 +155,7 @@ TEST(LoadConfig_RejectsInvalidClientConfig) {
 }
 
 TEST(LoadConfig_DataSizes) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"data_sizes":["8MB","512KB"]})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"data_sizes":["8MB","512KB"]})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.dataSizes.size(), 2u);
@@ -165,7 +165,7 @@ TEST(LoadConfig_DataSizes) {
     std::remove(path.c_str());
 }
 
-TEST(LoadConfig_MissingEtcd) {
+TEST(LoadConfig_MissingCoordinatorAddress) {
     auto path = WriteTempConfig(R"({"listen_port":9000})");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
@@ -173,14 +173,14 @@ TEST(LoadConfig_MissingEtcd) {
 }
 
 TEST(LoadConfig_InvalidPort) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":99999})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":99999})");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
     std::remove(path.c_str());
 }
 
 TEST(LoadConfig_NegativeThreads) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"num_threads":0})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"num_threads":0})");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
     std::remove(path.c_str());
@@ -188,7 +188,7 @@ TEST(LoadConfig_NegativeThreads) {
 
 TEST(LoadConfig_TotalThreadsDerivesReadThreads) {
     auto path = WriteTempConfig(
-        R"({"etcd_address":"x:1","listen_port":9000,"num_threads":2,"num_total_threads":5})");
+        R"({"coordinator_address":"x:1","listen_port":9000,"num_threads":2,"num_total_threads":5})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.numTotalThreads, 5);
@@ -199,14 +199,14 @@ TEST(LoadConfig_TotalThreadsDerivesReadThreads) {
 
 TEST(LoadConfig_TotalThreadsMustExceedWriteThreads) {
     auto path = WriteTempConfig(
-        R"({"etcd_address":"x:1","listen_port":9000,"num_threads":2,"num_total_threads":2})");
+        R"({"coordinator_address":"x:1","listen_port":9000,"num_threads":2,"num_total_threads":2})");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
     std::remove(path.c_str());
 }
 
 TEST(LoadConfig_DefaultThreadCounts) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.numThreads, 4);
@@ -218,7 +218,7 @@ TEST(LoadConfig_DefaultThreadCounts) {
 
 TEST(LoadConfig_BenchmarkThreadsIgnorePipelineTotalDefault) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"benchmark",
+        "coordinator_address":"x:1","listen_port":9000,"mode":"benchmark",
         "test_mode":"set_local","worker_memory_mb":4096,"num_threads":16
     })");
     Config cfg;
@@ -231,7 +231,7 @@ TEST(LoadConfig_BenchmarkThreadsIgnorePipelineTotalDefault) {
 
 TEST(LoadConfig_PipelineWriteOnlyDoublesTotalThreads) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"pipeline","num_threads":16
+        "coordinator_address":"x:1","listen_port":9000,"mode":"pipeline","num_threads":16
     })");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
@@ -243,7 +243,7 @@ TEST(LoadConfig_PipelineWriteOnlyDoublesTotalThreads) {
 }
 
 TEST(LoadConfig_OutputDir) {
-    auto path = WriteTempConfig(R"({"etcd_address":"192.168.1.10:2379","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"192.168.1.10:31511","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_TRUE(cfg.outputDir.find("metrics_192.168.1.10_") == 0);
@@ -253,7 +253,7 @@ TEST(LoadConfig_OutputDir) {
 
 TEST(LoadConfig_OutputDirOverride) {
     auto path = WriteTempConfig(
-        R"({"etcd_address":"x:1","listen_port":9000,"output_dir":"ignored"})");
+        R"({"coordinator_address":"x:1","listen_port":9000,"output_dir":"ignored"})");
     std::string outputDir = "/tmp/kvtest_output_override_" + std::to_string(getpid());
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg, outputDir));
@@ -264,7 +264,7 @@ TEST(LoadConfig_OutputDirOverride) {
 }
 
 TEST(LoadConfig_MetricsFile_Default) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.metricsFile, cfg.outputDir + "/latency_timeseries.csv");
@@ -273,7 +273,7 @@ TEST(LoadConfig_MetricsFile_Default) {
 }
 
 TEST(LoadConfig_MetricsFile_PlainName) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"metrics_file":"custom.csv"})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"metrics_file":"custom.csv"})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.metricsFile, cfg.outputDir + "/custom.csv");
@@ -282,7 +282,7 @@ TEST(LoadConfig_MetricsFile_PlainName) {
 }
 
 TEST(LoadConfig_MetricsFile_Absolute) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"metrics_file":"/tmp/custom.csv"})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"metrics_file":"/tmp/custom.csv"})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.metricsFile, "/tmp/custom.csv");
@@ -292,7 +292,7 @@ TEST(LoadConfig_MetricsFile_Absolute) {
 
 TEST(LoadConfig_NodesAutoPeers) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"instance_id":0,
+        "coordinator_address":"x:1","listen_port":9000,"instance_id":0,
         "nodes":[
             {"host":"h1","port":9000,"instance_id":0},
             {"host":"h2","port":9000,"instance_id":1}
@@ -308,7 +308,7 @@ TEST(LoadConfig_NodesAutoPeers) {
 
 TEST(LoadConfig_CacheModePeerFilter) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"instance_id":0,
+        "coordinator_address":"x:1","listen_port":9000,"instance_id":0,
         "role":"writer","key_pool_size":100,
         "nodes":[
             {"host":"h1","port":9000,"instance_id":0,"role":"writer"},
@@ -325,7 +325,7 @@ TEST(LoadConfig_CacheModePeerFilter) {
 
 TEST(LoadConfig_QpsStages) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "target_qps":[100,200,300],"stage_duration_seconds":60
     })");
     Config cfg;
@@ -340,14 +340,14 @@ TEST(LoadConfig_QpsStages) {
 }
 
 TEST(LoadConfig_QpsStages_MissingDuration) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"target_qps":[100,200]})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"target_qps":[100,200]})");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
     std::remove(path.c_str());
 }
 
 TEST(LoadConfig_MaxKeyPoolSize_Auto) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"key_pool_size":100})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"key_pool_size":100})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.maxKeyPoolSize, 2000);
@@ -356,7 +356,7 @@ TEST(LoadConfig_MaxKeyPoolSize_Auto) {
 }
 
 TEST(LoadConfig_BatchKeysCount_Invalid) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"batch_keys_count":0})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"batch_keys_count":0})");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
     std::remove(path.c_str());
@@ -410,7 +410,7 @@ TEST(ParseTestMode_IsGetMode) {
 
 TEST(LoadConfig_TestMode_SetLocal) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,"num_threads":4
     })");
     Config cfg;
@@ -425,7 +425,7 @@ TEST(LoadConfig_TestMode_SetLocal) {
 
 TEST(LoadConfig_BenchmarkNumClients) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "num_clients":3,"num_threads":8
     })");
@@ -439,7 +439,7 @@ TEST(LoadConfig_BenchmarkNumClients) {
 
 TEST(LoadConfig_BenchmarkRejectsInvalidNumClients) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,"num_clients":0
     })");
     Config cfg;
@@ -449,7 +449,7 @@ TEST(LoadConfig_BenchmarkRejectsInvalidNumClients) {
 
 TEST(LoadConfig_BenchmarkRejectsNumClientsForLegacyModes) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"get_cross_node","worker_memory_mb":4096,
         "num_clients":2,"remote_worker":{"host":"127.0.0.1","port":31501}
     })");
@@ -460,7 +460,7 @@ TEST(LoadConfig_BenchmarkRejectsNumClientsForLegacyModes) {
 
 TEST(LoadConfig_BenchmarkRejectsNegativeLimits) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,"duration_seconds":-1
     })");
     Config cfg;
@@ -470,7 +470,7 @@ TEST(LoadConfig_BenchmarkRejectsNegativeLimits) {
 
 TEST(LoadConfig_SetRemoteWithoutRemoteWorkerUsesDiscovery) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_remote","worker_memory_mb":4096
     })");
     Config cfg;
@@ -482,7 +482,7 @@ TEST(LoadConfig_SetRemoteWithoutRemoteWorkerUsesDiscovery) {
 
 TEST(LoadConfig_TestMode_RemoteWorker) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_remote","worker_memory_mb":4096,
         "remote_worker":{"host":"192.168.1.100","port":31501}
     })");
@@ -496,7 +496,7 @@ TEST(LoadConfig_TestMode_RemoteWorker) {
 
 TEST(LoadConfig_GetRemoteDirectWithoutRemoteWorker) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"get_remote_direct","worker_memory_mb":4096
     })");
     Config cfg;
@@ -509,7 +509,7 @@ TEST(LoadConfig_GetRemoteDirectWithoutRemoteWorker) {
 
 TEST(LoadConfig_GetRemoteDirectWithRemoteWorkerUsesDirectConnection) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"get_remote_direct","worker_memory_mb":4096,
         "remote_worker":{"host":"192.0.2.10","port":31501}
     })");
@@ -523,7 +523,7 @@ TEST(LoadConfig_GetRemoteDirectWithRemoteWorkerUsesDirectConnection) {
 
 TEST(LoadConfig_SetApi) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "set_api":"create_buffer"
     })");
@@ -536,7 +536,7 @@ TEST(LoadConfig_SetApi) {
 
 TEST(LoadConfig_CleanupMethod_TTL) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "cleanup_method":"ttl","set_param":{"ttl_second":10}
     })");
@@ -550,7 +550,7 @@ TEST(LoadConfig_CleanupMethod_TTL) {
 
 TEST(LoadConfig_CleanupTTL_NoTTLSecond) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "cleanup_method":"ttl"
     })");
@@ -561,7 +561,7 @@ TEST(LoadConfig_CleanupTTL_NoTTLSecond) {
 
 TEST(LoadConfig_CleanupNoneForSet) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_remote","worker_memory_mb":131072,
         "set_api":"create_buffer_raw","cleanup_method":"none"
     })");
@@ -575,7 +575,7 @@ TEST(LoadConfig_CleanupNoneForSet) {
 
 TEST(LoadConfig_CleanupNoneRejectsGet) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"get_local","worker_memory_mb":4096,
         "cleanup_method":"none"
     })");
@@ -586,7 +586,7 @@ TEST(LoadConfig_CleanupNoneRejectsGet) {
 
 TEST(LoadConfig_CleanupNoneRejectsTTL) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "cleanup_method":"none","set_param":{"ttl_second":10}
     })");
@@ -597,7 +597,7 @@ TEST(LoadConfig_CleanupNoneRejectsTTL) {
 
 TEST(LoadConfig_DurationAndRounds) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "duration_seconds":30,"total_rounds":5
     })");
@@ -612,7 +612,7 @@ TEST(LoadConfig_DurationAndRounds) {
 
 TEST(LoadConfig_RoundCleanupWait) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "round_cleanup_wait_ms":1500
     })");
@@ -625,7 +625,7 @@ TEST(LoadConfig_RoundCleanupWait) {
 
 TEST(LoadConfig_NegativeRoundCleanupWait) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "round_cleanup_wait_ms":-1
     })");
@@ -636,7 +636,7 @@ TEST(LoadConfig_NegativeRoundCleanupWait) {
 
 TEST(LoadConfig_ConnectOptions) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "connect_options":{
             "connect_timeout_ms":5000,
@@ -659,7 +659,7 @@ TEST(LoadConfig_ConnectOptions) {
 
 TEST(LoadConfig_InvalidDataPlacementPolicy) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "connect_options":{"data_placement_policy":"INVALID"}
     })");
     Config cfg;
@@ -668,14 +668,11 @@ TEST(LoadConfig_InvalidDataPlacementPolicy) {
 }
 
 TEST(LoadConfig_CoordinatorAddress) {
-    // coordinator_address alone (no etcd_address) must parse and pass the
-    // relaxed "either etcd_address or coordinator_address" validation.
     auto path = WriteTempConfig(
         R"({"coordinator_address":"127.0.0.1:31511","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.coordinatorAddress, "127.0.0.1:31511");
-    ASSERT_EQ(cfg.etcdAddress, "");
     CleanupDir(cfg.outputDir);
     std::remove(path.c_str());
 }
@@ -694,7 +691,7 @@ TEST(ParseRunMode_Invalid) {
 }
 
 TEST(LoadConfig_ModeAutoInfer_Pipeline) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.runMode, RunMode::PIPELINE);
@@ -704,7 +701,7 @@ TEST(LoadConfig_ModeAutoInfer_Pipeline) {
 
 TEST(LoadConfig_ModeAutoInfer_Benchmark) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096
     })");
     Config cfg;
@@ -716,7 +713,7 @@ TEST(LoadConfig_ModeAutoInfer_Benchmark) {
 
 TEST(LoadConfig_ModeAutoInfer_Cache) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"key_pool_size":100
+        "coordinator_address":"x:1","listen_port":9000,"key_pool_size":100
     })");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
@@ -727,7 +724,7 @@ TEST(LoadConfig_ModeAutoInfer_Cache) {
 
 TEST(LoadConfig_ModeExplicit_Pipeline) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"pipeline"
+        "coordinator_address":"x:1","listen_port":9000,"mode":"pipeline"
     })");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
@@ -738,7 +735,7 @@ TEST(LoadConfig_ModeExplicit_Pipeline) {
 
 TEST(LoadConfig_ModeExplicit_Benchmark) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"benchmark",
+        "coordinator_address":"x:1","listen_port":9000,"mode":"benchmark",
         "test_mode":"set_local","worker_memory_mb":4096
     })");
     Config cfg;
@@ -750,7 +747,7 @@ TEST(LoadConfig_ModeExplicit_Benchmark) {
 
 TEST(LoadConfig_ModeBenchmark_MissingTestMode) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"benchmark",
+        "coordinator_address":"x:1","listen_port":9000,"mode":"benchmark",
         "worker_memory_mb":4096
     })");
     Config cfg;
@@ -760,7 +757,7 @@ TEST(LoadConfig_ModeBenchmark_MissingTestMode) {
 
 TEST(LoadConfig_ModeCache_MissingKeyPoolSize) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"cache"
+        "coordinator_address":"x:1","listen_port":9000,"mode":"cache"
     })");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
@@ -769,7 +766,7 @@ TEST(LoadConfig_ModeCache_MissingKeyPoolSize) {
 
 TEST(LoadConfig_ModePipeline_InvalidRole) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,"mode":"pipeline","role":"invalid"
+        "coordinator_address":"x:1","listen_port":9000,"mode":"pipeline","role":"invalid"
     })");
     Config cfg;
     ASSERT_FALSE(LoadConfig(path, cfg));
@@ -820,7 +817,7 @@ TEST(ParseMixedKeyStrategy_All) {
 
 TEST(LoadConfig_MixedMode_InvalidStrategy) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mixed_local_set_get","worker_memory_mb":4096,
         "set_ratio":0.5,"mixed_key_strategy":"invalid_strategy"
     })");
@@ -831,7 +828,7 @@ TEST(LoadConfig_MixedMode_InvalidStrategy) {
 
 TEST(LoadConfig_MixedMode_SetRatioOne) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mixed_local_set_get","worker_memory_mb":4096,
         "set_ratio":1.0
     })");
@@ -842,7 +839,7 @@ TEST(LoadConfig_MixedMode_SetRatioOne) {
 
 TEST(LoadConfig_MixedMode_NumThreadsOne) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mixed_local_set_get","worker_memory_mb":4096,
         "num_threads":1,"set_ratio":0.5
     })");
@@ -853,7 +850,7 @@ TEST(LoadConfig_MixedMode_NumThreadsOne) {
 
 TEST(LoadConfig_MixedMode_IndependentPlusTTL) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mixed_local_set_get","worker_memory_mb":4096,
         "set_ratio":0.5,"mixed_key_strategy":"independent",
         "cleanup_method":"ttl","set_param":{"ttl_second":10}
@@ -925,7 +922,7 @@ TEST(IsMGetMode_All) {
 
 TEST(LoadConfig_MsetMGet_BatchSizeDefault) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mset_local","worker_memory_mb":4096
     })");
     Config cfg;
@@ -938,7 +935,7 @@ TEST(LoadConfig_MsetMGet_BatchSizeDefault) {
 
 TEST(LoadConfig_MsetMGet_BatchSizeCustom) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mset_local","worker_memory_mb":4096,
         "mset_batch_size":32,"mget_batch_size":16
     })");
@@ -952,7 +949,7 @@ TEST(LoadConfig_MsetMGet_BatchSizeCustom) {
 
 TEST(LoadConfig_MsetBatchSize_Invalid) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mset_local","worker_memory_mb":4096,
         "mset_batch_size":0
     })");
@@ -963,7 +960,7 @@ TEST(LoadConfig_MsetBatchSize_Invalid) {
 
 TEST(LoadConfig_MgetBatchSize_Invalid) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mget_local","worker_memory_mb":4096,
         "mget_batch_size":0
     })");
@@ -975,7 +972,7 @@ TEST(LoadConfig_MgetBatchSize_Invalid) {
 
 TEST(LoadConfig_MixedMode_ValidRatio) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"mixed_local_set_get","worker_memory_mb":4096,
         "set_ratio":0.7
     })");
@@ -989,7 +986,7 @@ TEST(LoadConfig_MixedMode_ValidRatio) {
 // --- CPU affinity config ---
 
 TEST(LoadConfig_CpuAffinity) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"cpu_affinity":"0-7"})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"cpu_affinity":"0-7"})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.cpuAffinity, std::string("0-7"));
@@ -998,7 +995,7 @@ TEST(LoadConfig_CpuAffinity) {
 }
 
 TEST(LoadConfig_CpuAffinity_Default) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.cpuAffinity, std::string(""));
@@ -1007,7 +1004,7 @@ TEST(LoadConfig_CpuAffinity_Default) {
 }
 
 TEST(LoadConfig_CpuAffinity_CommaList) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"cpu_affinity":"0,2,4,6"})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"cpu_affinity":"0,2,4,6"})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.cpuAffinity, std::string("0,2,4,6"));
@@ -1018,7 +1015,7 @@ TEST(LoadConfig_CpuAffinity_CommaList) {
 // --- NUMA node config ---
 
 TEST(LoadConfig_NumaNode) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"numa_node":0})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"numa_node":0})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.numaNode, 0);
@@ -1027,7 +1024,7 @@ TEST(LoadConfig_NumaNode) {
 }
 
 TEST(LoadConfig_NumaNode_Default) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.numaNode, -1);
@@ -1036,7 +1033,7 @@ TEST(LoadConfig_NumaNode_Default) {
 }
 
 TEST(LoadConfig_NumaNode_Negative) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000,"numa_node":-1})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"numa_node":-1})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.numaNode, -1);
@@ -1048,7 +1045,7 @@ TEST(LoadConfig_NumaNode_Negative) {
 
 TEST(LoadConfig_BenchmarkWithAffinity) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "test_mode":"set_local","worker_memory_mb":4096,
         "cpu_affinity":"0-3","numa_node":0
     })");
@@ -1064,7 +1061,7 @@ TEST(LoadConfig_BenchmarkWithAffinity) {
 // --- verify config ---
 
 TEST(LoadConfig_Verify_Default) {
-    auto path = WriteTempConfig(R"({"etcd_address":"x:1","listen_port":9000})");
+    auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
     ASSERT_EQ(cfg.verifyLevel, std::string("size"));
@@ -1077,7 +1074,7 @@ TEST(LoadConfig_Verify_Default) {
 
 TEST(LoadConfig_Verify_FullWithFailOp) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "verify":{"level":"full","fail_op":true}
     })");
     Config cfg;
@@ -1090,7 +1087,7 @@ TEST(LoadConfig_Verify_FullWithFailOp) {
 
 TEST(LoadConfig_Verify_SampleSizeStrings) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "verify":{"level":"sample","sample_bytes":"8KB","sample_step":"512KB"}
     })");
     Config cfg;
@@ -1104,7 +1101,7 @@ TEST(LoadConfig_Verify_SampleSizeStrings) {
 
 TEST(LoadConfig_Verify_SampleSizeInts) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "verify":{"level":"sample","sample_bytes":2048,"sample_step":65536}
     })");
     Config cfg;
@@ -1117,7 +1114,7 @@ TEST(LoadConfig_Verify_SampleSizeInts) {
 
 TEST(LoadConfig_Verify_OffLevel) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "verify":{"level":"off"}
     })");
     Config cfg;
@@ -1129,7 +1126,7 @@ TEST(LoadConfig_Verify_OffLevel) {
 
 TEST(LoadConfig_Verify_BadLevelRejected) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "verify":{"level":"strict"}
     })");
     Config cfg;
@@ -1139,7 +1136,7 @@ TEST(LoadConfig_Verify_BadLevelRejected) {
 
 TEST(LoadConfig_Verify_ZeroSampleBytesRejected) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "verify":{"level":"sample","sample_bytes":0}
     })");
     Config cfg;
@@ -1172,7 +1169,7 @@ static std::string HybridRoleConfig(int nodeCount, int notifyCount,
 {
     std::string json = "{";
     auto add = [&json](const std::string &kv) { json += "\n        " + kv + ","; };
-    add("\"etcd_address\":\"x:1\"");
+    add("\"coordinator_address\":\"x:1\"");
     add("\"listen_port\":9000");
     add("\"mode\":\"pipeline\"");
     add("\"instance_id\":0");

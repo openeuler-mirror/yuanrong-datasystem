@@ -20,7 +20,7 @@ from typing import List
 
 from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.util import Validator as validator
-from yr.datasystem.service_discovery import CoordinatorServiceDiscovery, ServiceDiscovery
+from yr.datasystem.service_discovery import CoordinatorServiceDiscovery
 from yr.datasystem.kv_client import DataPlacementPolicy, SetParam
 
 
@@ -134,7 +134,7 @@ class HeteroClient:
             data_placement_policy(DataPlacementPolicy): Select the target worker per key for synchronous HCCS writes.
                 For synchronous and asynchronous HCCS reads, PREFERRED_META_OWNER groups keys by metadata owner;
                 both same-node policies send the whole batch to the bound worker.
-            service_discovery(ServiceDiscovery|CoordinatorServiceDiscovery): Initialized discovery instance used to
+            service_discovery(CoordinatorServiceDiscovery): Initialized discovery instance used to
                 select the bound Worker. Host and port can be omitted when discovery is supplied.
 
         Raises:
@@ -155,7 +155,7 @@ class HeteroClient:
             ["data_placement_policy", data_placement_policy, DataPlacementPolicy],
         ]
         if service_discovery is not None:
-            args.append(["service_discovery", service_discovery, ServiceDiscovery, CoordinatorServiceDiscovery])
+            args.append(["service_discovery", service_discovery, CoordinatorServiceDiscovery])
         validator.check_args_types(args)
         if service_discovery is not None:
             if not service_discovery.initialized:

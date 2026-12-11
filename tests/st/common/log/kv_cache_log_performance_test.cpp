@@ -56,7 +56,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 2;  // 2 workers
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());

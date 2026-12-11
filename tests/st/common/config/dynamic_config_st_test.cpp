@@ -115,7 +115,7 @@ void SetupMinimalCluster(ExternalClusterOptions &opts, const std::string &worker
 {
     opts.numOBS = 0;
     opts.numWorkers = 1;
-    opts.numEtcd = 1;
+    opts.numCoordinators = 1;
     opts.workerGflagParams = workerGflagParams;
 }
 

@@ -38,7 +38,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.enableSpill = true;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = workerConf_;
         opts.injectActions = "worker.Spill.Sync:return()";
         SCClientCommon::SetClusterSetupOptions(opts);

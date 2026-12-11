@@ -444,35 +444,10 @@ static int RunServerMode(const Config &cfg)
 
     SLOG_INFO("Initializing ServiceDiscovery...");
 
-    std::shared_ptr<IServiceDiscovery> sd;
-    if (!cfg.jfAddress.empty()) {
-        auto jfClient = std::make_shared<kvtest::JfClient>(cfg.jfAddress);
-        auto discovery = std::make_shared<kvtest::UserCoordinatorDiscovery>(jfClient, cfg.jfService);
-        CoordinatorServiceDiscoveryOptions cdOpts;
-        cdOpts.coordinatorDiscovery = discovery;
-        cdOpts.clusterName = cfg.clusterName;
-        cdOpts.hostIdEnvName = cfg.hostIdEnvName;
-        sd = std::make_shared<CoordinatorServiceDiscovery>(cdOpts);
-    } else if (!cfg.coordinatorAddress.empty()) {
-        CoordinatorServiceDiscoveryOptions cdOpts;
-        cdOpts.serviceAddress = cfg.coordinatorAddress;
-        cdOpts.clusterName = cfg.clusterName;
-        cdOpts.hostIdEnvName = cfg.hostIdEnvName;
-        sd = std::make_shared<CoordinatorServiceDiscovery>(cdOpts);
-    } else {
-        ServiceDiscoveryOptions sdOpts;
-        sdOpts.etcdAddress = cfg.etcdAddress;
-        sdOpts.clusterName = cfg.clusterName;
-        sdOpts.hostIdEnvName = cfg.hostIdEnvName;
-        sd = std::make_shared<ServiceDiscovery>(sdOpts);
-    }
-    Status rc = sd->Init();
-    if (!rc.IsOk()) {
-        SLOG_ERROR("ServiceDiscovery init failed: " << rc.GetMsg());
+    auto sd = CreateBenchmarkServiceDiscovery(cfg);
+    if (!sd) {
         return 1;
     }
-    SLOG_INFO("ServiceDiscovery initialized: etcd=" << cfg.etcdAddress << ", coordinator=" << cfg.coordinatorAddress
-                                                    << ", jf=" << cfg.jfAddress);
 
     ConnectOptions connOpts;
     connOpts.serviceDiscovery = sd;
@@ -483,7 +458,7 @@ static int RunServerMode(const Config &cfg)
     connOpts.fastTransportMemSize = cfg.fastTransportMemSize;
 
     auto client = std::make_shared<KVClient>(connOpts);
-    rc = InitKvtestClient(cfg, *client);
+    auto rc = InitKvtestClient(cfg, *client);
     if (!rc.IsOk()) {
         SLOG_ERROR("KVClient init failed: " << rc.GetMsg());
         return 1;

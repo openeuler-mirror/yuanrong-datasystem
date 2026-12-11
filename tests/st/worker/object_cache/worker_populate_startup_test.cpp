@@ -36,7 +36,7 @@ class WorkerPopulateStartupTest : public ExternalClusterTest {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = 1;
         opts.waitWorkerReady = true;
         opts.workerGflagParams =

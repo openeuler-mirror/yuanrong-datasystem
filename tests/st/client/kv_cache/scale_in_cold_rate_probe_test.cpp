@@ -55,7 +55,6 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.waitWorkerReady = false;
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numWorkers = WORKER_COUNT;
         opts.workerGflagParams =

@@ -94,15 +94,11 @@ It is not a place for long-lived compatibility shims, redirect stubs, or partial
 │   │   ├── quality.build-test-debug.json
 │   │   ├── quality.cmake-build.json
 │   │   ├── quality.tests-and-reproduction.json
-│   │   ├── runtime.etcd-metadata.json
 │   │   ├── runtime.topology.json
 │   │   └── runtime.worker-runtime.json
 │   ├── runtime/
 │   │   ├── README.md
 │   │   ├── worker-runtime.md
-│   │   ├── etcd-metadata/
-│   │   │   ├── README.md
-│   │   │   └── design.md
 │   │   └── topology/
 │   │       └── README.md
 │   ├── infra/
@@ -163,9 +159,6 @@ It is not a place for long-lived compatibility shims, redirect stubs, or partial
 │       │   ├── cluster-manager/
 │       │   │   ├── README.md
 │       │   │   └── implementation.md
-│       │   ├── etcd-metadata/
-│       │   │   ├── README.md
-│       │   │   └── implementation.md
 │       │   └── topology/
 │       │       ├── README.md
 │       │       └── implementation.md
@@ -223,7 +216,7 @@ The first pass is intentionally coarse. It currently covers:
 - an upkeep playbook for formal module-context generation and backfill;
 - feature workflow guidance for l2 cache and secondary-storage changes;
 - cross-module observability and operations guidance for diagnosis, health checks, and performance troubleshooting.
-- detailed runtime topology packages for ETCD metadata access, v3 topology management, membership, routing,
+- detailed runtime topology packages for Coordinator metadata access, v3 topology management, membership, routing,
   and scale-transition behavior.
 
 The next recommended deep dives are recorded in `.repo_context/roadmap.md`.

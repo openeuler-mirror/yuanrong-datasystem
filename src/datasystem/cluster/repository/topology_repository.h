@@ -95,7 +95,7 @@ public:
      * @brief Conditionally exact-read authoritative topology.
      * @param[in] timeoutMs Positive backend timeout.
      * @param[in] knownAuthorityRevision Authority revision already held by the caller.
-     * @param[in] knownCoordinatorId Coordinator that supplied the cached revision; empty for ETCD.
+     * @param[in] knownCoordinatorId Coordinator that supplied the cached revision.
      * @param[out] state Decoded topology when changed; unchanged otherwise.
      * @param[out] authorityRevision Exact-read revision when changed; unchanged otherwise.
      * @param[out] coordinatorId Exact-read CoordinatorId.

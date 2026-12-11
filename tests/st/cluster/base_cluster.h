@@ -51,11 +51,11 @@
     } while (false)
 
 namespace datasystem {
+class ICoordinatorServiceProxy;
 namespace st {
 enum ClusterNodeType {
     ALL = 0,          // Operate all nodes.
     WORKER = 3,       // Operate all worker nodes.
-    ETCD = 4,         // Operate all etcd nodes.
     OBS = 5,
     COORDINATOR = 6  // Operate all coordinator nodes.
 };
@@ -70,7 +70,6 @@ struct BaseClusterOptions {
           numSpillThreadNum(DEFAULT_THREAD_NUM),
           numScRegularSocket(DEFAULT_THREAD_NUM),
           numScStreamSocket(DEFAULT_THREAD_NUM),
-          numEtcd(0),
           numCoordinators(0),
           numOBS(0)
     {
@@ -108,14 +107,11 @@ struct BaseClusterOptions {
     // Default: None. It is optional but its size must match workerConfigs.
     std::vector<int> workerScDirectPorts;
 
-    uint32_t numEtcd;
 
     uint32_t numCoordinators;
 
     std::vector<HostPort> coordinatorConfigs;
 
-    // One etcd node requires two ports.
-    std::vector<std::pair<HostPort, HostPort>> etcdIpAddrs;
 
     uint32_t numOBS;
     // obs ip address
@@ -243,7 +239,6 @@ public:
     virtual Status Start(int timeoutSecs = WAIT_TIMEOUT_SECS)
     {
         DCHECK(!isRunning_);
-        RETURN_IF_NOT_OK(StartEtcdCluster());
         RETURN_IF_NOT_OK(StartCoordinatorCluster());
         RETURN_IF_NOT_OK(StartOBS());
         RETURN_IF_NOT_OK(StartWorkers());
@@ -356,12 +351,6 @@ public:
                                                uint64_t &executCount) = 0;
 
     /**
-     * @brief Get the number of etcd.
-     * @return the number of etcd.
-     */
-    virtual size_t GetEtcdNum() const = 0;
-
-    /**
      * @brief Get the number of gcs.
      * @return the number of gcs.
      */
@@ -381,26 +370,20 @@ public:
      */
     virtual Status GetOBSAddr(uint32_t idx, HostPort &addr) const = 0;
 
-    /**
-     * @brief Get IP address of a etcd.
-     * @param[in] idx index of etcd.
-     * @param[out] addrs return address.
-     * @return Status::OK() if success.
-     */
-    virtual Status GetEtcdAddrs(uint32_t idx, std::pair<HostPort, HostPort> &addrs) const = 0;
+    virtual std::string GetCoordinatorAddrs() const = 0;
 
-    /**
-     * @brief Get IP address of a etcd.
-     * @return The etcd cluster address.
-     */
-    virtual std::string GetEtcdAddrs() const = 0;
+    virtual Status ReadCoordinatorValue(const std::string &key, std::string &value) const = 0;
+
+    virtual Status DeleteCoordinatorValue(const std::string &key) const = 0;
+
+    virtual Status CreateCoordinatorProxy(std::unique_ptr<ICoordinatorServiceProxy> &proxy) const = 0;
 
     /**
      * @brief Exact-read the current topology from the configured coordination backend.
      * @param[out] topology Parsed topology; unchanged when the read fails.
      * @return Status of the backend read and protobuf decode.
      */
-    virtual Status ReadClusterTopology(ClusterTopologyPb &topology) const = 0;
+    virtual Status ReadClusterTopology(ClusterTopologyPb &topology, const std::string &clusterName = "") const = 0;
 
     /**
      * @brief Get IP address of gcs.
@@ -426,13 +409,6 @@ public:
     virtual Status GetMetaServerAddr(HostPort &addr) const = 0;
 
     /**
-     * @brief Get process id of etcd.
-     * @param[in] idx index of etcd.
-     * @return return process id
-     */
-    virtual pid_t GetEtcdPid(uint32_t idx) const = 0;
-
-    /**
      * @brief Get process id of gcs.
      * @param[in] idx index of gcs.
      * @return return process id
@@ -445,12 +421,6 @@ public:
      * @return return process id
      */
     virtual pid_t GetWorkerPid(uint32_t idx) const = 0;
-
-    /**
-     * @brief Start etcd cluster, called in Start method.
-     * @return Status::OK() if success.
-     */
-    virtual Status StartEtcdCluster() = 0;
 
     /**
      * @brief Start coordinator cluster, called in Start method.
@@ -477,7 +447,6 @@ public:
      */
     virtual Status WaitUntilClusterReadyOrTimeout(int timeoutSecs) = 0;
 
-    virtual Status KillLeaderEtcd() = 0;
 
     /**
      * @brief Clear the root directory.

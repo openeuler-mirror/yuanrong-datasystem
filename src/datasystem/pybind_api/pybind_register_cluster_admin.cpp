@@ -89,7 +89,6 @@ PybindDefineRegisterer g_pybind_define_f_ClusterAdminOptions(
         py::class_<ClusterAdminOptions>(*module, "ClusterAdminOptions")
             .def(py::init<>())
             .def_readwrite("cluster_name", &ClusterAdminOptions::clusterName)
-            .def_readwrite("etcd_address", &ClusterAdminOptions::etcdAddress)
             .def_readwrite("coordinator_address", &ClusterAdminOptions::coordinatorAddress)
             .def_readwrite("force", &ClusterAdminOptions::force)
             .def_readwrite("dry_run", &ClusterAdminOptions::dryRun);

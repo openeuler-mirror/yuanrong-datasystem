@@ -66,7 +66,7 @@ public:
      * @param[in] hostIds Worker-address to host-id map read from the membership table.
      * @param[out] snapshot Snapshot unchanged on failure.
      * @param[in] hostIdsKnown Whether the membership projection was read, including an empty result.
-     * @param[in] coordinatorId CoordinatorId carried with the topology value; empty for ETCD.
+     * @param[in] coordinatorId CoordinatorId carried with the topology value.
      * @return Decode, digest, or Snapshot validation status.
      */
     static Status BuildFromEncodedTopology(const std::string &value, int64_t authorityRevision,

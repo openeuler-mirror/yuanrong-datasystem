@@ -77,6 +77,7 @@ ds_cc_library(
         "//src/datasystem/common/coordinator:coordinator_store",
         "//src/datasystem/common/flags:ds_flags",
         "//src/datasystem/common/flags:dynamic_flag_config",
+        "//src/datasystem/common/inject:common_inject",
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/rpc:bthread_utils",
         "//src/datasystem/common/metrics:common_metrics",

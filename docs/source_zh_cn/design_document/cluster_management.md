@@ -4,32 +4,7 @@
 
 集群管理是 openYuanrong datasystem 的核心能力之一，负责实现节点发现、健康检测、故障恢复及在线扩缩容等功能。通过集群管理，datasystem worker 能够注册到集群中，实现元数据的分布式管理，支持系统水平线性扩展和高可用。
 
-openYuanrong datasystem 目前支持两种集群管理方式：
-
-- **ETCD**：基于外部 ETCD 服务管理 Worker 成员、租约和拓扑
-- **Coordinator**：通过独立的 datasystem Coordinator 服务管理集群信息，Worker 使用 `coordinator_address` 接入
-
-## 集群管理方式对比
-### 基于 ETCD 的集群管理
-
-ETCD 是一个高可用的键值存储系统，专门用于配置共享和服务发现。在 ETCD 架构中：
-
-- **外部依赖**：需要单独部署和管理 ETCD 集群
-- **架构分离**：ETCD 作为独立组件运行，datasystem worker 通过 gRPC 与 ETCD 通信
-- **功能完整**：ETCD 提供完整的分布式键值存储、Watch、Lease 等功能
-- **运维复杂**：需要额外维护 ETCD 集群的健康性和可用性
-
-**部署架构**：
-
-<img src="../images/cluster-management-etcd.png" alt="ETCD 部署架构" width="500">
-
-**适用场景**：
-- **已有 ETCD 集群**：环境中已经部署了 ETCD 集群，可以复用现有基础设施
-- **多集群共享元数据**：多个 datasystem 集群需要共享同一个 ETCD 作为元数据中心
-- **高可用要求高**：需要跨数据中心的高可用部署，ETCD 提供更成熟的高可用方案
-- **独立运维需求**：希望将元数据存储与业务组件解耦，便于独立运维和监控
-
-### 基于 Coordinator 的集群管理
+## Coordinator 集群管理
 
 Coordinator 作为独立服务运行，Worker 通过 `coordinator_address` 连接 Coordinator，并从 Coordinator 获取
 集群管理所需的信息。客户端可以使用 `CoordinatorServiceDiscovery` 从 Coordinator 查询就绪 Worker，
@@ -39,7 +14,6 @@ Coordinator 作为独立服务运行，Worker 通过 `coordinator_address` 连�
 
 - **独立服务**：需要单独启动和管理 `datasystem_coordinator` 进程
 - **统一入口**：Worker 和 SDK 均通过 Coordinator 获取集群信息
-- **无需 ETCD**：使用 Coordinator 管理集群时，不需要同时配置 ETCD
 - **当前地址约束**：SDK 的 Coordinator 服务发现当前要求配置且仅配置一个 Coordinator 地址
 
 **适用场景**：
@@ -50,69 +24,6 @@ Coordinator 作为独立服务运行，Worker 通过 `coordinator_address` 连�
 
 
 ## 部署方式
-
-### 基于 ETCD 部署
-
-ETCD 的部署需要先部署外部 ETCD 服务。ETCD 的安装部署可参考：[安装并部署ETCD](../deployment/deploy.md#安装并部署etcd)。
-
-**快速部署**：
-
-```bash
-dscli start -w --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
-# [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38100
-```
-
-**集群部署**：
-
-1. 生成配置文件：
-
-```bash
-dscli generate_config -o ./
-# [INFO] Configuration file cluster_config.json has been generated to /home/user/cluster_config.json
-# [INFO] Configuration file worker_config.json has been generated to /home/user/worker_config.json
-# [INFO] Configuration file coordinator_config.json has been generated to /home/user/coordinator_config.json
-# [INFO] Configuration generation completed successfully
-```
-
-2. 编辑 `cluster_config.json`，配置集群节点信息：
-
-```json
-{
-    "ssh_auth": {
-        "ssh_private_key": "~/.ssh/id_rsa",
-        "ssh_user_name": "root"
-    },
-    "worker_config_path": "./worker_config.json",
-    "worker_nodes": [
-        "192.168.1.1",
-        "192.168.1.2"
-    ],
-    "worker_port": 31501
-}
-```
-
-> **注意事项**：
->
-> - 多机集群部署依赖多机之间配置 SSH 互信，SSH 互信配置可参考：[SSH互信配置](../deployment/deploy.md#ssh互信配置)
-> - 所有待部署的机器上都需要安装 dscli，dscli 安装可参考：[dscli安装教程](../deployment/dscli.md#dscli安装教程)
-
-3. 编辑 `worker_config.json`，配置 ETCD 地址：
-
-```json
-{
-    "etcd_address": {
-        "value": "127.0.0.1:2379"
-    }
-}
-```
-
-4. 部署集群：
-
-```bash
-dscli up -f ./cluster_config.json
-# [INFO] Start worker service @ 192.168.1.1:31501 success.
-# [INFO] Start worker service @ 192.168.1.2:31501 success.
-```
 
 ### 基于 Coordinator 部署
 
@@ -132,7 +43,7 @@ dscli start --coordinator_worker_args --worker_address "127.0.0.1:31501" --coord
 
 使用配置文件时，`coordinator_config.json` 中的 `service_type` 为 `coordinator`，`worker_config.json` 中的
 `service_type` 为 `worker`。同时需要将 `worker_config.json` 中的 `coordinator_address` 配置为 Coordinator
-服务地址；Worker 的 `coordinator_address` 和 `etcd_address` 必须且只能配置一个。
+服务地址。
 
 ```json
 {

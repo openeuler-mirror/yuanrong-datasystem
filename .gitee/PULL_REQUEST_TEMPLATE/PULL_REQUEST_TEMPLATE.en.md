@@ -44,7 +44,7 @@ MUST be one of the following:
 <!-- Must cover three dimensions -->
 
 - **Build**: bazel + cmake both pass (remote environment, jobs configuration)
-- **Deploy**: Specific steps to deploy to test environment (dscli / config files / ETCD address), verify basic connectivity
+- **Deploy**: Specific steps to deploy to test environment (dscli / config files / Coordinator address), verify basic connectivity
 - **Test**: New test cases + regression matrix (choose mode combinations as needed), specify baseline comparison (master baseline vs PR HEAD)
 
 ## 4. Verification Results

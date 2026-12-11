@@ -216,9 +216,9 @@ add_custom_command(
         ${CMAKE_BINARY_DIR}/tests/st/data)
 
 if (BUILD_OBSERVABILITY)
-    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${gRPC_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:${LOGS_ROOT}/lib:$ENV{LD_LIBRARY_PATH}")
+    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:${LOGS_ROOT}/lib:$ENV{LD_LIBRARY_PATH}")
 else()
-    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${gRPC_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:$ENV{LD_LIBRARY_PATH}")
+    set(TEST_ENVIRONMENT "LD_LIBRARY_PATH=${_WORKER_BIN_DIR}:${OpenSSL_LIB_PATH}:${Protobuf_LIB_PATH}:${absl_LIB_PATH}:${gflags_LIB_PATH}:${brpc_LIB_PATH}:$ENV{LD_LIBRARY_PATH}")
 endif()
 string(REPLACE "LD_LIBRARY_PATH=" "LD_LIBRARY_PATH=${BRAFT_LIB_DIR}:" TEST_ENVIRONMENT "${TEST_ENVIRONMENT}")
 
@@ -247,7 +247,8 @@ add_datasystem_test(braft_cluster_test TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 add_datasystem_test(coordinator_raft_node_test TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 add_datasystem_test(coordinator_service_election_test TIMEOUT 8 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 add_datasystem_test(coordinator_runtime_election_test TIMEOUT 8 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
-add_datasystem_test(dead_peer_fast_fail_test TIMEOUT 8 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
+# Includes Coordinator and Worker startup. The test independently bounds the dead-peer RPC latency.
+add_datasystem_test(dead_peer_fast_fail_test TIMEOUT 30 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 if (BUILD_WITH_URMA_MOCK)
     add_datasystem_test(ds_st_urma_numa_inflight_balance TIMEOUT 180 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
     add_datasystem_test(ds_st_urma_numa_inflight_balance_round_robin TIMEOUT 180

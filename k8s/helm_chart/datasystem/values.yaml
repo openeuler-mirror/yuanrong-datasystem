@@ -9,42 +9,14 @@ global:
     # Image name and tag in 'name:tag' format
     datasystem: "openyuanrong-datasystem:0.5.0"
 
-  # Config ETCD table prefix, the value should only contain english alphabetics (a-zA-Z), numbers (0-9) only.
+  # Cluster name, the value should only contain english alphabetics (a-zA-Z), numbers (0-9) only.
   clusterName: ""
   # Environment variable name used to obtain host id for same-node worker affinity.
   hostIdEnvName: ""
 
-  etcd:
-    # ETCD configuration
-    # Configure ETCD server address. Should not be empty.
-    etcdAddress: ""
-    # Whether to enable ETCD auth.
-    enableEtcdAuth: false
-    # Set ETCD target name override for SSL host name checking.
-    # The configuration value should be consistent with the DNS content of the Subject Alternate Names of the TLS certificate.
-    etcdTargetNameOverride: ""
-    # The CA certificate. No encryption required. Base64 encoding is required.
-    etcdCa: ""
-    # The client cert. No encryption required, base64 transcoding required.
-    etcdCert: ""
-    # The client private key.
-    # Base64 transcoding is required, and whether encryption is required depends on whether passphrase is applied:
-    etcdKey: ""
-    # The path where the encrypted etcd certificate is mounted. This must be specified when etcd authentication is enabled.
-    etcdCertDir: /home/yuanrong/datasystem/etcd_cert_dir
-    # The value of passphrase. Encryption is required, base64 transcoding required.
-    passphraseValue: ""
-    # Username for etcd authentication.
-    etcdUsername: ""
-    # Password for etcd authentication.
-    etcdPassword: ""
-
-  # Coordinator configuration. The coordinator is an alternative coordination backend to ETCD.
-  # Only one coordination backend (coordinator or etcd) can be active at a time.
-  # Leave coordinatorAddress empty (default) to use ETCD as the coordination backend.
   coordinator:
     # Address of datasystem coordinator service in 'host:port' format (e.g., "127.0.0.1:31511").
-    # When non-empty, the worker connects to the coordinator for cluster coordination instead of ETCD.
+    # Required. All workers in the cluster use the same Coordinator service.
     # The coordinator service can be started by dscli, see docs/source_zh_cn/deployment/dscli.md.
     coordinatorAddress: ""
 
@@ -354,7 +326,7 @@ global:
     # (Must be greater than or equal to 3, otherwise startup fails)
     nodeTimeoutS: 60
     # Maximum time interval before a node is considered dead, shared by heartbeat-based death
-    # detection and etcd keepalive timeout, the unit is second.
+    # detection and membership lease timeout, the unit is second.
     # (Must be greater than nodeTimeoutS and greater than or equal to 3, otherwise startup fails)
     nodeDeadTimeoutS: 300
     # Control whether to enable reconciliation, default is true.

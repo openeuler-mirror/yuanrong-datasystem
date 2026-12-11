@@ -92,6 +92,9 @@ class TestHeteroClientMultiBuffer(unittest.TestCase):
 
     def test_coordinator_discovery_reaches_native_constructor(self):
         with patch.object(ds, "CoordinatorServiceDiscovery") as backend, patch.object(ds, "HeteroClient") as native:
+            with self.assertRaisesRegex(TypeError, "service_discovery"):
+                HeteroClient(service_discovery=object())
+            native.assert_not_called()
             discovery = CoordinatorServiceDiscovery(CoordinatorServiceDiscoveryOptions())
             with self.assertRaisesRegex(RuntimeError, "service_discovery.init"):
                 HeteroClient(service_discovery=discovery)

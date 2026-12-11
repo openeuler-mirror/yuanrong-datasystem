@@ -46,9 +46,7 @@
 #include "common_distributed_ext.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/client/object_cache/client_worker_api/iclient_worker_api.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/inject/inject_point.h"
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
 #include "datasystem/common/log/logging.h"
 #include "datasystem/common/log/spdlog/provider.h"
 #include "datasystem/common/metrics/res_metric_collector.h"
@@ -143,7 +141,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
@@ -259,7 +257,6 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 3;
-        opts.numEtcd = 0;
         // Mirror the established Coordinator Raft ST setup.  ExternalCluster
         // supplies the three peer addresses and isolated Raft directories,
         // then moves the elected leader to coordinatorConfigs[0].
@@ -2063,7 +2060,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=25 -v=1 -max_client_num=2000";
     }
 };
@@ -2100,7 +2097,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = num_;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
@@ -2201,7 +2198,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
@@ -2279,7 +2276,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         opts.workerGflagParams = "-shared_memory_size_mb=25 -v=1";
@@ -2326,7 +2323,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=100 -v=2 -log_monitor=true";
     }
 
@@ -2473,7 +2470,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=100 -v=2 -log_monitor=true -node_timeout_s=3";
     }
 
@@ -2491,7 +2488,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const uint32_t numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -authorization_enable=true ";
         opts.systemAccessKey = accessKey_;
@@ -2641,18 +2638,6 @@ TEST_F(KVClientQuerySizeTest, TestRPCError)
     ASSERT_EQ(outSizes.capacity(), keyCount);
 }
 
-bool IsCoordinatorWriteRocksdbCase()
-{
-    static const std::unordered_set<std::string> coordinatorCases = {
-        "TestNoneModeVoluntaryScaleDown", "TestNoneModeScaleUp", "TestSyncModeVoluntaryScaleDown",
-        "TestSyncModeScaleUp", "TestASyncModeVoluntaryScaleDown", "TestASyncModeScaleUp"
-    };
-    std::string suiteName;
-    std::string caseName;
-    GetCurTestName(suiteName, caseName);
-    return coordinatorCases.count(caseName) > 0;
-}
-
 constexpr auto VOLUNTARY_SCALE_DOWN_WAIT = std::chrono::seconds(5);
 constexpr auto TOPOLOGY_POLL_INTERVAL = std::chrono::milliseconds(100);
 
@@ -2669,8 +2654,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const int workerCount = 2;
-        opts.numEtcd = IsCoordinatorWriteRocksdbCase() ? 0 : 1;
-        opts.numCoordinators = IsCoordinatorWriteRocksdbCase() ? 1 : 0;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = workerCount;
         opts.workerGflagParams = " -v=2 -log_monitor=true ";
@@ -2682,12 +2666,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        if (IsCoordinatorWriteRocksdbCase()) {
-            DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
-        } else {
-            DS_ASSERT_OK(cluster_->StartEtcdCluster());
-            CommonDistributedExt::InitTestEtcdInstance();
-        }
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartOBS());
         externalCluster_ = dynamic_cast<ExternalCluster *>(cluster_.get());
     }
@@ -2733,15 +2712,7 @@ public:
         for (auto i : indexes) {
             ASSERT_TRUE(cluster_->WaitNodeReady(WORKER, i, maxWaitTimeSec).IsOk()) << i;
         }
-        for (auto i : indexes) {
-            if (cluster_->GetEtcdNum() > 0) {
-                // Preserve the legacy ETCD-only scale task injection. The Coordinator owns its Controller.
-                DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, i, "Hashring.Scaletask.Fail", "abort()"));
-            }
-        }
-        if (cluster_->GetEtcdNum() > 0) {
-            InitWorkersInfoMap(indexes);
-        }
+
     }
 
     void StartWorkerAndWaitReady(std::initializer_list<int> indexes, const std::string &flags, int maxWaitTimeSec = 20)
@@ -2778,7 +2749,7 @@ TEST_F(KVClientWriteRocksdbTest, TestNoneModeNoneL2Cache)
 {
     StartWorkerAndWaitReady({ 0, 1 }, "-rocksdb_write_mode=none");
     SetWorkerHashInjection();
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -2796,7 +2767,7 @@ TEST_F(KVClientWriteRocksdbTest, TestNoneModeL2Cache)
     StartWorkerAndWaitReady({ 0, 1 }, "-rocksdb_write_mode=none");
     SetWorkerHashInjection();
     std::vector<std::string> keysHashToW0;
-    GetObjectKeysHashToWorker(etcd_.get(), 0, 2, keysHashToW0);
+    GetObjectKeysHashToWorker(0, 2, keysHashToW0);
     std::string key1 = keysHashToW0[0];
     std::string key2 = keysHashToW0[1];
     std::shared_ptr<KVClient> client1;
@@ -2806,7 +2777,6 @@ TEST_F(KVClientWriteRocksdbTest, TestNoneModeL2Cache)
     SetParam param1;
     param1.writeMode = WriteMode::WRITE_THROUGH_L2_CACHE;
     DS_ASSERT_OK(client1->Set(key1, data, param1));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "master.before_sub_async_send_etcd_req", "1*return(K_OK)"));
     SetParam param2;
     param2.writeMode = WriteMode::WRITE_BACK_L2_CACHE;
     DS_ASSERT_OK(client1->Set(key2, data, param2));
@@ -2823,7 +2793,7 @@ TEST_F(KVClientWriteRocksdbTest, TestNoneModeVoluntaryScaleDown)
                             "-node_timeout_s=5 -node_dead_timeout_s=8 "
                             "-rocksdb_write_mode=none");
     SetWorkerHashInjection();
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -2846,7 +2816,7 @@ TEST_F(KVClientWriteRocksdbTest, TestVoluntaryScaleDownWaitsForCopyMetaConfirmat
                             "-node_timeout_s=5 -node_dead_timeout_s=8 "
                             "-rocksdb_write_mode=none");
     SetWorkerHashInjection();
-    const std::string key = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    const std::string key = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client;
     InitTestKVClient(0, client);
     const std::string data = GenRandomString(128);
@@ -2868,7 +2838,7 @@ TEST_F(KVClientWriteRocksdbTest, EXCLUSIVE_LEVEL1_TestScaleDownFallsBackWhenEvic
                             "-node_timeout_s=5 -node_dead_timeout_s=8 "
                             "-rocksdb_write_mode=none");
     SetWorkerHashInjection();
-    const std::string key = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    const std::string key = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client;
     InitTestKVClient(0, client, 60'000);
     const std::string data = GenRandomString(128);
@@ -2912,7 +2882,7 @@ TEST_F(KVClientWriteRocksdbTest, TestNoneModeScaleUp)
 {
     StartWorkerAndWaitReady({ 0 }, "-rocksdb_write_mode=none");
     SetWorkerHashInjection({ 0 });
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -2928,7 +2898,7 @@ TEST_F(KVClientWriteRocksdbTest, TestSyncModeNoneL2Cache)
 {
     StartWorkerAndWaitReady({ 0, 1 }, "-rocksdb_write_mode=sync");
     SetWorkerHashInjection();
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -2945,7 +2915,7 @@ TEST_F(KVClientWriteRocksdbTest, TestSyncModeL2Cache)
     StartWorkerAndWaitReady({ 0, 1 }, "-rocksdb_write_mode=sync");
     SetWorkerHashInjection();
     std::vector<std::string> keysHashToW0;
-    GetObjectKeysHashToWorker(etcd_.get(), 0, 2, keysHashToW0);
+    GetObjectKeysHashToWorker(0, 2, keysHashToW0);
     std::string key1 = keysHashToW0[0];
     std::string key2 = keysHashToW0[1];
     std::shared_ptr<KVClient> client1;
@@ -2955,11 +2925,11 @@ TEST_F(KVClientWriteRocksdbTest, TestSyncModeL2Cache)
     SetParam param1;
     param1.writeMode = WriteMode::WRITE_THROUGH_L2_CACHE;
     DS_ASSERT_OK(client1->Set(key1, data, param1));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "master.before_sub_async_send_etcd_req", "1*return(K_OK)"));
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "persistence.service.save", "return(K_OK)"));
     SetParam param2;
     param2.writeMode = WriteMode::WRITE_BACK_L2_CACHE;
     DS_ASSERT_OK(client1->Set(key2, data, param2));
+    DS_ASSERT_OK(WaitForWorkerInjectHit(0, "persistence.service.save"));
     RestartWorkerWithoutScaleIn(cluster_.get(), 0);
     InitTestKVClient(0, client1);
     std::string val;
@@ -2975,7 +2945,7 @@ TEST_F(KVClientWriteRocksdbTest, TestSyncModeVoluntaryScaleDown)
                             "-node_timeout_s=5 -node_dead_timeout_s=8 "
                             "-rocksdb_write_mode=sync");
     SetWorkerHashInjection();
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -2996,7 +2966,7 @@ TEST_F(KVClientWriteRocksdbTest, TestSyncModeScaleUp)
 {
     StartWorkerAndWaitReady({ 0 }, "-rocksdb_write_mode=sync");
     SetWorkerHashInjection({ 0 });
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -3012,7 +2982,7 @@ TEST_F(KVClientWriteRocksdbTest, TestASyncModeNoneL2Cache)
 {
     StartWorkerAndWaitReady({ 0, 1 }, "-rocksdb_write_mode=async");
     SetWorkerHashInjection();
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -3029,7 +2999,7 @@ TEST_F(KVClientWriteRocksdbTest, TestASyncModeL2Cache)
     StartWorkerAndWaitReady({ 0, 1 }, "-rocksdb_write_mode=async");
     SetWorkerHashInjection();
     std::vector<std::string> keysHashToW0;
-    GetObjectKeysHashToWorker(etcd_.get(), 0, 2, keysHashToW0);
+    GetObjectKeysHashToWorker(0, 2, keysHashToW0);
     std::string key1 = keysHashToW0[0];
     std::string key2 = keysHashToW0[1];
     std::shared_ptr<KVClient> client1;
@@ -3039,11 +3009,11 @@ TEST_F(KVClientWriteRocksdbTest, TestASyncModeL2Cache)
     SetParam param1;
     param1.writeMode = WriteMode::WRITE_THROUGH_L2_CACHE;
     DS_ASSERT_OK(client1->Set(key1, data, param1));
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "master.before_sub_async_send_etcd_req", "1*return(K_OK)"));
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "persistence.service.save", "return(K_OK)"));
     SetParam param2;
     param2.writeMode = WriteMode::WRITE_BACK_L2_CACHE;
     DS_ASSERT_OK(client1->Set(key2, data, param2));
+    DS_ASSERT_OK(WaitForWorkerInjectHit(0, "persistence.service.save"));
     RestartWorkerWithoutScaleIn(cluster_.get(), 0);
     InitTestKVClient(0, client1);
     std::string val;
@@ -3058,7 +3028,7 @@ TEST_F(KVClientWriteRocksdbTest, TestASyncModeVoluntaryScaleDown)
                             "-node_timeout_s=5 -node_dead_timeout_s=8 "
                             "-rocksdb_write_mode=async");
     SetWorkerHashInjection();
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -3079,7 +3049,7 @@ TEST_F(KVClientWriteRocksdbTest, TestASyncModeScaleUp)
 {
     StartWorkerAndWaitReady({ 0 }, "-rocksdb_write_mode=async");
     SetWorkerHashInjection({ 0 });
-    std::string key1 = GetObjectKeyHashToWorker(etcd_.get(), 0);
+    std::string key1 = GetObjectKeyHashToWorker(0);
     std::shared_ptr<KVClient> client1;
     InitTestKVClient(0, client1);
     uint64_t size = 128;
@@ -3159,7 +3129,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = ENV_RECOVERY_WORKER_NUM;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = FormatString("-shared_memory_size_mb=%d -v=1 -log_monitor=true -max_client_num=%d",
                                               ENV_RECOVERY_SHARED_MEMORY_SIZE_MB, ENV_RECOVERY_MAX_CLIENT_NUM);
 
@@ -3193,23 +3163,8 @@ public:
     void InitTestKVClient(std::shared_ptr<KVClient> &client, ServiceAffinityPolicy policy,
                           const std::string &hostIdEnvName = "")
     {
-        // initialize serviceDiscovery.
-        std::string etcdAddress;
-        for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            cluster_->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-        ServiceDiscoveryOptions opts;
-        opts.etcdAddress = etcdAddress;
-        opts.clusterName = GetTestClusterName();
-        opts.hostIdEnvName = hostIdEnvName;
-        opts.affinityPolicy = policy;
-        auto serviceDiscovery = std::make_shared<ServiceDiscovery>(opts);
-        DS_ASSERT_OK(serviceDiscovery->Init());
+        std::shared_ptr<CoordinatorServiceDiscovery> serviceDiscovery;
+        ASSERT_NO_FATAL_FAILURE(GetServiceDiscovery(hostIdEnvName, policy, serviceDiscovery));
 
         ConnectOptions connectOptions;
         connectOptions.connectTimeoutMs = 60000;
@@ -3222,24 +3177,14 @@ public:
     }
 
     void GetServiceDiscovery(const std::string &hostIdEnvName, ServiceAffinityPolicy policy,
-                             std::shared_ptr<ServiceDiscovery> &serviceDiscovery)
+                             std::shared_ptr<CoordinatorServiceDiscovery> &serviceDiscovery)
     {
-        std::string etcdAddress;
-        for (size_t i = 0; i < cluster_->GetEtcdNum(); ++i) {
-            std::pair<HostPort, HostPort> addrs;
-            cluster_->GetEtcdAddrs(i, addrs);
-            if (!etcdAddress.empty()) {
-                etcdAddress += ",";
-            }
-            etcdAddress += addrs.first.ToString();
-        }
-
-        ServiceDiscoveryOptions opts;
-        opts.etcdAddress = etcdAddress;
+        CoordinatorServiceDiscoveryOptions opts;
+        opts.serviceAddress = cluster_->GetCoordinatorAddrs();
         opts.clusterName = GetTestClusterName();
         opts.hostIdEnvName = hostIdEnvName;
         opts.affinityPolicy = policy;
-        serviceDiscovery = std::make_shared<ServiceDiscovery>(opts);
+        serviceDiscovery = std::make_shared<CoordinatorServiceDiscovery>(opts);
         DS_ASSERT_OK(serviceDiscovery->Init());
     }
 
@@ -3258,17 +3203,12 @@ std::string GetWorkerEnvLockFileForSt(BaseCluster *cluster, int workerIndex)
     return GetWorkerEnvFileForSt(cluster, workerIndex) + ENV_RECOVERY_LOCK_FILE_SUFFIX;
 }
 
-Status GetWorkerHostIdFromEtcd(BaseCluster *cluster, int workerIndex, std::string &hostId)
+Status GetWorkerHostId(BaseCluster *cluster, int workerIndex, std::string &hostId)
 {
-    std::string etcdAddress = cluster->GetEtcdAddrs();
-    EtcdStore etcdStore(etcdAddress);
-    RETURN_IF_NOT_OK(etcdStore.Init());
-    RETURN_IF_NOT_OK(RegisterTopologyTables(etcdStore));
-
     HostPort workerAddress;
     RETURN_IF_NOT_OK(cluster->GetWorkerAddr(workerIndex, workerAddress));
     std::string valueStr;
-    RETURN_IF_NOT_OK(etcdStore.Get(GetMembershipTableName(), workerAddress.ToString(), valueStr));
+    RETURN_IF_NOT_OK(cluster->ReadCoordinatorValue(GetMembershipTableName() + "/" + workerAddress.ToString(), valueStr));
     cluster::MembershipValue value;
     RETURN_IF_NOT_OK(cluster::MembershipValueCodec::Decode(valueStr, value));
     hostId = value.hostId;
@@ -3312,6 +3252,8 @@ TEST_F(KVCacheClientServiceDiscoveryTest, TestClientPrefersSameNodeWorkerAndSetG
 
 TEST_F(KVCacheClientServiceDiscoveryTest, DISABLED_TestRemoteInitialWorkerKeepsSameNodeRoutingForSetGet)
 {
+    DS_ASSERT_OK(inject::Set(SKIP_WARMUP_INJECT, "call()"));
+    Raii clearWarmupInject([] { (void)inject::Clear(SKIP_WARMUP_INJECT); });
     auto serviceDiscovery =
         std::make_shared<FixedHostServiceDiscovery>(ENV_RECOVERY_HOST_ID_VALUE0, workerAddress_[0], workerAddress_[1]);
     DS_ASSERT_OK(serviceDiscovery->Init());
@@ -3372,7 +3314,7 @@ TEST_F(KVCacheClientServiceDiscoveryTest, TestSetGetAfterWorkerEnvRecoveredFromL
     std::string hostId;
     DS_ASSERT_OK(cluster_->WaitForExpectedResult(
         [&hostId, this]() {
-            RETURN_IF_NOT_OK(GetWorkerHostIdFromEtcd(cluster_.get(), 0, hostId));
+            RETURN_IF_NOT_OK(GetWorkerHostId(cluster_.get(), 0, hostId));
             CHECK_FAIL_RETURN_STATUS(hostId == ENV_RECOVERY_HOST_ID_VALUE0, K_RUNTIME_ERROR,
                                      FormatString("Unexpected hostId: %s", hostId));
             return Status::OK();
@@ -3430,7 +3372,7 @@ TEST_F(KVCacheClientServiceDiscoveryTest, TestSetGetAfterWorkerEnvRecoveredFromL
 TEST_F(KVCacheClientServiceDiscoveryTest, TestRandom)
 {
     auto func = [this](const std::string &hostIdEnvName) {
-        std::shared_ptr<ServiceDiscovery> serviceDiscovery;
+        std::shared_ptr<CoordinatorServiceDiscovery> serviceDiscovery;
         GetServiceDiscovery(hostIdEnvName, ServiceAffinityPolicy::RANDOM, serviceDiscovery);
         ASSERT_TRUE(serviceDiscovery != nullptr);
         std::string workerIp;
@@ -3454,7 +3396,7 @@ TEST_F(KVCacheClientServiceDiscoveryTest, TestRandom)
 TEST_F(KVCacheClientServiceDiscoveryTest, TestSameNode)
 {
     auto func = [this](const std::string &hostIdEnvName, int workerIndex) {
-        std::shared_ptr<ServiceDiscovery> serviceDiscovery;
+        std::shared_ptr<CoordinatorServiceDiscovery> serviceDiscovery;
         GetServiceDiscovery(hostIdEnvName, ServiceAffinityPolicy::REQUIRED_SAME_NODE, serviceDiscovery);
         ASSERT_TRUE(serviceDiscovery != nullptr);
         std::string workerIp;
@@ -3480,7 +3422,7 @@ TEST_F(KVCacheClientServiceDiscoveryTest, TestSameNode)
 TEST_F(KVCacheClientServiceDiscoveryTest, TestPreferSameNode)
 {
     auto func = [this](const std::string &hostIdEnvName, int workerIndex) {
-        std::shared_ptr<ServiceDiscovery> serviceDiscovery;
+        std::shared_ptr<CoordinatorServiceDiscovery> serviceDiscovery;
         GetServiceDiscovery(hostIdEnvName, ServiceAffinityPolicy::PREFERRED_SAME_NODE, serviceDiscovery);
         ASSERT_TRUE(serviceDiscovery != nullptr);
         const char *expectedHostId = std::getenv(hostIdEnvName.c_str());
@@ -3519,7 +3461,7 @@ public:
     {
         opts.numOBS = 1;
         opts.numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.workerGflagParams = "-shared_memory_size_mb=25 -v=1 -log_monitor=true -enable_l2_cache_fallback=false ";
 
         std::string hostIp = "127.0.0.1";

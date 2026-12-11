@@ -14,7 +14,7 @@
 
 namespace datasystem::cluster {
 
-enum class TopologyRuntimeRole : uint8_t { WORKER, CONTROLLER, OBSERVER, UNIFIED_ETCD };
+enum class TopologyRuntimeRole : uint8_t { WORKER, CONTROLLER, OBSERVER };
 
 /**
  * @brief Build the complete role-minimal watch set.

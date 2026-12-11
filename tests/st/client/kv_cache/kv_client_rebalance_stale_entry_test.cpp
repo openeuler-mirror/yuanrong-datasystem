@@ -181,7 +181,6 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.numWorkers = 3;
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numOBS = 0;
         opts.waitWorkerReady = true;
@@ -328,11 +327,11 @@ TEST_F(LEVEL1_KVClientRollbackStaleEntryTest, LEVEL1_RollbackStaleReplicaEntries
     SetWorkerHashInjection({ 0, 1, 2 });
 
     std::vector<std::string> sourceKeys;
-    GetObjectKeysHashToWorker(nullptr, WORKER0, SOURCE_KEY_COUNT, sourceKeys);
+    GetObjectKeysHashToWorker(WORKER0, SOURCE_KEY_COUNT, sourceKeys);
     auto replicaKeys = KeysRange(sourceKeys, 0, REPLICA_KEY_COUNT);
     auto unreadKeys = KeysRange(sourceKeys, REPLICA_KEY_COUNT, SOURCE_KEY_COUNT);
     std::vector<std::string> pressureKeys;
-    GetObjectKeysHashToWorker(nullptr, WORKER2, PRESSURE_KEY_COUNT, pressureKeys);
+    GetObjectKeysHashToWorker(WORKER2, PRESSURE_KEY_COUNT, pressureKeys);
 
     WriteObjects(client2_, pressureKeys, 'p');
     auto sourceBatch = WriteObjects(client0_, replicaKeys, 'r');

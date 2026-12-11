@@ -24,9 +24,9 @@
 # =================================================================
 # The following parameters are shared across all modes and roles
 
-# --- YuanRong & ETCD Common Ports ---
+# --- YuanRong & Coordinator Common Ports ---
 export YUANRONG_WORKER_PORT=32451
-export ETCD_CLIENT_PORT=35440
+export COORDINATOR_PORT=35440
 
 # --- Model and Path Configuration ---
 export MODEL_PATH="/workspace/models/Qwen2.5-VL-7B-Instruct"
@@ -55,7 +55,7 @@ export HCL_OP_EXPANSION_MODE="AIV"
 
 # --- [PD Merged Mode] Configuration ---
 export MERGED_HOST_IP="192.168.0.1"
-export MERGED_ETCD_IP="${MERGED_HOST_IP}"
+export MERGED_COORDINATOR_IP="${MERGED_HOST_IP}"
 export MERGED_VLLM_PORT=18300
 export MERGED_KV_CONFIG='{"kv_connector":"YuanRongConnector","kv_role":"kv_both"}'
 export MERGED_VLLM_EXTRA_ARGS=()
@@ -73,7 +73,7 @@ export MERGED_VLLM_EXTRA_ARGS=(
 
 # --- [PD Separated Mode - Primary Node] Configuration ---
 export PRIMARY_HOST_IP="192.168.0.1"
-export PRIMARY_ETCD_IP="${PRIMARY_HOST_IP}"
+export PRIMARY_COORDINATOR_IP="${PRIMARY_HOST_IP}"
 export PRIMARY_VLLM_PORT=18300
 export PRIMARY_PROXY_PORT=18500
 export PRIMARY_KV_CONFIG='{"kv_connector":"YuanRongConnector","kv_role":"kv_producer"}'

@@ -69,13 +69,11 @@ pip install output/openyuanrong_datasystem-*.whl
 
 部署前，请确保满足以下必要条件：
 1. 节点准备：须至少在 2 个 已配备 RDMA 硬件并安装相应软件（`rdma-core`）的节点上部署服务端组件。
-2. 集群依赖：openYuanrong datasystem 的集群管理功能依赖于 ETCD，因此需预先搭建并确保一个稳定可用的 ETCD 集群。
-
-ETCD部署命令：
+2. 在 Coordinator 节点启动服务，Worker 使用同一地址加入集群。
 
 ```bash
-etcd --listen-client-urls http://0.0.0.0:2379 \
-     --advertise-client-urls http://0.0.0.0:2379 &
+export coordinator_address="<Coordinator节点IPv4>:31511"
+dscli start -c --coordinator_address "$coordinator_address"
 ```
 
 ::::{tab-set}
@@ -96,7 +94,7 @@ export UCX_LOG_LEVEL=ERROR
 dscli start \
     -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --enable_rdma true \
     --arena_per_tenant 1
 ```
@@ -105,7 +103,7 @@ dscli start \
 - `UCX_LOG_FILE`：指定UCX日志的输出文件路径（例如 `/tmp/ucx.log`）。仅当设置了`UCX_LOG_LEVEL`时生效。日志文件需确保运行用户有写入权限。
 - `UCX_LOG_LEVEL`：设置UCX日志级别，可选值包括`FATAL`、`ERROR`、`WARN`、`INFO`、`DEBUG`、`TRACE`。建议生产环境使用 `ERROR` 或 `WARN`，调试时使用 `DEBUG`或`TRACE`
 - `node_address`：当前节点的通信地址与端口。格式为 `IP:Port`，例如：`192.168.0.1:31501`。
-- `etcd_address`：ETCD集群的访问地址列表。格式为多个 `IP:Port` 的逗号分隔字符串，例如：`192.168.1.100:2379,192.168.1.101:2379,192.168.1.102:2379`。
+- `coordinator_address`：Coordinator集群的访问地址列表。格式为多个 `IP:Port` 的逗号分隔字符串，例如：`192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511`。
 - `arena_per_tenant`：不应超过系统内存资源限制，避免初始化失败，默认值为`1`，在保证功能的前提下提供最快的启动速度
 
 :::
@@ -178,9 +176,9 @@ global:
     # 日志级别，建议生产环境使用ERROR/WARN，调试时可设为DEBUG/TRACE
     ucxLogLevel: "ERROR"
 
-  etcd:
-    # ETCD集群地址
-    etcdAddress: "192.168.1.100:2379,192.168.1.101:2379,192.168.1.102:2379"
+  coordinator:
+    # Coordinator集群地址
+    coordinatorAddress: "192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511"
   
   performance:
     # arena数量不应超过系统内存资源限制，避免初始化失败
@@ -299,7 +297,7 @@ kubectl describe node <node-name> | grep -i huge
 export UCX_TLS=rc_x
 dscli start -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --enable_rdma true \
     --arena_per_tenant 1 \
     --enable_huge_tlb true
@@ -320,9 +318,9 @@ global:
     # 镜像名称
     datasystem: "openyuanrong-datasystem:0.6.0"
   
-  etcd:
-    # ETCD集群地址
-    etcdAddress: "192.168.1.100:2379,192.168.1.101:2379,192.168.1.102:2379"
+  coordinator:
+    # Coordinator集群地址
+    coordinatorAddress: "192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511"
   
   performance:
     # arena数量不应超过系统内存资源限制，避免初始化失败
@@ -355,7 +353,7 @@ dscli start \
     --localalloc \
     -w \
     --worker_address "${node_address}" \
-    --etcd_address "${etcd_address}" \
+    --coordinator_address "${coordinator_address}" \
     --enable_rdma true \
     --arena_per_tenant 1 \
     --enable_huge_tlb true

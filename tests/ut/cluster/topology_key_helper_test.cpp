@@ -43,7 +43,6 @@ TEST(TopologyKeyHelperTest, BuildsClusterScopedKeyspaces)
     DS_ASSERT_OK(TopologyKeyHelper::Create("cluster_a-1.0", keys));
     ASSERT_NE(keys, nullptr);
     EXPECT_EQ(keys->ClusterName(), "cluster_a-1.0");
-    EXPECT_EQ(keys->EtcdMembershipTablePrefix(), "/cluster_a-1.0/datasystem/cluster");
     EXPECT_EQ(keys->RolloutTable(), "/datasystem/cluster_a-1.0/control");
     EXPECT_EQ(ExactPath(keys->TopologyTable(), TopologyKeyHelper::TopologyKey()), "/datasystem/cluster_a-1.0/topology");
 
@@ -74,7 +73,6 @@ TEST(TopologyKeyHelperTest, BuildsUnscopedKeyspacesForEmptyClusterName)
     DS_ASSERT_OK(TopologyKeyHelper::Create("", keys));
     ASSERT_NE(keys, nullptr);
     EXPECT_TRUE(keys->ClusterName().empty());
-    EXPECT_EQ(keys->EtcdMembershipTablePrefix(), "/datasystem/cluster");
     EXPECT_EQ(keys->RolloutTable(), "/datasystem/control");
     EXPECT_EQ(ExactPath(keys->TopologyTable(), TopologyKeyHelper::TopologyKey()), "/datasystem/topology");
 
@@ -99,7 +97,7 @@ TEST(TopologyKeyHelperTest, BuildsUnscopedKeyspacesForEmptyClusterName)
                   + std::string(ASCII_A_SOURCE_ID_HEX) + "/" + taskId);
 }
 
-TEST(TopologyKeyHelperTest, ClassifiesCoordinatorAndEtcdPhysicalKeysWithoutAmbiguity)
+TEST(TopologyKeyHelperTest, ClassifiesCoordinatorPhysicalKeysWithoutAmbiguity)
 {
     std::unique_ptr<TopologyKeyHelper> keys;
     DS_ASSERT_OK(TopologyKeyHelper::Create("watch", keys));
@@ -113,8 +111,6 @@ TEST(TopologyKeyHelperTest, ClassifiesCoordinatorAndEtcdPhysicalKeysWithoutAmbig
               TopologyPhysicalKeyKind::LOCAL_PROBE);
     EXPECT_EQ(keys->ClassifyPhysicalKey(keys->MembershipTable() + "/127.0.0.1:2", localAddress),
               TopologyPhysicalKeyKind::MEMBERSHIP);
-    EXPECT_EQ(keys->ClassifyPhysicalKey(keys->EtcdMembershipTablePrefix() + "/127.0.0.1:2", localAddress),
-              TopologyPhysicalKeyKind::MEMBERSHIP);
     EXPECT_EQ(keys->ClassifyPhysicalKey(
                   keys->MigrateTaskTable() + "/m-e1-0123456789abcdef0123456789abcdef", localAddress),
               TopologyPhysicalKeyKind::MIGRATE_TASK);
@@ -127,8 +123,6 @@ TEST(TopologyKeyHelperTest, ClassifiesCoordinatorAndEtcdPhysicalKeysWithoutAmbig
     EXPECT_EQ(keys->ClassifyPhysicalKey(keys->ProbeTable() + "/127.0.0.1:2", localAddress),
               TopologyPhysicalKeyKind::UNKNOWN);
     EXPECT_EQ(keys->ClassifyPhysicalKey(keys->MembershipTable() + "-other/127.0.0.1:2", localAddress),
-              TopologyPhysicalKeyKind::UNKNOWN);
-    EXPECT_EQ(keys->ClassifyPhysicalKey(keys->EtcdMembershipTablePrefix() + "-other/127.0.0.1:2", localAddress),
               TopologyPhysicalKeyKind::UNKNOWN);
     EXPECT_EQ(keys->ClassifyPhysicalKey(keys->DeleteTaskTable() + "-other/task", localAddress),
               TopologyPhysicalKeyKind::UNKNOWN);

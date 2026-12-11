@@ -118,7 +118,7 @@ Status WorkerOcServiceCreateImpl::AuthenticateCreateRequest(const CreateReqPb &r
 {
     INJECT_POINT("worker.Create.auth");
     CHECK_FAIL_RETURN_STATUS(metadataRouteResolver_ != nullptr, StatusCode::K_NOT_READY,
-                             "ETCD cluster manager is not provided.");
+                             "Metadata route resolver is not ready.");
     Status rc = req.is_routed() ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
                                 : worker::Authenticate(requestAuthenticator_, req, tenantId);
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(rc, "Authenticate failed.");
@@ -422,7 +422,7 @@ Status WorkerOcServiceCreateImpl::MultiCreate(const MultiCreateReqPb &req, Multi
     PerfPoint pointAll(PerfKey::WORKER_MULTI_CREATE_TOTAL);
     PerfPoint point(PerfKey::WORKER_MULTI_CREATE_INPUT_CHECK);
     CHECK_FAIL_RETURN_STATUS(metadataRouteResolver_ != nullptr, StatusCode::K_NOT_READY,
-                             "ETCD cluster manager is not provided.");
+                             "Metadata route resolver is not ready.");
     std::string tenantId;
     Status authRc = req.is_routed() ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
                                     : worker::Authenticate(requestAuthenticator_, req, tenantId);

@@ -78,7 +78,7 @@ if (WITH_TESTS)
         )
         set_property(TEST JavaApiTest.${JAVA_TEST_CLASS} PROPERTY
                     ENVIRONMENT
-                    "LD_LIBRARY_PATH=${CMAKE_INSTALL_PREFIX}/service/lib:${OpenSSL_LIB_PATH}:${gRPC_LIB_PATH}:$ENV{LD_LIBRARY_PATH}")
+                    "LD_LIBRARY_PATH=${CMAKE_INSTALL_PREFIX}/service/lib:${OpenSSL_LIB_PATH}:$ENV{LD_LIBRARY_PATH}")
         set_tests_properties(JavaApiTest.${JAVA_TEST_CLASS} PROPERTIES LABELS "java st level0")
     endforeach()
 endif ()

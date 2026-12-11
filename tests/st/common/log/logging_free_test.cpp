@@ -37,7 +37,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.waitWorkerReady = false;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = DEFAULT_WORKER_NUM;
         opts.workerGflagParams =
@@ -49,7 +49,7 @@ public:
         CommonTest::SetUp();
         DS_ASSERT_OK(Init());
         ASSERT_TRUE(cluster_ != nullptr);
-        DS_ASSERT_OK(cluster_->StartEtcdCluster());
+        DS_ASSERT_OK(cluster_->StartCoordinatorCluster());
         DS_ASSERT_OK(cluster_->StartOBS());
         DS_ASSERT_OK(cluster_->StartWorkers());
         for (size_t i = 0; i < DEFAULT_WORKER_NUM; i++) {

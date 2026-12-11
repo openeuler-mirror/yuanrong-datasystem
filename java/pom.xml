@@ -92,6 +92,10 @@
                             <value>${cmake.build.dir}/src/datasystem/master/master</value>
                         </property>
                         <property>
+                            <name>coordinator.bin</name>
+                            <value>${cmake.build.dir}/src/datasystem/coordinator/datasystem_coordinator</value>
+                        </property>
+                        <property>
                             <name>worker.bin</name>
                             <value>${cmake.build.dir}/src/datasystem/worker/datasystem_worker</value>
                         </property>

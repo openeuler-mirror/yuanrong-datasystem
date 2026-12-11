@@ -21,7 +21,6 @@ set(MASTER_OC_SRCS
 
 set(MASTER_OC_DEPEND_LIBS
         ${TBB_LIBRARY}
-        common_etcd
         common_log
         common_metrics
         common_rpc_zmq

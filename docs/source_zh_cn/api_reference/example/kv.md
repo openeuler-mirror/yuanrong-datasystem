@@ -118,43 +118,6 @@ KV 接口支持 Causal 级别数据读写一致性。
 使用节点亲和性时，需要让 Worker 和客户端都能读取同一套 `host_id` 信息：在 Worker 侧配置
 `host_id_env_name`，并在客户端服务发现配置中设置相同的 `hostIdEnvName`。
 
-#### 通过 ETCD 发现 Worker
-
-使用 `ServiceDiscovery` 从 ETCD 获取可用 Worker。如果 ETCD 启用了用户名和密码鉴权，还需要配置
-`username` 和 `password`。
-
-```cpp
-#include <cstdio>
-#include "datasystem/kv_client.h"
-
-using namespace datasystem;
-
-int main()
-{
-    ServiceDiscoveryOptions sdOpts;
-    sdOpts.etcdAddress = "127.0.0.1:2379";
-    sdOpts.hostIdEnvName = "HOST_ID";
-    sdOpts.affinityPolicy = ServiceAffinityPolicy::PREFERRED_SAME_NODE;
-    sdOpts.username = "etcd_user";
-    sdOpts.password = "etcd_password";
-
-    auto serviceDiscovery = std::make_shared<ServiceDiscovery>(sdOpts);
-    if (!serviceDiscovery->Init().IsOk()) {
-        fprintf(stderr, "ServiceDiscovery Init failed\n");
-        return -1;
-    }
-
-    ConnectOptions connectOptions;
-    connectOptions.serviceDiscovery = serviceDiscovery;
-    auto client = std::make_shared<KVClient>(connectOptions);
-    if (!client->Init().IsOk()) {
-        fprintf(stderr, "Init failed\n");
-        return -1;
-    }
-    return 0;
-}
-```
-
 #### 通过 Coordinator 发现 Worker
 
 使用 `CoordinatorServiceDiscovery` 从 Coordinator 获取可用 Worker。初始化时选择并固定访问一个 Coordinator 地址。

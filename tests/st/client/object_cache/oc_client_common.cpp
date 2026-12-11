@@ -15,7 +15,6 @@
 
 #include "cluster/topology_token_helper.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/protos/cluster_topology.pb.h"
 
@@ -26,30 +25,15 @@ constexpr char HASH_TO_WORKER_KEY_PREFIX[] = "a_key_hash_to_";
 using ClusterTopologyPb = datasystem::ClusterTopologyPb;
 }
 
-void OCClientCommon::GetWorkerUuids(EtcdStore *db, std::unordered_map<HostPort, std::string> &uuidMap)
+void OCClientCommon::GetWorkerUuids(std::unordered_map<HostPort, std::string> &uuidMap)
 {
-    std::string value;
-    DS_ASSERT_OK(db->Get(GetTopologyTableName(), "", value));
     ClusterTopologyPb ring;
-    ring.ParseFromString(value);
+    DS_ASSERT_OK(cluster_->ReadClusterTopology(ring));
     for (auto worker : ring.members()) {
         HostPort workerAddr;
         DS_ASSERT_OK(workerAddr.ParseString(worker.first));
         uuidMap.emplace(std::move(workerAddr), BytesUuidToString(worker.second.id()));
     }
-}
-
-std::unique_ptr<EtcdStore> OCClientCommon::InitTestEtcdInstance(std::string azName)
-{
-    std::string etcdAddress = cluster_->GetEtcdAddrs();
-    FLAGS_etcd_address = etcdAddress;
-    LOG(INFO) << "The etcd address is:" << FLAGS_etcd_address << std::endl;
-    auto db = std::make_unique<EtcdStore>(etcdAddress);
-    if ((db != nullptr) && (db->Init().IsOk())) {
-        // We don't check rc here. If table to drop does not exist, it's fine.
-        (void)RegisterTopologyTables(*db, azName.empty() ? FLAGS_cluster_name : azName);
-    }
-    return db;
 }
 
 void OCClientCommon::SetWorkerHashInjection(const std::vector<uint32_t> &workerIndexes)
@@ -70,7 +54,7 @@ void OCClientCommon::SetWorkerHashInjection(std::initializer_list<uint32_t> work
     SetWorkerHashInjection(std::vector<uint32_t>(workerIndexes));
 }
 
-void OCClientCommon::GetObjectKeysHashToWorker(EtcdStore *, uint32_t workerIndex, size_t objectCount,
+void OCClientCommon::GetObjectKeysHashToWorker(uint32_t workerIndex, size_t objectCount,
                                                std::vector<std::string> &objectKeys)
 {
     ClusterTopologyPb ring;
@@ -97,10 +81,10 @@ void OCClientCommon::GetObjectKeysHashToWorker(EtcdStore *, uint32_t workerIndex
     ASSERT_EQ(objectKeys.size(), objectCount);
 }
 
-std::string OCClientCommon::GetObjectKeyHashToWorker(EtcdStore *db, uint32_t workerIndex)
+std::string OCClientCommon::GetObjectKeyHashToWorker(uint32_t workerIndex)
 {
     std::vector<std::string> objectKeys;
-    GetObjectKeysHashToWorker(db, workerIndex, 1, objectKeys);
+    GetObjectKeysHashToWorker(workerIndex, 1, objectKeys);
     return objectKeys.front();
 }
 }  // namespace st

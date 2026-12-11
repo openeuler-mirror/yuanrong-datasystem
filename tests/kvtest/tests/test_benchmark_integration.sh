@@ -63,7 +63,7 @@ gen_config() {
 {
   "mode": "benchmark",
   "instance_id": 0,
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9000,
   "connect_options": {
     "connect_timeout_ms": 1000,
@@ -94,7 +94,7 @@ gen_config_dual() {
 {
   "mode": "benchmark",
   "instance_id": 0,
-  "etcd_address": "127.0.0.1:2379",
+  "coordinator_address": "127.0.0.1:31511",
   "listen_port": 9000,
   "connect_options": {
     "connect_timeout_ms": 1000,
@@ -326,13 +326,10 @@ if ! $SSH "test -x $REMOTE_DIR/kvtest"; then
     exit 1
 fi
 
-# Check etcd is running
-echo "Checking etcd..."
-$SSH "etcdctl --endpoints 127.0.0.1:2379 endpoint health" 2>/dev/null || {
-    echo "Starting etcd..."
-    $SSH "nohup etcd --data-dir /tmp/etcd-data-bench --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://0.0.0.0:2379 --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://0.0.0.0:2380 --initial-cluster default=http://0.0.0.0:2380 > /dev/null 2>&1 &"
-    sleep 3
-}
+if ! $SSH "bash -c 'true >/dev/tcp/127.0.0.1/31511'" >/dev/null 2>&1; then
+    $SSH "dscli start -c --coordinator_address 127.0.0.1:31511" || exit 1
+    trap '$SSH "dscli stop -c 127.0.0.1:31511"' EXIT
+fi
 
 # Copy SDK libs if needed
 $SSH "test -d $REMOTE_DIR/lib" || {
@@ -347,7 +344,7 @@ echo "[Phase 2] Single Worker Tests (T01-T07, T12)"
 echo "Starting worker on port 31501 (shm=4096MB)..."
 $SSH "dscli stop --worker_address 127.0.0.1:31501" 2>/dev/null || true
 sleep 1
-$SSH "dscli start -w --worker_address 127.0.0.1:31501 --etcd_address 127.0.0.1:2379 --shared_memory_size_mb 4096 -v 0" 2>/dev/null || {
+$SSH "dscli start -w --worker_address 127.0.0.1:31501 --coordinator_address 127.0.0.1:31511 --shared_memory_size_mb 4096 -v 0" 2>/dev/null || {
     echo "WARN: dscli start failed, trying alternative..."
     $SSH "cd /root/tmp/yr/datasystem && python3 -c \"
 from yr.datasystem import KVClient
@@ -364,7 +361,7 @@ for entry in "${SINGLE_TESTS[@]}"; do
         echo "Restarting worker with 100MB for T07..."
         $SSH "dscli stop --worker_address 127.0.0.1:31501" 2>/dev/null || true
         sleep 2
-        $SSH "dscli start -w --worker_address 127.0.0.1:31501 --etcd_address 127.0.0.1:2379 --shared_memory_size_mb 100 -v 0" 2>/dev/null || true
+        $SSH "dscli start -w --worker_address 127.0.0.1:31501 --coordinator_address 127.0.0.1:31511 --shared_memory_size_mb 100 -v 0" 2>/dev/null || true
         sleep 3
     fi
 
@@ -382,11 +379,11 @@ echo ""
 echo "[Phase 3] Dual Worker Tests (T08-T11)"
 
 echo "Starting worker 1 on port 31501..."
-$SSH "dscli start -w --worker_address 127.0.0.1:31501 --etcd_address 127.0.0.1:2379 --shared_memory_size_mb 4096 -v 0" 2>/dev/null || true
+$SSH "dscli start -w --worker_address 127.0.0.1:31501 --coordinator_address 127.0.0.1:31511 --shared_memory_size_mb 4096 -v 0" 2>/dev/null || true
 sleep 2
 
 echo "Starting worker 2 on port 31502..."
-$SSH "dscli start -w --worker_address 127.0.0.1:31502 --etcd_address 127.0.0.1:2379 --shared_memory_size_mb 4096 -v 0" 2>/dev/null || true
+$SSH "dscli start -w --worker_address 127.0.0.1:31502 --coordinator_address 127.0.0.1:31511 --shared_memory_size_mb 4096 -v 0" 2>/dev/null || true
 sleep 3
 
 for entry in "${DUAL_TESTS[@]}"; do

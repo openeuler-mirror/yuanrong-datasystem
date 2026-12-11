@@ -36,7 +36,6 @@
 #include "common.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/metrics/res_metric_collector.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/memory.h"
@@ -50,7 +49,6 @@
 #include "datasystem/kv_client.h"
 #include "datasystem/utils/status.h"
 
-DS_DECLARE_string(etcd_address);
 DS_DECLARE_string(log_dir);
 
 namespace datasystem {
@@ -74,7 +72,7 @@ public:
     {
         opts.numWorkers = 1;
         opts.numOBS = 1;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         std::string hostIp = "127.0.0.1";
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());
         opts.workerConfigs.emplace_back(hostIp, GetFreePort());

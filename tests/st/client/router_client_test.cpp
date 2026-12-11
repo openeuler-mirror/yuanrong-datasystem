@@ -56,7 +56,6 @@ class RouterClientTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numWorkers = TOTAL_WORKER_NUM;
         opts.workerGflagParams = "-node_timeout_s=" + std::to_string(NODE_TIMEOUT_SECOND);

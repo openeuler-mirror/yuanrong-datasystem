@@ -49,7 +49,7 @@ public:
 
     /**
      * @brief Decode one backend payload into a neutral membership value.
-     * @param[in] bytes Serialized Coordinator PB bytes or an ETCD text value.
+     * @param[in] bytes Serialized Coordinator membership protobuf.
      * @param[out] value Decoded neutral membership value.
      * @return K_OK on success; K_INVALID for malformed or unsupported input.
      */

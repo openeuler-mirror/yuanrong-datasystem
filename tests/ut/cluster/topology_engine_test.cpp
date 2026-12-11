@@ -28,7 +28,6 @@
 #include "datasystem/cluster/membership/membership_value_codec.h"
 #include "datasystem/cluster/repository/topology_key_helper.h"
 #include "datasystem/cluster/repository/topology_repository_codec.h"
-#include "datasystem/common/kvstore/etcd/etcd_store.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/util/raii.h"
@@ -60,16 +59,6 @@ public:
                              std::chrono::steady_clock::time_point now)
     {
         engine.RefreshMembershipsIfDue(deadline, now);
-    }
-
-    static Status RouteEtcdMembership(TopologyEngine &engine, CoordinationEvent event)
-    {
-        TopologyControllerRuntime::Options options;
-        options.clusterName = engine.options_.clusterName;
-        options.controller.eventSourceMode = TopologyEventSourceMode::EXTERNAL_ETCD;
-        RETURN_IF_NOT_OK(TopologyControllerRuntime::Create(
-            options, *engine.memberBackend_, *engine.algorithm_, engine.controllerRuntime_));
-        return engine.RouteUnifiedEtcdWatchEvent(std::move(event));
     }
 
     static MembershipEndpointView &Membership(TopologyEngine &engine)
@@ -2304,34 +2293,6 @@ TEST(TopologyEngineTest, ShutdownRejectsConcurrentStartWithoutCorruptingLifecycl
     ingress.ReleaseBind();
     DS_ASSERT_OK(start.get());
     DS_ASSERT_OK(engine->Shutdown(std::chrono::steady_clock::now() + TEST_WAIT));
-}
-
-TEST(TopologyEngineTest, EtcdMembershipCacheFailureStillReachesControllerIngress)
-{
-    testing::FakeCoordinatorServiceProxy proxy;
-    TestWatchIngress ingress;
-    NoopTopologyCallbacks callbacks;
-    auto engine = BuildEngine(proxy, ingress, callbacks, "etcd-membership");
-    ASSERT_NE(engine, nullptr);
-    const auto key = MakeKeys("etcd-membership")->EtcdMembershipTablePrefix() + "/" + LOCAL_ADDRESS;
-    auto &view = TopologyEngineTestPeer::Membership(*engine);
-    DS_ASSERT_OK(view.RefreshMemberships({}, 1));
-    std::string value;
-    DS_ASSERT_OK(MembershipValueCodec::Encode({ 0, MemberLifecycleState::READY, "host-a", {} }, value));
-    auto put = TopologyEngineTestPeer::RouteEtcdMembership(
-        *engine, { CoordinationEventType::PUT, key, value, 0, 2 });
-    EXPECT_EQ(put.GetCode(), K_NOT_READY);
-    std::unordered_map<std::string, std::string> hosts;
-    DS_ASSERT_OK(view.GetHostIds(hosts));
-    EXPECT_EQ(hosts.at(LOCAL_ADDRESS), "host-a");
-    auto malformed = TopologyEngineTestPeer::RouteEtcdMembership(
-        *engine, { CoordinationEventType::PUT, key, "invalid", 0, 3 });
-    EXPECT_EQ(malformed.GetMsg(), put.GetMsg());
-    EXPECT_EQ(malformed.GetCode(), K_NOT_READY);
-    EXPECT_EQ(TopologyEngineTestPeer::RouteEtcdMembership(
-        *engine, { CoordinationEventType::DELETE, key, {}, 0, 4 }).GetCode(), K_NOT_READY);
-    DS_ASSERT_OK(view.GetHostIds(hosts));
-    EXPECT_TRUE(hosts.empty());
 }
 
 TEST(TopologyEngineTest, MembershipRefreshHonorsDeadlineAndWatchOwnership)

@@ -44,7 +44,7 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         const uint32_t numWorkers = 2;
-        opts.numEtcd = 1;
+        opts.numCoordinators = 1;
         opts.numWorkers = numWorkers;
         opts.workerGflagParams = " -shared_memory_size_mb=100 -authorization_enable=true ";
         opts.systemAccessKey = accessKey_;

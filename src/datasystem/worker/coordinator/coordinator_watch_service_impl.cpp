@@ -13,6 +13,7 @@
 
 #include "datasystem/worker/coordinator/coordinator_watch_service_impl.h"
 
+#include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/coordinator/watch_event.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
@@ -125,6 +126,7 @@ Status CoordinatorWatchServiceImpl::HandleEvent(const EventReqPb &req, EventRspP
         CHECK_FAIL_RETURN_STATUS(type == cluster::CoordinationEventType::RESET || !pbEvent.kv().key().empty(),
                                  K_INVALID, "coordinator watch event key is empty");
     }
+    INJECT_POINT("CoordinatorWatchServiceImpl.HandleEvent.beforeDelivery");
     EventHandler eventHandler;
     RETURN_IF_NOT_OK(AcquireEventHandler(eventHandler));
     return DeliverEventBatch(req, eventHandler);

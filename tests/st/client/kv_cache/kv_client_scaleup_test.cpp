@@ -15,7 +15,6 @@
  * Description: Topology-managed worker scale-up test.
  */
 
-#include "datasystem/common/kvstore/etcd/etcd_constants.h"
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/utils/status.h"
 
@@ -42,7 +41,6 @@ public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         opts.waitWorkerReady = false;
-        opts.numEtcd = 0;
         opts.numCoordinators = 1;
         opts.numOBS = 1;
         opts.numWorkers = DEFAULT_WORKER_NUM;

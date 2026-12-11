@@ -118,10 +118,10 @@ TEST_F(ResourceJsonSchemaTest, SingleFieldGroups)
     EXPECT_TRUE(activeClient.recordMask[0]);
     EXPECT_TRUE(activeClient.recordGroup);
 
-    const auto &etcdRate = GetResourceFieldDesc(ResMetricName::ETCD_REQUEST_SUCCESS_RATE);
-    EXPECT_STREQ(etcdRate.groupName, "etcd_request_success_rate");
-    ASSERT_EQ(etcdRate.fieldNames.size(), static_cast<size_t>(1));
-    EXPECT_TRUE(etcdRate.recordGroup);
+    const auto &objectCount = GetResourceFieldDesc(ResMetricName::OBJECT_COUNT);
+    EXPECT_STREQ(objectCount.groupName, "object_count");
+    ASSERT_EQ(objectCount.fieldNames.size(), static_cast<size_t>(1));
+    EXPECT_TRUE(objectCount.recordGroup);
 }
 
 // GetResourceFieldDesc: OC_HIT_NUM has 5 fields all recorded.
