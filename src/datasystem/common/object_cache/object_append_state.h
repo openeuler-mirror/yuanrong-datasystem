@@ -61,7 +61,7 @@ private:
     uint64_t change_ = 0;
 };
 
-// Each method requires the owning object's RLock or WLock. Reaping and marking expiry require WLock.
+// Each method requires the owning object's RLock or WLock. Reaping requires WLock.
 class ObjectAppendState {
 public:
     // The owning object's length outlives this state.
@@ -98,11 +98,6 @@ public:
     Status PublishRecord(const AppendRecordPb &record);
     // Capture the published layout and length under the same lock.
     Status ReadSnapshot(std::vector<AppendRecordPb> &records, uint64_t &size) const;
-    // Master has notified this Worker to expire the object; admitted writes may finish.
-    void MarkExpired();
-    // Whether this object has received a deletion notification from Master.
-    bool IsExpiryNotified() const;
-
     // Check an eviction candidate under WLock, reaping only expired and unclaimed reservations.
     bool CanEvict();
 
@@ -117,7 +112,6 @@ private:
     // A claimed Publish outlives the finite client reservation deadline until Worker commit finishes.
     static constexpr auto PUBLISH_CLAIMED = std::chrono::steady_clock::time_point::max();
     tbb::concurrent_hash_map<uint64_t, AppendReservation> inFlight_;
-    bool expiryNotified_ = false;
     // Set before retiring the reservation so the reaper preserves a potentially registered primary.
     std::atomic<bool> directoryMayExist_{ false };
     std::weak_ptr<ObjectAppendWaiter> waiter_;

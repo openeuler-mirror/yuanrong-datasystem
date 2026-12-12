@@ -244,20 +244,10 @@ Status ObjectAppendState::ReadSnapshot(std::vector<AppendRecordPb> &records, uin
     return Status::OK();
 }
 
-void ObjectAppendState::MarkExpired()
-{
-    expiryNotified_ = true;
-}
-
-bool ObjectAppendState::IsExpiryNotified() const
-{
-    return expiryNotified_;
-}
-
 bool ObjectAppendState::CanEvict()
 {
     RemoveExpiredReservations();
-    return !expiryNotified_ && !HasReservations();
+    return !HasReservations();
 }
 
 std::shared_ptr<ObjectAppendWaiter> ObjectAppendState::GetWaiter()
