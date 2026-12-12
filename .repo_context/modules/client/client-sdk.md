@@ -179,7 +179,30 @@ companion. The source currently implements the following consolidation boundary:
     low-capacity workers. The Master cleans up successfully created warmup objects when their five-second TTL expires.
   - `datasystem` shared library is built from `src/datasystem/client/*` and is the main user-facing client library.
   - Public client entrypoints are the direct `KVClient`, `ObjectClient`, `StreamClient`, and `HeteroClient` classes; callers construct and initialize only the semantics they use.
-  - `ConnectOptions` is the common connection/auth/config carrier for C++ clients.
+  - `ConnectOptions` is the common connection/auth/config carrier for C++ clients. For Object/KV Host traffic,
+    `transportProtocols` lists the allowed network data protocols in priority order. The default is AUTO,
+    represented by an empty list. An omitted or empty list selects `[TCP]` in an SDK
+    built without `USE_URMA` and `[URMA, TCP]` in an SDK built with it, including Mock. Resolve this once in the SDK
+    before freezing the process policy. The registered Worker's URMA flag does not determine this choice.
+    If local URMA initialization fails, AUTO and `[URMA, TCP]` log the cause and use ordinary TCP for Host network
+    traffic until the Client process restarts. Reconnecting or switching Workers must preserve that decision.
+    A Client configured for Direct Pipeline H2D can initialize with TCP or SHM. A direct H2D request requires
+    a working URMA runtime and device. The local Worker pipeline keeps its existing requirements.
+  - For Object/KV Host data, the effective protocol list governs network traffic.
+    Same-host SHM is selected first. If unavailable, normal network selection applies. TCP first skips Client URMA
+    initialization and retains TCP retries even for `[TCP, URMA]`. Use `[URMA]` for strict URMA or `[URMA, TCP]` to
+    permit ordinary TCP after explicit local runtime initialization failure or an empty successful Exchange reply.
+    A timeout, RPC failure or import error preserves the current same-generation mode (initially UNKNOWN).
+    Retry after cooldown to recover UB. Only eligible UB operations may use bounded TCP fallback. SHM unavailability
+    alone does not consume that allowance. If the Client cannot prepare a UB Get receive buffer, AUTO and
+    `[URMA, TCP]` may use the existing TCP payload read path without reserving fallback quota. Strict `[URMA]`
+    returns an error for this preparation failure. This request-level choice leaves the negotiated mode unchanged.
+    The common Object/KV system test helper selects explicit TCP. UB-specific and AUTO tests select their own policy.
+    The first valid effective list is frozen for the Client process. Ordinary TCP requests do not publish a
+    negotiated mode.
+    Append changes paths only before a reservation or publish has started.
+    An Exchange reply without URMA parameters confirms TCP for that endpoint. The actual RPC executor publishes the
+    result, and concurrent waiters reuse it. Ordinary TCP payload authorization still follows the local protocol list.
   - `KVClientConfig::Builder::UrmaLogThresholdUs` sets the startup-only process-wide
     `urma_log_threshold_us` (default 500 microseconds, positive uint32). It uses the existing first-KV-Init
     snapshot and conflict rules, has no environment variable, and cannot be updated through UpdateConfig.
@@ -383,15 +406,11 @@ companion. The source currently implements the following consolidation boundary:
     The bound primary Worker keeps its verified SHM fd-transfer capability in TransportLayer, so local-cache operations
     retain the direct SHM path without inferring locality from the topology hostId map. Worker loss and timeout clear
     the capability; recovery publishes it again only after registration and local SHM resource rebuild complete.
-  - `ObjectClientImpl` constructs its `TransportLayer` before initialization completes even when the initially
-    selected same-host Worker does not advertise URMA. Request-level fallback therefore reuses the published transport
-    object and Routing's full Worker snapshot. This preserves the existing UB sender admission path without adding
-    locking to Set/Get. This
-    eager construction is transport-neutral for a non-URMA initial Worker: `DataPlaneManager` initializes its generic
-    lifecycle without activating the process-local UB runtime. For this compatibility path, later UB activation remains
-    owned by a Worker handshake that advertises UB; client-direct pipeline initialization continues to request UB setup
-    eagerly. The `TransportLayerOptions` default remains UB-eager, so routed clients with local cache disabled retain
-    their existing initialization behavior.
+  - `ObjectClientImpl` constructs its `TransportLayer` before initialization completes. A URMA-first policy requests
+    Client runtime during registration, even when the registered Worker lacks URMA. A primary session with verified
+    SHM can continue after optional Host runtime initialization fails. Bound and routed connections share endpoint mode
+    when their topology incarnation matches and retain their own URMA resource ownership. Worker restarts invalidate
+    the old endpoint state. Direct Pipeline H2D retains its device prerequisites and requires URMA first.
   - Timed-out UB writes retain the transport Event, whose late-completion context holds only a weak reference to that
     originating TransportLayer's sender state; the foreground waiter is detached at timeout. If a
     status-4 CQE arrives later, it requests the same process-local port query and releases the retained Event. The

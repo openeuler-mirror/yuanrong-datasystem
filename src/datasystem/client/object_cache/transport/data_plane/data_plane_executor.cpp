@@ -26,6 +26,7 @@
 #include "datasystem/client/object_cache/transport/object_read/object_read_types.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/status_helper.h"
 
@@ -135,9 +136,9 @@ DataPlaneExecutor::AttemptResult DataPlaneExecutor::ExecuteAttempt(const HostPor
     const auto connectionBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
                                                      : recorder->StartPhase();
     Status status = locationTopologyVersion == 0
-                        ? manager_->GetOrCreate(workerAddr, plan.hint, transporter, recorder)
+                        ? manager_->GetOrCreate(workerAddr, plan.hint, transporter, recorder, plan.ubReadAdmitted)
                         : manager_->GetOrCreateForDataLocation(workerAddr, plan.hint, locationTopologyVersion,
-                                                               transporter, recorder);
+                                                               transporter, recorder, plan.ubReadAdmitted);
     if (recorder != nullptr) {
         recorder->RecordPhase(plan.connectionPhase, connectionBegin, TransportLatencyThreshold::PROCESS);
     }
@@ -153,6 +154,12 @@ DataPlaneExecutor::AttemptResult DataPlaneExecutor::ExecuteAttempt(const HostPor
             << ", attempt: " << plan.attempt;
     const auto transferBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
                                                    : recorder->StartPhase();
+    if (transporter->Kind() == AccessTransportKind::UB) {
+        status = CheckClientLocalUbPortHealth();
+        if (status.IsError()) {
+            return { std::move(status), std::move(transporter) };
+        }
+    }
     status = operation(*transporter);
     if (recorder != nullptr) {
         recorder->RecordPhase(plan.transferPhase, transferBegin, TransportLatencyThreshold::RPC);
@@ -172,7 +179,7 @@ Status DataPlaneExecutor::ExecuteFallbacks(const HostPort &workerAddr, const Ope
         SLOW_LOG(WARNING) << "[TransportGet][DataPlane] Fall back transport, worker: " << workerAddr.ToString()
             << ", transport: " << TransportHintName(hint);
         const bool ubFallback = hint == TransportHint::UB_CANDIDATE;
-        const AttemptPlan plan{ hint, attempt,
+        const AttemptPlan plan{ hint, attempt, false,
                                 ubFallback ? "ub_fallback_connection" : "tcp_fallback_connection",
                                 ubFallback ? "ub_fallback_transfer" : "tcp_fallback_transfer" };
         AttemptResult result = ExecuteAttempt(workerAddr, operation, plan, locationTopologyVersion, recorder);
@@ -181,7 +188,9 @@ Status DataPlaneExecutor::ExecuteFallbacks(const HostPort &workerAddr, const Ope
             LogDataPlaneOperation(workerAddr, hint, attempt, status, false);
             return status;
         }
-        const bool hasNext = ubFallback && IsUbFallbackError(status) && std::next(iter) != fallbackHints.end();
+        const bool attemptedTcp = result.transporter != nullptr && result.transporter->Kind() == AccessTransportKind::TCP;
+        const bool hasNext = ubFallback && !attemptedTcp && IsUbFallbackError(status)
+                             && std::next(iter) != fallbackHints.end();
         LogDataPlaneOperation(workerAddr, hint, attempt, status, !hasNext);
         if (!hasNext) {
             return status;
@@ -196,23 +205,25 @@ Status DataPlaneExecutor::Execute(const HostPort &workerAddr, const Operation &o
     RETURN_RUNTIME_ERROR_IF_NULL(advisor_);
     RETURN_RUNTIME_ERROR_IF_NULL(manager_);
     const auto hint = manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr));
-    return ExecuteImpl(workerAddr, 0, hint, operation, traceEnabled);
+    return ExecuteImpl(workerAddr, 0, hint, operation, traceEnabled, false);
 }
 
 Status DataPlaneExecutor::ExecuteForDataLocation(const HostPort &workerAddr, uint64_t locationTopologyVersion,
                                                  const Operation &operation, bool traceEnabled,
-                                                 std::optional<TransportHint> transportHint)
+                                                 std::optional<TransportHint> transportHint,
+                                                 bool ubReadAdmitted)
 {
     if (!transportHint.has_value()) {
         RETURN_RUNTIME_ERROR_IF_NULL(advisor_);
         RETURN_RUNTIME_ERROR_IF_NULL(manager_);
         transportHint = manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr));
     }
-    return ExecuteImpl(workerAddr, locationTopologyVersion, *transportHint, operation, traceEnabled);
+    return ExecuteImpl(workerAddr, locationTopologyVersion, *transportHint, operation, traceEnabled, ubReadAdmitted);
 }
 
 Status DataPlaneExecutor::ExecuteImpl(const HostPort &workerAddr, uint64_t locationTopologyVersion,
-                                      TransportHint hint, const Operation &operation, bool traceEnabled)
+                                      TransportHint hint, const Operation &operation, bool traceEnabled,
+                                      bool ubReadAdmitted)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(manager_);
     CHECK_FAIL_RETURN_STATUS(static_cast<bool>(operation), K_INVALID, "Data-plane operation is empty");
@@ -221,7 +232,7 @@ Status DataPlaneExecutor::ExecuteImpl(const HostPort &workerAddr, uint64_t locat
     if (traceEnabled) {
         phaseRecorder = &recorder.emplace(workerAddr);
     }
-    const AttemptPlan initialAttempt{ hint, INITIAL_ATTEMPT, "connection_acquire", "data_transfer" };
+    const AttemptPlan initialAttempt{ hint, INITIAL_ATTEMPT, ubReadAdmitted, "connection_acquire", "data_transfer" };
     AttemptResult result = ExecuteAttempt(workerAddr, operation, initialAttempt, locationTopologyVersion,
                                           phaseRecorder);
     if (hint == TransportHint::SHM_CANDIDATE && IsShmFallbackError(result.status)) {
@@ -252,7 +263,8 @@ Status DataPlaneExecutor::ExecuteImpl(const HostPort &workerAddr, uint64_t locat
     if (phaseRecorder != nullptr) {
         phaseRecorder->RecordPhase("retry_prepare", prepareBegin, TransportLatencyThreshold::PROCESS);
     }
-    const AttemptPlan retryAttempt{ retryHint, REBUILD_ATTEMPT, "connection_rebuild", "retry_data_transfer" };
+    const AttemptPlan retryAttempt{ retryHint, REBUILD_ATTEMPT, ubReadAdmitted,
+                                    "connection_rebuild", "retry_data_transfer" };
     AttemptResult retryResult = ExecuteAttempt(workerAddr, operation, retryAttempt, locationTopologyVersion,
                                                phaseRecorder);
     LogDataPlaneOperation(workerAddr, retryHint, REBUILD_ATTEMPT, retryResult.status, true);

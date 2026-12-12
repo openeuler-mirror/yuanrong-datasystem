@@ -33,7 +33,6 @@
 #include "common_distributed_ext.h"
 #include "datasystem/client/object_cache/transport/rpc/worker_rpc_client.h"
 #include "datasystem/common/ak_sk/signature.h"
-#include "datasystem/common/flags/flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
@@ -43,8 +42,6 @@
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/kv_client.h"
-
-DS_DECLARE_bool(enable_urma);
 
 namespace datasystem::st {
 namespace {
@@ -67,6 +64,11 @@ class KVClientAppendUbTest : public OCClientCommon {
 protected:
     explicit KVClientAppendUbTest(bool enableFallback = false) : enableFallback_(enableFallback)
     {
+    }
+
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+        options.transportProtocols = { ClientTransportProtocol::URMA };
     }
 
     Status Init() override
@@ -100,8 +102,6 @@ protected:
 
     void SetUp() override
     {
-        oldUrma_ = FLAGS_enable_urma;
-        FLAGS_enable_urma = true;
         const auto mockPath = "/tmp/ds_urma_append_" + std::to_string(getpid());
         ASSERT_EQ(setenv(MOCK_PATH_ENV, mockPath.c_str(), 1), 0);
         DS_ASSERT_OK(inject::Set(SKIP_WARMUP, "call()"));
@@ -118,7 +118,6 @@ protected:
         (void)inject::Clear(WRITE_ERROR);
         (void)unsetenv(GET_BUFFER_ENV);
         (void)unsetenv(MOCK_PATH_ENV);
-        FLAGS_enable_urma = oldUrma_;
     }
 
     void NewClient(std::unique_ptr<KVClient> &client, const char *receiveSize,
@@ -252,7 +251,6 @@ protected:
 
 private:
     const bool enableFallback_;
-    bool oldUrma_ = false;
 };
 
 TEST_F(KVClientAppendUbTest, BinaryAppendAndLocalQagInline)

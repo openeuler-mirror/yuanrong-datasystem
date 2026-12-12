@@ -32,7 +32,7 @@ namespace datasystem {
 namespace client {
 
 Status ValidateMSetRequest(const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
-                           const TransportSetParam &param)
+                           const TransportSetParam &param, MSetAllocation &allocation)
 {
     CHECK_FAIL_RETURN_STATUS(!buffers.empty(), K_INVALID, "MSet buffer list must not be empty");
     CHECK_FAIL_RETURN_STATUS(Validator::IsBatchSizeUnderLimit(buffers.size()), K_INVALID,
@@ -40,6 +40,7 @@ Status ValidateMSetRequest(const std::vector<std::shared_ptr<ObjectBuffer>> &buf
     CHECK_FAIL_RETURN_STATUS(param.nestedKeys.empty() && !param.keep, K_NOT_SUPPORTED,
                              "MSet does not support nested keys or keep");
 
+    allocation = {};
     const ObjectBufferInfo *first = nullptr;
     std::unordered_set<std::string> uniqueKeys;
     uniqueKeys.reserve(buffers.size());
@@ -51,6 +52,8 @@ Status ValidateMSetRequest(const std::vector<std::shared_ptr<ObjectBuffer>> &buf
         CHECK_FAIL_RETURN_STATUS(info.pointer != nullptr, K_INVALID, "MSet buffer data pointer is null");
         CHECK_FAIL_RETURN_STATUS(uniqueKeys.emplace(info.objectKey).second, K_INVALID,
                                  "MSet object keys must be unique");
+        allocation.allTcp = allocation.allTcp && info.tcpWriteAllocation;
+        allocation.allUb = allocation.allUb && info.ubUrmaDataInfo != nullptr;
         if (first == nullptr) {
             first = &info;
             continue;

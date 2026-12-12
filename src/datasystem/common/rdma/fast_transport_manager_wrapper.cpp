@@ -114,7 +114,7 @@ HostPort GetClientFastTransportLocalAddr()
     return HostPort(podIp, 0);
 }
 
-Status InitializeFastTransportManager(const HostPort &hostport)
+static Status InitializeUrmaRuntime(const HostPort &hostport)
 {
     (void)hostport;
     INJECT_POINT("FastTransportManager.Initialize", [](int delayMs) {
@@ -126,10 +126,38 @@ Status InitializeFastTransportManager(const HostPort &hostport)
         auto &manager = UrmaManager::Instance();
         RETURN_IF_NOT_OK(manager.Init(hostport));
         RETURN_IF_NOT_OK(manager.InitClientPortHealthMonitor());
-        PublishClientUrmaRuntimeReady();
+        PublishClientUrmaInitResult();
     }
 #endif
+    return Status::OK();
+}
 
+Status InitializeFastTransportManager(const HostPort &hostport)
+{
+    RETURN_IF_NOT_OK(InitializeUrmaRuntime(hostport));
+    return InitializeUcpRuntime();
+}
+
+Status InitializeClientUrmaRuntime()
+{
+    // Registration and routed traffic share one local result across all Worker generations.
+    static const Status result = [] {
+#ifdef USE_URMA
+        auto rc = InitializeUrmaRuntime(GetClientFastTransportLocalAddr());
+#else
+        RequestClientUrmaRuntime();
+        Status rc(K_NOT_SUPPORTED, "Client built without URMA support");
+#endif
+        if (rc.IsError()) {
+            PublishClientUrmaInitResult(false);
+        }
+        return rc;
+    }();
+    return result;
+}
+
+Status InitializeUcpRuntime()
+{
 #ifdef USE_RDMA
     if (UcpManager::IsUcpEnabled()) {
         RETURN_IF_NOT_OK(UcpManager::Instance().Init());
@@ -280,12 +308,12 @@ Status UrmaWritePayload(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localS
         *failure = {};
     }
 #ifdef USE_URMA
-    RETURN_IF_NOT_OK(UrmaManager::Instance().UrmaWritePayload(urmaInfo, localSegAddress, localSegSize,
-                                                              localObjectAddress, readOffset, readSize, metaDataSize,
-                                                              srcChipId, dstChipId, blocking, eventKeys, waiter,
-                                                              failure, std::move(lateCompletionContext)));
+    return UrmaManager::Instance().UrmaWritePayload(urmaInfo, localSegAddress, localSegSize, localObjectAddress,
+                                                    readOffset, readSize, metaDataSize, srcChipId, dstChipId, blocking,
+                                                    eventKeys, waiter, failure, std::move(lateCompletionContext));
+#else
+    RETURN_STATUS(K_NOT_SUPPORTED, "URMA write is unavailable in this build");
 #endif
-    return Status::OK();
 }
 
 Status AcquireUrmaSendLane(const UrmaRemoteAddrPb &urmaInfo, std::shared_ptr<UrmaSendLaneLease> &laneLease)

@@ -1089,7 +1089,11 @@ void WorkerOCServer::CreateRebalanceExecutor(
                                              objCacheClientWorkerSvc_->GetUbAdmission(),
                                              objectTable,
                                              evictionManager,
-                                             objCacheClientWorkerSvc_->GetWorkerMasterApiManager() };
+                                             objCacheClientWorkerSvc_->GetWorkerMasterApiManager(),
+                                             [this](const HostPort &peer, bool &useUrma) {
+                                                 return objCacheClientWorkerSvc_->ResolveMigrationPeerUrma(peer,
+                                                                                                          useUrma);
+                                             } };
     rebalanceExecutor_ = std::make_unique<RebalanceExecutor>(std::move(rebalanceConfig));
     RegisterEvictionPolicyUpdateHandler(evictionManager);
     RegisterEvictionPolicyReportHook(evictionManager);
@@ -1736,6 +1740,11 @@ Status WorkerOCServer::ConstructTopologyRuntime()
         // Local backend isolation starts at the first positive peer observation, so it owns the full dead timeout.
         .SetLocalIsolationTimeout(std::chrono::seconds(FLAGS_node_dead_timeout_s))
         .SetMembershipRestartHandler(membershipRestartHandler)
+        .SetMemberRetiredHandler([this](const HostPort &peer, const std::string &memberId) {
+            if (objCacheClientWorkerSvc_ != nullptr) {
+                objCacheClientWorkerSvc_->RetirePeerTransport(peer, memberId);
+            }
+        })
         .SetSnapshotPublishedHandler([this](std::shared_ptr<const cluster::TopologySnapshot> snapshot) {
             if (objCacheClientWorkerSvc_ != nullptr) {
                 LOG_IF_ERROR(objCacheClientWorkerSvc_->GiveUpReconciliation(),
@@ -2124,6 +2133,7 @@ Status WorkerOCServer::StopTopologyRuntime(std::chrono::steady_clock::time_point
 
 Status WorkerOCServer::Init()
 {
+    SetWorkerTransportRole();
     SetUnhealthy();
     RETURN_IF_NOT_OK(ResetWorkerProbe());
     ImmutableStringPool::Instance().Init();

@@ -32,6 +32,7 @@
 #include "datasystem/client/object_cache/transport/rpc/set_request_builder.h"
 #include "datasystem/client/object_cache/transport/rpc/worker_rpc_client.h"
 #include "datasystem/client/object_cache/transport/object_buffer_internal.h"
+#include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/metrics/kv_metrics.h"
@@ -226,6 +227,10 @@ public:
         // did not meet the shm threshold), fall back to a local payload buffer published inline (TCP) —
         // there is no region to mmap. This preserves the legacy placeholder semantics for the no-fd case.
         if (createRsp.store_fd() <= 0) {
+            if (HasClientTransportPolicy()) {
+                ReleaseAllocation(createRsp.shm_id(), param.requestContext, "Create did not return a SHM region");
+                RETURN_STATUS(K_NOT_SUPPORTED, "Worker did not allocate a SHM write region");
+            }
             Status localRc = BuildLocalBuffer(workerAddr, key, size, param, workerVersion, buffer);
             if (localRc.IsError()) {
                 ReleaseAllocation(createRsp.shm_id(), param.requestContext,
@@ -307,14 +312,12 @@ public:
         }
         PublishReqPb pubReq;
         RETURN_IF_NOT_OK(BuildSetRequest(info, param, pubReq));
-        // If pointer is from shm mmap, data is already visible to worker — send empty payload.
-        // Otherwise (fallback), send data inline through the RPC.
         std::vector<MemView> payloads;
-        if (info.pointer != nullptr && info.mmapEntry != nullptr) {
-            // Data already in shared memory, worker can see it directly. Send metadata-only publish.
-        } else {
-            MemView payload(info.pointer + info.metadataSize, info.dataSize);
-            payloads = { payload };
+        if (info.pointer == nullptr || info.mmapEntry == nullptr) {
+            CHECK_FAIL_RETURN_STATUS(!HasClientTransportPolicy() || !ShouldTryClientUrma(), K_NOT_SUPPORTED,
+                                     "SHM write has no mapped allocation");
+            RETURN_RUNTIME_ERROR_IF_NULL(info.pointer);
+            payloads.emplace_back(info.pointer + info.metadataSize, info.dataSize);
         }
         uint32_t workerVersion = 0;
         if (result != nullptr) {
@@ -362,6 +365,12 @@ public:
                                "MCreate allocations after response count mismatch");
             RETURN_STATUS(K_RUNTIME_ERROR, "ShmTransporter MCreate response count does not match request count");
         }
+        if (HasClientTransportPolicy()
+            && std::any_of(multiRsp.results().begin(), multiRsp.results().end(),
+                           [](const auto &result) { return result.store_fd() <= 0; })) {
+            ReleaseAllocations(multiRsp, param.requestContext, "MCreate did not return SHM write regions");
+            RETURN_STATUS(K_NOT_SUPPORTED, "Worker did not allocate all SHM write regions");
+        }
         // Only acquire the fd-passing session if at least one result carries an shm region (store_fd > 0);
         // an all-store_fd<=0 MCreate (e.g. inline/small objects) needs no session.
         std::shared_ptr<ShmSession> session;
@@ -387,7 +396,10 @@ public:
             if (info.receiveBufferOwner != nullptr) {
                 RETURN_IF_NOT_OK(info.receiveBufferOwner->CheckAlive());
             }
-            tcpPayload.push_back(info.mmapEntry == nullptr);
+            const bool inlinePayload = info.mmapEntry == nullptr;
+            CHECK_FAIL_RETURN_STATUS(!inlinePayload || !HasClientTransportPolicy() || !ShouldTryClientUrma(),
+                                     K_NOT_SUPPORTED, "SHM write has no mapped allocation");
+            tcpPayload.push_back(inlinePayload);
         }
         int64_t zeroCopyCount = 0;
         for (bool isPayload : tcpPayload) {

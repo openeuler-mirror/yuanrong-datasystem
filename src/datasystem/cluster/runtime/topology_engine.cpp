@@ -172,6 +172,7 @@ struct TopologyEngine::Builder::Config {
     std::function<void()> membershipRejoinCompletedHandler;
     std::function<Status(const std::map<std::string, int64_t> &, RestartEffectMode)> membershipRestartHandler;
     std::function<void(std::shared_ptr<const TopologySnapshot>)> snapshotPublishedHandler;
+    std::function<void(const HostPort &, const std::string &)> memberRetiredHandler;
     std::chrono::seconds nodeDeadTimeout{ TopologyControllerOptions{}.nodeDeadTimeout };
     std::chrono::seconds coordinatorReadyTimeout{ DEFAULT_COORDINATOR_READY_TIMEOUT };
     std::chrono::seconds localIsolationTimeout{ TopologyControllerOptions{}.nodeDeadTimeout };
@@ -291,6 +292,15 @@ TopologyEngine::Builder &TopologyEngine::Builder::SetSnapshotPublishedHandler(
 {
     if (config_ != nullptr) {
         config_->snapshotPublishedHandler = std::move(handler);
+    }
+    return *this;
+}
+
+TopologyEngine::Builder &TopologyEngine::Builder::SetMemberRetiredHandler(
+    std::function<void(const HostPort &, const std::string &)> handler)
+{
+    if (config_ != nullptr) {
+        config_->memberRetiredHandler = std::move(handler);
     }
     return *this;
 }
@@ -425,6 +435,7 @@ TopologyEngine::RuntimeOptions TopologyEngine::ConsumeRuntimeOptions(Builder::Co
     options.availabilityHandler = std::move(config.availabilityHandler);
     options.membershipRejoinCompletedHandler = std::move(config.membershipRejoinCompletedHandler);
     options.snapshotPublishedHandler = std::move(config.snapshotPublishedHandler);
+    options.memberRetiredHandler = std::move(config.memberRetiredHandler);
     return options;
 }
 
@@ -1316,6 +1327,9 @@ Status TopologyEngine::FinalizeTopologyPublication(std::shared_ptr<const Topolog
                     // Scope the cleanup to the departing member id so a replacement incarnation
                     // that already armed fresh evidence at the same address keeps it.
                     memberBackend_->DiscardPeerRpcFailure(target, oldMember.identity.id);
+                    if (options_.memberRetiredHandler != nullptr) {
+                        options_.memberRetiredHandler(target, oldMember.identity.id);
+                    }
                 }
             }
         }

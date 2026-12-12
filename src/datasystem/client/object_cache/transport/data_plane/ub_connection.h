@@ -19,6 +19,7 @@
 #define DATASYSTEM_CLIENT_TRANSPORT_UB_CONNECTION_H
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 #include "datasystem/client/object_cache/transport/data_plane/i_data_plane_connection.h"
@@ -46,7 +47,8 @@ public:
      * @param[in] recorder Optional request-scoped phase recorder.
      * @return K_OK when the connection is ready; the error code otherwise.
      */
-    Status Establish(const HostPort &workerAddr, TransportPhaseLatencyRecorder *recorder);
+    Status Establish(const HostPort &workerAddr, TransportPhaseLatencyRecorder *recorder,
+                     const std::function<bool()> &isCurrent = {});
 
     bool IsAlive() const override;
     virtual bool SupportsPayloadOnlyClientBatchGet() const;
@@ -57,7 +59,7 @@ public:
     void Teardown() override;
 
 private:
-    Status EstablishUrma(TransportPhaseLatencyRecorder *recorder);
+    Status EstablishUrma(TransportPhaseLatencyRecorder *recorder, const std::function<bool()> &isCurrent);
 
     HostPort workerAddr_;
     std::shared_ptr<WorkerRpcClient> rpcClient_;

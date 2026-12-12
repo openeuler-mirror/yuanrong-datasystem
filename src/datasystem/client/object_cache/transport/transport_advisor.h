@@ -46,7 +46,7 @@ public:
     /**
      * @brief Return the ordered fallback transports for an initial candidate.
      * @param[in] initial Initial transport hint.
-     * @return UB then TCP for a same-host SHM candidate when URMA is enabled; otherwise TCP only.
+     * @return Network candidates after SHM failure. URMA-first policies negotiate TCP through Exchange.
      */
     std::vector<TransportHint> GetFallbackHints(TransportHint initial) const;
 

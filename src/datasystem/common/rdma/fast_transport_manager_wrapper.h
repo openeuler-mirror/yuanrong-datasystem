@@ -85,6 +85,8 @@ HostPort GetClientFastTransportLocalAddr();
  * @return Status of the call.
  */
 Status InitializeFastTransportManager(const HostPort &hostport = HostPort());
+Status InitializeClientUrmaRuntime();
+Status InitializeUcpRuntime();
 
 /** @brief Reject client Host data APIs only when every local UB port is confirmed BAD. */
 Status CheckClientLocalUbPortHealth();

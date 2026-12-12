@@ -159,7 +159,7 @@ Status WorkerOcServiceCreateImpl::Create(const CreateReqPb &req, CreateRspPb &re
         rc = appendService_->Create(req, tenantId, creatingAllocations_, resp);
     } else {
         rc = CreateImpl(tenantId, ClientKey::Intern(req.client_id()), req.object_key(), req.data_size(),
-                        req.request_timeout(), req.allocation_id(), resp);
+                        req.request_timeout(), req.allocation_id(), req.is_routed(), resp);
     }
     const auto totalUs = static_cast<uint64_t>(timer.ElapsedMicroSecond());
     FinalizeWorkerLatencyTrace(LatencyTickKey::WORKER_CREATE_END, config, traceEnabled, totalUs, true, resp);
@@ -175,7 +175,7 @@ Status WorkerOcServiceCreateImpl::Create(const CreateReqPb &req, CreateRspPb &re
 
 Status WorkerOcServiceCreateImpl::CreateImpl(const std::string &tenantId, const ClientKey &clientId,
                                              const std::string &rawObjectKey, size_t dataSize,
-                                             int64_t requestTimeoutMs, const std::string &allocationId,
+                                             int64_t requestTimeoutMs, const std::string &allocationId, bool routed,
                                              CreateRspPb &resp)
 {
     auto objectKey = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, rawObjectKey);
@@ -195,7 +195,8 @@ Status WorkerOcServiceCreateImpl::CreateImpl(const std::string &tenantId, const 
         "worker allocate memory failed");
 
     shmUnit->id = shmId;
-    RETURN_IF_NOT_OK(FillCreateResponse(localAddress_, clientId, shmUnit, metadataSize, resp));
+    RETURN_IF_NOT_OK(FillCreateResponse(localAddress_, clientId, shmUnit, metadataSize, resp,
+                                       routed ? std::optional<bool>(false) : std::nullopt));
     bool reclaimable = !ClientShmEnabled(clientId);
     INJECT_POINT_NO_RETURN("worker.Create.reclaimable", [&reclaimable](bool value) { reclaimable = value; });
 #ifdef WITH_TESTS
@@ -313,7 +314,8 @@ Status WorkerOcServiceCreateImpl::FillMultiCreateShmUnits(
             subRsp[index].set_hixl_endpoint_index(targetIndex);
             subRsp[index].set_shm_id(unit.GetId());
         } else {
-            results[index] = FillCreateResponse(localAddress_, clientId, shmUnits[index], metadataSize, subRsp[index]);
+            results[index] = FillCreateResponse(localAddress_, clientId, shmUnits[index], metadataSize, subRsp[index],
+                                                req.is_routed() ? std::optional<bool>(false) : std::nullopt);
         }
         if (results[index].IsError()) {
             shmUnits[index].reset();

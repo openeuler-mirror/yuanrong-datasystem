@@ -141,6 +141,23 @@ public:
     ~IClientWorkerApi() = default;
     using IClientWorkerCommonApi::ClientGetRequestTimeout;
 
+    virtual Status PrepareNetworkTransport()
+    {
+        return Status::OK();
+    }
+
+    Status PrepareGetTransport(bool &useUb)
+    {
+        useUb = false;
+        RETURN_OK_IF_TRUE(IsShmEnable());
+        useUb = CanUseUbDataPlane();
+        if (!useUb && IsUrmaEnabled()) {
+            RETURN_IF_NOT_OK(PrepareNetworkTransport());
+            useUb = CanUseUbDataPlane();
+        }
+        return Status::OK();
+    }
+
     virtual std::shared_ptr<IClientWorkerApi> CloneWith(
         HostPort hostPort, HeartbeatType heartbeatType = HeartbeatType::RPC_HEARTBEAT,
         SensitiveValue token = "", Signature *signature = nullptr, std::string tenantId = "") const = 0;
@@ -359,14 +376,17 @@ public:
     /**
      * @brief Create multiple objects in the store-server.
      * @param[in]  skipCheckExistence Whether skip existence check.
-     * @param[out] createParams The params for create operation.
+     * @param[in,out] createParams The params for create operation.
+     * @param[in] canUseShm Whether the batch meets the SHM allocation threshold.
      * @param[out] version Object version.
      * @param[out] exists The Key exist list.
      * @param[out] useShmTransfer Transfer by shm.
+     * @param[out] unused Optional batch of unused allocation ids for asynchronous release.
      * @return K_OK on success; the error code otherwise.
      */
-    virtual Status MultiCreate(bool skipCheckExistence, std::vector<MultiCreateParam> &createParams, uint32_t &version,
-                               std::vector<bool> &exists, bool &useShmTransfer) = 0;
+    virtual Status MultiCreate(bool skipCheckExistence, std::vector<MultiCreateParam> &createParams,
+                               bool canUseShm, uint32_t &version, std::vector<bool> &exists,
+                               bool &useShmTransfer, std::vector<ShmKey> *unused = nullptr) = 0;
 
     /**
      * @brief Worker health check.

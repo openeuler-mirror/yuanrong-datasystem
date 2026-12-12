@@ -44,6 +44,8 @@
 #include "datasystem/worker/object_cache/worker_request_manager.h"
 #include "datasystem/worker/object_cache/worker_worker_transport_api.h"
 
+#include "datasystem/cluster/model/topology_snapshot.h"
+
 namespace datasystem {
 class PerfPoint;
 
@@ -251,13 +253,22 @@ public:
      * @param[out] failure Optional raw provider/CQE failure details.
      * @return K_OK only after the probe CQE succeeds.
      */
+    Status ResolvePeerUrma(const HostPort &peer, bool &useUrma);
+    void ObserveInboundPeerTransport(const HostPort &peer,
+                                     const std::shared_ptr<const cluster::TopologySnapshot> &topology,
+                                     TransportMode mode);
+    void RetirePeerTransport(const HostPort &peer, const std::string &memberId);
     Status ProbeUbConnectionToPeer(const HostPort &peerAddr, UrmaWriteFailure *failure = nullptr);
 
     Status QueryPeerUbPortHealth(const HostPort &peerAddr, const std::string &expectedIncarnation,
                                  int32_t timeoutMs, UbHealthSummary &summary);
 
 private:
-    using TbbTransportStubTable = tbb::concurrent_hash_map<std::string, std::shared_ptr<WorkerRemoteWorkerTransApi>>;
+    struct PeerTransportEntry {
+        std::shared_ptr<WorkerRemoteWorkerTransApi> api;
+        std::weak_ptr<const cluster::TopologySnapshot> topology;
+    };
+    using TbbTransportStubTable = tbb::concurrent_hash_map<std::string, PeerTransportEntry>;
 
     struct QueryMetadataFromMasterResult {
         std::vector<master::QueryMetaInfoPb> queryMetas;
@@ -1184,7 +1195,7 @@ private:
                                   NotifyRemoteGetRspPb &rsp);
 
     Status CheckRemoteReadAdmission(const std::string &address, ReadTransportFallback fallback,
-                                    bool &useFastTransport) const;
+                                    bool &useFastTransport);
 
     void ReportRemoteReadOutcome(const std::string &address, const Status &status,
                                  const std::string &learnedFrom) const;
@@ -1221,7 +1232,8 @@ private:
 
     std::unique_ptr<AsyncUpdateLocationManager> asyncUpdateLocationManager_{ nullptr };
 
-    TbbTransportStubTable tarnsportApiTable_;
+    Status GetPeerTransportApi(const HostPort &peer, std::shared_ptr<WorkerRemoteWorkerTransApi> &api);
+    TbbTransportStubTable transportApiTable_;
 };
 
 }  // namespace object_cache

@@ -33,6 +33,7 @@
 
 #include <tbb/concurrent_hash_map.h>
 
+#include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/client/mmap_manager/host_memory_pin_manager.h"
 #include "datasystem/client/object_cache/transport/data_plane/i_data_transporter.h"
 #include "datasystem/client/object_cache/transport/data_plane/shm_transporter.h"
@@ -125,23 +126,31 @@ public:
     /** @brief Initialize manager lifecycle and, when requested, process-level UB resources. */
     Status Init();
 
+    void SetBoundApi(const HostPort &worker, std::weak_ptr<EndpointTransportStateSource> api)
+    {
+        boundTransportWorker_ = worker;
+        boundApi_ = std::move(api);
+    }
+
     /**
      * @brief Get or lazily create a transporter for the worker.
      * @param[in] workerAddr Target worker address.
      * @param[in] hint Transport suggestion from the advisor.
      * @param[out] out The cached or newly built transporter.
      * @param[in] recorder Optional request-scoped phase recorder.
+     * @param[in] ubReadAdmitted True only while the caller holds quota for a denied UB read.
      * @return K_OK when out is ready, or the error code.
      */
     Status GetOrCreate(const HostPort &workerAddr, TransportHint hint, std::shared_ptr<IDataTransporter> &out,
-                       TransportPhaseLatencyRecorder *recorder = nullptr);
+                       TransportPhaseLatencyRecorder *recorder = nullptr, bool ubReadAdmitted = false);
 
     // Resolve automatic selection only; explicit fallback hints must bypass this method.
     TransportHint ResolveTransportHint(const HostPort &workerAddr, TransportHint topologyHint) const;
 
     Status GetOrCreateForDataLocation(const HostPort &workerAddr, TransportHint hint, uint64_t locationTopologyVersion,
                                       std::shared_ptr<IDataTransporter> &out,
-                                      TransportPhaseLatencyRecorder *recorder = nullptr);
+                                      TransportPhaseLatencyRecorder *recorder = nullptr,
+                                      bool ubReadAdmitted = false);
 
     /**
      * @brief Acquire an endpoint lease that prevents its data plane from being torn down.
@@ -312,7 +321,7 @@ public:
     void MarkShmDraining(const HostPort &workerAddr);
 
     /** @brief Drop endpoint connections while preserving any observed scale-in SHM rejection. */
-    void Teardown(const HostPort &workerAddr);
+    void Teardown(const HostPort &workerAddr, bool incarnationChanged = false);
 
     /**
      * @brief Atomically publish the latest worker admission set before route publication.
@@ -394,6 +403,8 @@ private:
         std::shared_ptr<IDataTransporter> shmTransporter;
         std::shared_ptr<IDataTransporter> fallbackTransporter;
         AccessTransportKind fallbackKind = AccessTransportKind::TCP;
+        std::shared_ptr<EndpointTransportState> networkState;
+        std::weak_ptr<const std::unordered_map<HostPort, std::string>> networkIncarnations;
         bool shmDraining = false;
         // Steady-clock ms before which the read path skips UB rebuild attempts (see MarkUbRebuildCooldown).
         std::atomic<int64_t> ubRebuildAllowedAfterMs{ 0 };
@@ -406,6 +417,9 @@ private:
         uint64_t locationAdmissionVersion = 0;
     };
 
+    HostPort boundTransportWorker_;
+    std::weak_ptr<EndpointTransportStateSource> boundApi_;
+
     using EntryMap = tbb::concurrent_hash_map<std::string, std::shared_ptr<WorkerTransportEntry>>;
 
     struct TransportBuildContext {
@@ -414,6 +428,7 @@ private:
         AccessTransportKind expectedKind;
         TransportPhaseLatencyRecorder *recorder;
         bool respectUbReadRecovery = false;
+        bool ubReadAdmitted = false;
     };
 
     Status GetOrCreateEntry(const std::string &workerKey, std::shared_ptr<WorkerTransportEntry> &entry,
@@ -439,6 +454,25 @@ private:
     Status ValidateVersionedEndpointAdmission(const std::string &workerKey, uint64_t topologyVersion,
                                               bool &bypassedSnapshot) const;
 
+    auto CurrentIncarnations() const
+    {
+        auto snapshot = std::atomic_load(&endpointAdmissionSnapshot_);
+        return snapshot == nullptr ? nullptr : snapshot->workerIncarnations;
+    }
+
+    bool IsCurrentNetworkState(const HostPort &worker, const WorkerTransportEntry &entry) const;
+    bool IsCurrentEndpoint(const HostPort &worker, const std::string &incarnation,
+                           const std::shared_ptr<EndpointTransportState> &bound) const;
+    std::shared_ptr<EndpointTransportState> MatchingBoundTransportState(const HostPort &worker,
+                                                                       const std::string &incarnation) const;
+    TransportBuildContext ResolveNetworkMode(TransportBuildContext context, TransportMode mode,
+                                             const WorkerTransportEntry &entry) const;
+    static Status FindCachedTransporter(const TransportBuildContext &context, const WorkerTransportEntry &entry,
+                                        bool current, std::shared_ptr<IDataTransporter> &out);
+    Status BuildTransporterLocked(const TransportBuildContext &context,
+                                  const std::shared_ptr<WorkerTransportEntry> &entry,
+                                  const std::shared_ptr<EndpointTransportState> &boundState,
+                                  std::shared_ptr<IDataTransporter> &out, bool &cachedWithShm);
     Status GetOrBuildTransporter(const TransportBuildContext &context,
                                  const std::shared_ptr<WorkerTransportEntry> &entry,
                                  std::shared_ptr<IDataTransporter> &out);
@@ -448,7 +482,7 @@ private:
 
     Status EnsureTransporterLocked(const TransportBuildContext &context,
                                    const std::shared_ptr<WorkerTransportEntry> &entry,
-                                   bool &cachedFallbackAlongsideShm);
+                                   bool &cachedWithShm);
 
     void CompleteUbPortHealthVerification(const cluster::RemoteUbQueryTicket &ticket) noexcept;
     void FailUbPortHealthQueryDispatch(const cluster::RemoteUbQueryTicket &ticket,

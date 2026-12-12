@@ -58,6 +58,7 @@
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/strings_util.h"
+#include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/common/util/validator.h"
 #include "datasystem/common/util/version.h"
 #include "datasystem/common/util/thread_local.h"
@@ -969,11 +970,16 @@ void ClientWorkerRemoteCommonApi::ApplyClientUbRegistrationConfig(const Register
 {
     // UB capability is process-wide, while fast_transport_mode is endpoint-scoped. A same-host endpoint may use
     // SHM and still needs to pass the worker's NUMA policy to a client that can later access cross-node workers.
-    if (!rsp.ub_runtime_enabled()) {
+    if (rsp.ub_runtime_enabled() && (!HasClientTransportPolicy() || ClientPrefersUrma())) {
+        SetClientUbNumaConfig(rsp.ub_numa_affinity_enabled(), rsp.ub_numa_rr_type(), rsp.ub_numa_src_chip_policy(),
+                              rsp.ub_numa_inflight_wr_diff_threshold(), hostPort_.ToString());
+    }
+    if (HasClientTransportPolicy()) {
+        if (ClientPrefersUrma()) {
+            SetClientFastTransportMode(FastTransportMode::UB, fastTransportMemSize_);
+        }
         return;
     }
-    SetClientUbNumaConfig(rsp.ub_numa_affinity_enabled(), rsp.ub_numa_rr_type(), rsp.ub_numa_src_chip_policy(),
-                          rsp.ub_numa_inflight_wr_diff_threshold(), hostPort_.ToString());
     // Do this before ObjectClientImpl can initialize its transport arena. Affinity must already be visible when
     // Arena::Init decides whether to build the NUMA range table. Pure SHM clients do not request UB runtime.
     if (ShouldRequestClientUrmaRuntime(rsp.ub_runtime_enabled(), mayAccessNonBoundWorker_,
@@ -1021,7 +1027,16 @@ void ClientWorkerRemoteCommonApi::PostRegisterClient(int32_t timeoutMs, const Re
     clientId_ = rsp.client_id();
     workerStartId_ = rsp.worker_start_id();
     lockId_ = rsp.lock_id();
-    uint32_t workerVersion = workerVersion_.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::string incarnation;
+    (void)StringUuidToBytes(rsp.worker_uuid(), incarnation);
+    uint32_t workerVersion;
+    {
+        std::lock_guard<std::mutex> lock(networkTransportMutex_);
+        networkTransportApi_.reset();
+        ownUbReady_.store(false, std::memory_order_release);
+        std::atomic_store(&endpointTransportState_, std::make_shared<EndpointTransportState>(std::move(incarnation)));
+        workerVersion = workerVersion_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
     shmThreshold_ = rsp.shm_threshold();
     workerId_ = rsp.worker_uuid();
     workerCompatibilityVersion_ =
@@ -1068,15 +1083,23 @@ Status ClientWorkerRemoteCommonApi::FastTransportHandshake(int32_t timeoutMs, ui
     // PostRegisterClient has already requested UB runtime when either this endpoint uses UB or this client may
     // connect cross-node. Keeping the request there is required because transport arenas can be initialized before
     // this deferred handshake when local cache is disabled.
-    Status initRc = InitializeFastTransportManager(GetClientFastTransportLocalAddr());
+    const bool hasPolicy = HasClientTransportPolicy();
+    if (hasPolicy && !ClientPrefersUrma()) {
+        return InitializeUcpRuntime();
+    }
+    Status initRc = hasPolicy ? InitializeClientUrmaRuntime()
+                              : InitializeFastTransportManager(GetClientFastTransportLocalAddr());
     if (initRc.IsError()) {
-        if (!IsShmEnable()) {
+        if (!IsShmEnable() && (!ClientAllowsTcp() || !hasPolicy)) {
             return initRc;
         }
-        LOG(WARNING) << "Optional client UB runtime initialization failed for SHM endpoint "
+        LOG(WARNING) << "[URMA_UNAVAILABLE] Client UB runtime initialization failed for endpoint "
                      << hostPort_.ToString() << "; continue with SHM/TCP. Detail: " << initRc.ToString();
-        return Status::OK();
     }
+    if (hasPolicy) {
+        RETURN_IF_NOT_OK(InitializeUcpRuntime());
+    }
+    RETURN_OK_IF_TRUE(initRc.IsError());
 
     // This endpoint already uses SHM. Keep the process URMA capability for transport-layer access to other workers.
     if (IsShmEnable()) {
@@ -1096,7 +1119,7 @@ Status ClientWorkerRemoteCommonApi::FastTransportHandshake(int32_t timeoutMs, ui
             Status status = future.get();
             if (status.IsError()) {
                 LOG(WARNING) << "URMA handshake failed in register path within wait time " << waitMs
-                             << "ms, fall back to TCP/IP communication. Detail: " << status.ToString();
+                             << "ms. Detail: " << status.ToString();
             }
         } else {
             LOG(WARNING) << "URMA handshake exceeded register wait time " << waitMs
@@ -1116,7 +1139,7 @@ Status ClientWorkerRemoteCommonApi::AsyncFirstUrmaHandshake(uint32_t workerVersi
     LOG(INFO) << "[URMA_INIT] first_hs addr=" << hostPort_.ToString() << " clientId=" << clientId_
               << " ver=" << workerVersion;
     GetRequestContext()->reqTimeoutDuration.InitWithPositiveTime(ClientGetRequestTimeout(requestTimeoutMs_));
-    Status status = TryUrmaHandshake();
+    Status status = TryUrmaHandshake(workerVersion, HasClientTransportPolicy());
     uint32_t currentWorkerVersion = workerVersion_.load(std::memory_order_relaxed);
     if (workerVersion != currentWorkerVersion) {
         LOG(INFO) << "Ignore stale URMA first handshake result for worker " << hostPort_.ToString()
@@ -1130,28 +1153,64 @@ Status ClientWorkerRemoteCommonApi::AsyncFirstUrmaHandshake(uint32_t workerVersi
     return status;
 }
 
-Status ClientWorkerRemoteCommonApi::TryUrmaHandshake()
+bool ClientWorkerRemoteCommonApi::CanUseUbDataPlane() const
+{
+    return IsUrmaEnabled() && (!HasClientTransportPolicy()
+                               || (NetworkTransportMode() == TransportMode::UB
+                                   && ownUbReady_.load(std::memory_order_acquire)));
+}
+
+Status ClientWorkerRemoteCommonApi::CheckNetworkTransport(bool usesShm)
+{
+    RETURN_OK_IF_TRUE(usesShm || !ShouldTryClientUrma(false));
+    auto mode = NetworkTransportMode();
+    const bool needHandshake = mode == TransportMode::UNKNOWN
+                               || (mode == TransportMode::UB && !ownUbReady_.load(std::memory_order_acquire));
+    if (needHandshake && IsUrmaEnabled()) {
+        GetRequestContext()->reqTimeoutDuration.InitUs(ApiDeadline::Instance().ApiRemainingUs());
+        RETURN_IF_NOT_OK(TryUrmaHandshake(workerVersion_.load(std::memory_order_relaxed), true));
+        mode = NetworkTransportMode();
+    }
+    RETURN_OK_IF_TRUE(mode == TransportMode::UB && ownUbReady_.load(std::memory_order_acquire));
+    if (mode == TransportMode::TCP) {
+        CHECK_FAIL_RETURN_STATUS(ClientAllowsTcp(), K_NOT_SUPPORTED, "Required Client URMA is unavailable");
+        return Status::OK();
+    }
+    RETURN_STATUS(K_URMA_NEED_CONNECT, "Worker URMA handshake has not completed");
+}
+
+Status ClientWorkerRemoteCommonApi::TryUrmaHandshake(uint32_t workerVersion, bool checkCooldown)
 {
     PerfPoint perfPoint(PerfKey::CLIENT_URMA_HANDSHAKE);
-    LOG(INFO) << "[URMA_INIT] try_hs addr=" << hostPort_.ToString() << " clientId=" << clientId_;
-    // Perform handshake to set up jfr and segments.
-    using TbbTransportStubTable =
-        tbb::concurrent_hash_map<std::string, std::shared_ptr<datasystem::object_cache::WorkerRemoteWorkerTransApi>>;
-    static TbbTransportStubTable tarnsportApiTable;
-    std::string endPoint = hostPort_.ToString();
-    TbbTransportStubTable::const_accessor constAccApi;
-    while (!tarnsportApiTable.find(constAccApi, endPoint)) {
-        TbbTransportStubTable::accessor acc;
-        if (tarnsportApiTable.insert(acc, endPoint)) {
-            std::shared_ptr<datasystem::object_cache::WorkerRemoteWorkerTransApi> transportApi =
-                std::make_shared<datasystem::object_cache::WorkerRemoteWorkerTransApi>(hostPort_, clientId_);
-            RETURN_IF_NOT_OK_PRINT_ERROR_MSG(transportApi->Init(), "Create transport api faild.");
-            acc->second = std::move(transportApi);
-        }
+    std::unique_lock<std::mutex> lock(networkTransportMutex_);
+    CHECK_FAIL_RETURN_STATUS(workerVersion == workerVersion_.load(std::memory_order_relaxed), K_NOT_READY,
+                             "Worker changed before URMA handshake");
+    if (networkTransportApi_ == nullptr) {
+        auto state = GetEndpointTransportState();
+        RETURN_RUNTIME_ERROR_IF_NULL(state);
+        auto finalize = [this, state, workerVersion](uint64_t exchange, const UrmaHandshakeRspPb &response) {
+            std::lock_guard<std::mutex> publishLock(networkTransportMutex_);
+            CHECK_FAIL_RETURN_STATUS(workerVersion == workerVersion_.load(std::memory_order_relaxed),
+                                     K_NOT_READY, "Worker changed before URMA import");
+            const bool useUb = response.has_hand_shake();
+            if (useUb) {
+                RETURN_IF_NOT_OK(FinalizeOutboundConnection(response));
+            }
+            state->Publish(exchange, useUb ? TransportMode::UB : TransportMode::TCP);
+            ownUbReady_.store(useUb, std::memory_order_release);
+            LOG_IF(WARNING, !useUb) << "[URMA_UNAVAILABLE] Peer did not advertise URMA: " << hostPort_;
+            return Status::OK();
+        };
+        auto candidate = std::make_shared<object_cache::WorkerRemoteWorkerTransApi>(
+            hostPort_, clientId_, "", state, std::move(finalize));
+        RETURN_IF_NOT_OK(candidate->Init());
+        networkTransportApi_ = std::move(candidate);
     }
-    UrmaHandshakeRspPb handshakeRsp;
-    RETURN_IF_NOT_OK(constAccApi->second->ExecOnceParrallelExchange(handshakeRsp));
-    return Status::OK();
+    auto api = networkTransportApi_;
+    lock.unlock();
+
+    UrmaHandshakeRspPb response;
+    return api->ExecOnceParrallelExchange(response, checkCooldown);
 }
 
 void ClientWorkerRemoteCommonApi::ScheduleUrmaHandshakeRetry(uint32_t workerVersion)
@@ -1185,7 +1244,7 @@ void ClientWorkerRemoteCommonApi::UrmaHandshakeRetryLoop(uint32_t workerVersion)
         }
         timer.Reset();
         GetRequestContext()->reqTimeoutDuration.InitWithPositiveTime(rpcTimeout);
-        Status status = TryUrmaHandshake();
+        Status status = TryUrmaHandshake(workerVersion);
         currentWorkerVersion = workerVersion_.load(std::memory_order_relaxed);
         if (workerVersion != currentWorkerVersion) {
             LOG(INFO) << "Ignore stale URMA handshake retry result for worker " << hostPort_.ToString()

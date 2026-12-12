@@ -877,6 +877,16 @@ protected:
 };
 
 class CoordinatorBackendFaultIsolationTest : public CoordinatorBackendClusterTest {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+#ifdef USE_URMA
+        options.transportProtocols = { ClientTransportProtocol::URMA };
+#else
+        options.transportProtocols = { ClientTransportProtocol::TCP };
+#endif
+    }
+
 public:
     void SetUp() override
     {

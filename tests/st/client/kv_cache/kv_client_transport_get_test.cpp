@@ -156,6 +156,16 @@ std::string MixedHostIdValue(uint32_t workerIndex)
 }  // namespace
 
 class KVClientTransportGetTest : public OCClientCommon, public CommonDistributedExt {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+#ifdef USE_URMA
+        options.transportProtocols = { ClientTransportProtocol::URMA };
+#else
+        options.transportProtocols = { ClientTransportProtocol::TCP };
+#endif
+    }
+
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
@@ -1830,6 +1840,9 @@ TEST_F(KVClientTransportGetPeerDeadTest, DataReplicaPeerDeadKeepsExistingValueAn
     GetRealHashKeysToWorker(META_OWNER_INDEX, 2, keys);
     ASSERT_EQ(keys.size(), 2u);
     const std::string value(INLINE_DATA_LIMIT + 4096, 'p');
+#ifdef USE_URMA
+    SetUbGetSize(value.size());
+#endif
     std::string deadReplicaAddress;
     PrepareDeadReplicaScenario(keys[0], value, deadReplicaAddress);
 
@@ -2144,13 +2157,14 @@ TEST_F(KVClientTransportGetTest, DirectBatchGetPreservesOrderAcrossMetadataOwner
 TEST_F(KVClientTransportGetTest, U7LargeBatchUsesStableRoutingSnapshotAcrossMetadataOwners)
 {
     constexpr size_t keysPerOwner = 32;
+    constexpr size_t valueSize = 96 * 1024;
     const auto keys = MakeKeysAcrossMetaOwners(keysPerOwner);
     ASSERT_EQ(keys.size(), cluster_->GetWorkerNum() * keysPerOwner);
 
     std::vector<std::string> values;
     values.reserve(keys.size());
     for (size_t i = 0; i < keys.size(); ++i) {
-        values.emplace_back(VALUE_SIZE + i, 'A' + static_cast<char>(i % 26));
+        values.emplace_back(valueSize + i, 'A' + static_cast<char>(i % 26));
     }
     std::vector<StringView> valueViews;
     valueViews.reserve(values.size());
@@ -2600,6 +2614,7 @@ protected:
         InitConnectOpt(TRANSPORT_CLIENT_WORKER_INDEX, options, CLIENT_TIMEOUT_MS);
         options.requestTimeoutMs = SHM_LATCH_TIMEOUT_MS;
         options.enableLocalCache = false;
+        options.transportProtocols = { ClientTransportProtocol::TCP };
         reader_ = std::make_shared<KVClient>(options);
         DS_ASSERT_OK(reader_->Init());
     }

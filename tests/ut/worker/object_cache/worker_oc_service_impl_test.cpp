@@ -1912,6 +1912,23 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BatchAdmissionPinsRequestToTcpBeforeLaneA
     }
 }
 
+TEST_F(WorkerOcServiceImplTest, DisabledUrmaRejectsStaleSingleAndMixedBatchReads)
+{
+    BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(false));
+    WorkerWorkerOCServiceImpl service(
+        impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
+        []() { return cluster::ControlBackendObservation{}; });
+    WorkerWorkerOCServiceImpl::BatchRh2dContext context;
+    auto req = MakeUrmaRemoteGetRequest("stale", 16, HostPort("192.0.2.33", 18481));
+    EXPECT_EQ(service.PrepareSingleGetObjectRemoteReq(req, context).GetCode(), K_URMA_NEED_CONNECT);
+    BatchGetObjectRemoteReqPb batch;
+    batch.add_requests()->set_object_key("tcp");
+    DS_ASSERT_OK(service.PrepareBatchGetObjectRemoteReq(batch, context));
+    batch.add_requests()->CopyFrom(req);
+    EXPECT_EQ(service.PrepareBatchGetObjectRemoteReq(batch, context).GetCode(), K_URMA_NEED_CONNECT);
+    EXPECT_FALSE(context.IsUrmaTcpFallback());
+}
+
 TEST_F(WorkerOcServiceImplTest, BatchAdmissionFailsBeforeLaneWhenFallbackDisabled)
 {
     const HostPort requester("192.0.2.33", 18481);

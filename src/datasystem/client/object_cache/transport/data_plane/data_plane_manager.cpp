@@ -131,15 +131,11 @@ void LogTransporterReady(const HostPort &workerAddr, AccessTransportKind kind, b
 Status InitClientUbRuntime(uint64_t fastTransportMemSize, bool enablePipelineH2D)
 {
 #ifdef USE_URMA
-    static std::once_flag initOnce;
-    static Status initStatus;
     SetClientFastTransportMode(FastTransportMode::UB, fastTransportMemSize, enablePipelineH2D);
-    std::call_once(initOnce, []() {
-        initStatus = InitializeFastTransportManager(GetClientFastTransportLocalAddr());
-        if (initStatus.IsError()) {
-            initStatus.AppendMsg("Fast transport init failed");
-        }
-    });
+    if (HasClientTransportPolicy()) {
+        return InitializeClientUrmaRuntime();
+    }
+    static const Status initStatus = InitializeFastTransportManager(GetClientFastTransportLocalAddr());
     return initStatus;
 #else
     (void)fastTransportMemSize;
@@ -281,15 +277,14 @@ Status DataPlaneManager::Init()
     CHECK_FAIL_RETURN_STATUS(!shutdown_.load(std::memory_order_acquire), K_SHUTTING_DOWN,
                              "DataPlaneManager is shutting down");
     RETURN_RUNTIME_ERROR_IF_NULL(signature_);
-    if (initialized_.load(std::memory_order_acquire)) {
-        return Status::OK();
-    }
-    if (enableClientDirectPipelineH2D_) {
-        RETURN_IF_NOT_OK(OsXprtPipln::SetClientPipelineThreadNum(pipelineThreadNum_));
-    }
-    if (initializeUbRuntime_ || enableClientDirectPipelineH2D_) {
+    RETURN_OK_IF_TRUE(initialized_.load(std::memory_order_acquire));
+    if (initializeUbRuntime_ || (enableClientDirectPipelineH2D_ && !HasClientTransportPolicy())) {
+        if (enableClientDirectPipelineH2D_) {
+            RETURN_IF_NOT_OK(OsXprtPipln::SetClientPipelineThreadNum(pipelineThreadNum_));
+        }
         Status rc = InitClientUbRuntime(fastTransportMemSize_, enableClientDirectPipelineH2D_);
         if (rc.IsError()) {
+            rc.AppendMsg("Fast transport init failed");
             if (!allowUbRuntimeFailure_) {
                 return rc;
             }
@@ -298,8 +293,14 @@ Status DataPlaneManager::Init()
         }
     }
 #ifdef USE_URMA
-    if (enableClientDirectPipelineH2D_) {
-        RETURN_IF_NOT_OK(UrmaManager::Instance().EnsureClientPipelineH2DEnv());
+    if (enableClientDirectPipelineH2D_ && IsUrmaEnabled()) {
+        auto rc = UrmaManager::Instance().EnsureClientPipelineH2DEnv();
+        if (rc.IsError()) {
+            if (!HasClientTransportPolicy()) {
+                return rc;
+            }
+            LOG(WARNING) << "Direct Pipeline H2D unavailable: " << rc.ToString();
+        }
     }
 #endif
     initialized_.store(true, std::memory_order_release);
@@ -320,7 +321,7 @@ Status DataPlaneManager::CreateWorkerRpcClient(const HostPort &workerAddr, std::
 
 Status DataPlaneManager::GetOrCreate(const HostPort &workerAddr, TransportHint hint,
                                      std::shared_ptr<IDataTransporter> &out,
-                                     TransportPhaseLatencyRecorder *recorder)
+                                     TransportPhaseLatencyRecorder *recorder, bool ubReadAdmitted)
 {
     out.reset();
     std::shared_ptr<WorkerTransportEntry> entry;
@@ -331,7 +332,7 @@ Status DataPlaneManager::GetOrCreate(const HostPort &workerAddr, TransportHint h
         recorder->RecordPhase("connection_entry_lookup", lookupBegin, TransportLatencyThreshold::PROCESS);
     }
     RETURN_IF_NOT_OK(status);
-    const TransportBuildContext context{ workerAddr, hint, KindForHint(hint), recorder };
+    const TransportBuildContext context{ workerAddr, hint, KindForHint(hint), recorder, false, ubReadAdmitted };
     return GetOrBuildTransporter(context, entry, out);
 }
 
@@ -365,7 +366,8 @@ TransportHint DataPlaneManager::ResolveTransportHint(const HostPort &workerAddr,
 Status DataPlaneManager::GetOrCreateForDataLocation(const HostPort &workerAddr, TransportHint hint,
                                                     uint64_t locationTopologyVersion,
                                                     std::shared_ptr<IDataTransporter> &out,
-                                                    TransportPhaseLatencyRecorder *recorder)
+                                                    TransportPhaseLatencyRecorder *recorder,
+                                                    bool ubReadAdmitted)
 {
     out.reset();
     const std::string workerKey = workerAddr.ToString();
@@ -376,7 +378,7 @@ Status DataPlaneManager::GetOrCreateForDataLocation(const HostPort &workerAddr, 
     std::shared_ptr<WorkerTransportEntry> entry;
     RETURN_IF_NOT_OK(bypassedSnapshot ? GetOrCreateLocationEntry(workerKey, locationTopologyVersion, entry)
                                       : GetOrCreateEntry(workerKey, entry, false));
-    const TransportBuildContext context{ workerAddr, hint, KindForHint(hint), recorder };
+    const TransportBuildContext context{ workerAddr, hint, KindForHint(hint), recorder, false, ubReadAdmitted };
     RETURN_IF_NOT_OK(GetOrBuildTransporter(context, entry, out));
     if (bypassedSnapshot) {
         bool ignored = false;
@@ -409,6 +411,7 @@ Status DataPlaneManager::AcquireDataPlaneLease(const HostPort &workerAddr, Trans
     const TransportBuildContext context{ workerAddr, hint, expectedKind, recorder, respectUbReadRecovery };
     RETURN_IF_NOT_OK(GetOrBuildTransporter(context, entry, transporter));
 
+    const auto selectedKind = transporter->Kind();
     auto acquired = std::unique_ptr<DataPlaneLease>(new DataPlaneLease());
     acquired->entry_ = entry;
     const auto leaseBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
@@ -419,10 +422,10 @@ Status DataPlaneManager::AcquireDataPlaneLease(const HostPort &workerAddr, Trans
     }
     CHECK_FAIL_RETURN_STATUS(!shutdown_.load(std::memory_order_acquire), K_SHUTTING_DOWN,
                              "DataPlaneManager is shutting down");
-    CHECK_FAIL_RETURN_STATUS(!(respectUbReadRecovery && expectedKind == AccessTransportKind::UB
+    CHECK_FAIL_RETURN_STATUS(!(respectUbReadRecovery && selectedKind == AccessTransportKind::UB
                                && entry->ubRebuildSlotOwner.load(std::memory_order_acquire) != 0),
                              K_TRY_AGAIN, "UB data plane rebuild started before lease acquisition");
-    if (entry->GetTransporter(expectedKind) != transporter || !entry->HasAliveTransporter(expectedKind)) {
+    if (entry->GetTransporter(selectedKind) != transporter || !entry->HasAliveTransporter(selectedKind)) {
         RETURN_STATUS(respectUbReadRecovery ? K_TRY_AGAIN : K_URMA_NEED_CONNECT,
                       "Data-plane transporter changed before lease acquisition");
     }
@@ -928,12 +931,90 @@ void DataPlaneManager::DetachRejectedLocationEntry(const std::string &workerKey,
     entries_.erase(accessor);
 }
 
-Status DataPlaneManager::GetOrBuildTransporter(const TransportBuildContext &context,
+static std::string FindIncarnation(const std::shared_ptr<const std::unordered_map<HostPort, std::string>> &workers,
+                                   const HostPort &worker)
+{
+    if (workers == nullptr) {
+        return {};
+    }
+    const auto it = workers->find(worker);
+    return it == workers->end() ? std::string{} : it->second;
+}
+
+bool DataPlaneManager::IsCurrentEndpoint(const HostPort &worker, const std::string &incarnation,
+                                         const std::shared_ptr<EndpointTransportState> &bound) const
+{
+    return FindIncarnation(CurrentIncarnations(), worker) == incarnation
+           && MatchingBoundTransportState(worker, incarnation) == bound;
+}
+
+std::shared_ptr<EndpointTransportState> DataPlaneManager::MatchingBoundTransportState(
+    const HostPort &worker, const std::string &incarnation) const
+{
+    if (worker != boundTransportWorker_ || incarnation.empty()) {
+        return nullptr;
+    }
+    auto api = boundApi_.lock();
+    auto state = api == nullptr ? nullptr : api->GetEndpointTransportState();
+    return state != nullptr && state->incarnation == incarnation ? std::move(state) : nullptr;
+}
+
+DataPlaneManager::TransportBuildContext DataPlaneManager::ResolveNetworkMode(TransportBuildContext context,
+                                                                           TransportMode mode,
+                                                                           const WorkerTransportEntry &entry) const
+{
+    if (context.expectedKind == AccessTransportKind::UB && mode == TransportMode::TCP) {
+        // A routed peer can restart with the same ring id. Only retry a rejected strict request.
+        if (!ClientAllowsTcp() && context.workerAddr != boundTransportWorker_
+            && !entry.UbRebuildCoolingDown(SteadyNowMs())) {
+            return context;
+        }
+        context.expectedKind = AccessTransportKind::TCP;
+        context.hint = TransportHint::TCP_ONLY;
+        context.ubReadAdmitted = false;
+    }
+    return context;
+}
+
+Status DataPlaneManager::FindCachedTransporter(const TransportBuildContext &context,
+                                              const WorkerTransportEntry &entry, bool current,
+                                              std::shared_ptr<IDataTransporter> &out)
+{
+    const auto kind = context.expectedKind;
+    CHECK_FAIL_RETURN_STATUS(kind != AccessTransportKind::TCP || ClientAllowsTcp()
+                                 || (context.hint == TransportHint::TCP_ONLY && context.ubReadAdmitted),
+                             K_NOT_SUPPORTED, "Client policy forbids TCP");
+    RETURN_OK_IF_TRUE(!current);
+    const bool alive = entry.HasAliveTransporter(kind);
+    if (kind == AccessTransportKind::UB && (context.respectUbReadRecovery || (!alive && HasClientTransportPolicy()))) {
+        CHECK_FAIL_RETURN_STATUS(!entry.UbRebuildCoolingDown(SteadyNowMs()), K_URMA_NEED_CONNECT,
+                                 "UB data plane rebuild is cooling down");
+        CHECK_FAIL_RETURN_STATUS(!context.respectUbReadRecovery
+                                     || entry.ubRebuildSlotOwner.load(std::memory_order_acquire) == 0,
+                                 K_TRY_AGAIN, "UB data plane rebuild is already in flight");
+    }
+    if (alive) {
+        out = entry.GetTransporter(kind);
+    }
+    return Status::OK();
+}
+
+bool DataPlaneManager::IsCurrentNetworkState(const HostPort &worker, const WorkerTransportEntry &entry) const
+{
+    if (entry.networkState == nullptr || entry.networkIncarnations.lock() != CurrentIncarnations()) {
+        return false;
+    }
+    const auto bound = MatchingBoundTransportState(worker, entry.networkState->incarnation);
+    return bound == nullptr || bound == entry.networkState;
+}
+
+Status DataPlaneManager::GetOrBuildTransporter(const TransportBuildContext &requested,
                                                const std::shared_ptr<WorkerTransportEntry> &entry,
                                                std::shared_ptr<IDataTransporter> &out)
 {
-    auto *recorder = context.recorder;
-    bool cachedFallbackAlongsideShm = false;
+    auto *recorder = requested.recorder;
+    const bool network = requested.expectedKind != AccessTransportKind::SHM;
+    bool cachedWithShm = false;
     {
         const auto lockBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
                                                    : recorder->StartPhase();
@@ -943,18 +1024,11 @@ Status DataPlaneManager::GetOrBuildTransporter(const TransportBuildContext &cont
         }
         CHECK_FAIL_RETURN_STATUS(!shutdown_.load(std::memory_order_acquire), K_SHUTTING_DOWN,
                                  "DataPlaneManager is shutting down");
-        CHECK_FAIL_RETURN_STATUS(!(context.respectUbReadRecovery
-                                   && context.expectedKind == AccessTransportKind::UB
-                                   && entry->UbRebuildCoolingDown(SteadyNowMs())),
-                                 K_URMA_NEED_CONNECT, "UB data plane rebuild is cooling down");
-        CHECK_FAIL_RETURN_STATUS(!(context.respectUbReadRecovery
-                                   && context.expectedKind == AccessTransportKind::UB
-                                   && entry->ubRebuildSlotOwner.load(std::memory_order_acquire) != 0),
-                                 K_TRY_AGAIN, "UB data plane rebuild is already in flight");
-        if (entry->HasAliveTransporter(context.expectedKind)) {
-            out = entry->GetTransporter(context.expectedKind);
-            return Status::OK();
-        }
+        const bool current = !network || IsCurrentNetworkState(requested.workerAddr, *entry);
+        const auto mode = network && current ? entry->networkState->Mode() : TransportMode::UNKNOWN;
+        const auto context = ResolveNetworkMode(requested, mode, *entry);
+        RETURN_IF_NOT_OK(FindCachedTransporter(context, *entry, current, out));
+        RETURN_OK_IF_TRUE(out != nullptr);
     }
     {
         const auto lockBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
@@ -965,29 +1039,76 @@ Status DataPlaneManager::GetOrBuildTransporter(const TransportBuildContext &cont
         }
         CHECK_FAIL_RETURN_STATUS(!shutdown_.load(std::memory_order_acquire), K_SHUTTING_DOWN,
                                  "DataPlaneManager is shutting down");
-        CHECK_FAIL_RETURN_STATUS(!(context.respectUbReadRecovery
-                                   && context.expectedKind == AccessTransportKind::UB
-                                   && entry->UbRebuildCoolingDown(SteadyNowMs())),
-                                 K_URMA_NEED_CONNECT, "UB data plane rebuild is cooling down");
-        CHECK_FAIL_RETURN_STATUS(!(context.respectUbReadRecovery
-                                   && context.expectedKind == AccessTransportKind::UB
-                                   && entry->ubRebuildSlotOwner.load(std::memory_order_acquire) != 0),
-                                 K_TRY_AGAIN, "UB data plane rebuild is already in flight");
-        if (entry->HasAliveTransporter(context.expectedKind)) {
-            out = entry->GetTransporter(context.expectedKind);
-            return Status::OK();
+        const auto incarnations = network ? CurrentIncarnations() : nullptr;
+        std::string incarnation;
+        std::shared_ptr<EndpointTransportState> boundState;
+        if (network) {
+            incarnation = FindIncarnation(incarnations, requested.workerAddr);
+            boundState = MatchingBoundTransportState(requested.workerAddr, incarnation);
+            if (entry->networkState == nullptr || entry->networkState->incarnation != incarnation
+                || (boundState != nullptr && boundState != entry->networkState)) {
+                entry->ResetTransporterLocked(entry->fallbackKind);
+                entry->ubRebuildAllowedAfterMs.store(0, std::memory_order_relaxed);
+                entry->networkState = boundState == nullptr ? std::make_shared<EndpointTransportState>(incarnation)
+                                                            : boundState;
+            }
+            entry->networkIncarnations = incarnations;
         }
-        Status status = EnsureRpcClientLocked(context.workerAddr, entry, context.recorder);
-        RETURN_IF_NOT_OK(status);
-        status = EnsureTransporterLocked(context, entry, cachedFallbackAlongsideShm);
-        RETURN_IF_NOT_OK(status);
-        if (shutdown_.load(std::memory_order_acquire)) {
-            entry->ResetDataPlaneLocked();
-            return Status(K_SHUTTING_DOWN, __LINE__, __FILE__, "DataPlaneManager is shutting down");
-        }
-        out = entry->GetTransporter(context.expectedKind);
+        const auto mode = network && entry->networkState != nullptr ? entry->networkState->Mode()
+                                                                    : TransportMode::UNKNOWN;
+        const auto context = ResolveNetworkMode(requested, mode, *entry);
+        RETURN_IF_NOT_OK(FindCachedTransporter(context, *entry, true, out));
+        RETURN_OK_IF_TRUE(out != nullptr);
+        RETURN_IF_NOT_OK(BuildTransporterLocked(context, entry, boundState, out, cachedWithShm));
     }
-    LogTransporterReady(context.workerAddr, out->Kind(), cachedFallbackAlongsideShm);
+    LogTransporterReady(requested.workerAddr, out->Kind(), cachedWithShm);
+    return Status::OK();
+}
+
+Status DataPlaneManager::BuildTransporterLocked(const TransportBuildContext &context,
+                                                const std::shared_ptr<WorkerTransportEntry> &entry,
+                                                const std::shared_ptr<EndpointTransportState> &boundState,
+                                                std::shared_ptr<IDataTransporter> &out,
+                                                bool &cachedWithShm)
+{
+    RETURN_IF_NOT_OK(EnsureRpcClientLocked(context.workerAddr, entry, context.recorder));
+    auto kind = context.expectedKind;
+    const bool useUb = kind == AccessTransportKind::UB;
+    const auto &state = entry->networkState;
+    const auto exchange = useUb ? state->BeginExchange() : 0;
+    auto rc = EnsureTransporterLocked(context, entry, cachedWithShm);
+    if (useUb) {
+        if (!IsCurrentEndpoint(context.workerAddr, state->incarnation, boundState)) {
+            entry->ResetTransporterLocked(AccessTransportKind::UB);
+            return Status(K_NOT_READY, "Worker changed during URMA exchange");
+        }
+        if (rc.IsError() && rc.GetCode() != K_URMA_PEER_UNSUPPORTED) {
+            if (HasClientTransportPolicy()) {
+                entry->ubRebuildAllowedAfterMs.store(SteadyNowMs() + UB_REBUILD_COOLDOWN_MS, std::memory_order_relaxed);
+            }
+            return rc;
+        }
+        const auto mode = rc.IsOk() ? TransportMode::UB : TransportMode::TCP;
+        state->Publish(exchange, mode);
+        if (mode == TransportMode::TCP) {
+            LOG(WARNING) << "[URMA_UNAVAILABLE] Peer did not advertise URMA: " << context.workerAddr;
+            if (!ClientAllowsTcp()) {
+                entry->ubRebuildAllowedAfterMs.store(SteadyNowMs() + UB_REBUILD_COOLDOWN_MS, std::memory_order_relaxed);
+                RETURN_STATUS(K_NOT_SUPPORTED, "Peer does not support required URMA");
+            }
+            RETURN_IF_NOT_OK(EnsureTransporterLocked(ResolveNetworkMode(context, mode, *entry), entry, cachedWithShm));
+            kind = AccessTransportKind::TCP;
+        }
+        CHECK_FAIL_RETURN_STATUS((mode == TransportMode::TCP) == (state->Mode() == TransportMode::TCP),
+                                 K_TRY_AGAIN, "Transport changed during handshake");
+    } else if (rc.IsError()) {
+        return rc;
+    }
+    if (shutdown_.load(std::memory_order_acquire)) {
+        entry->ResetDataPlaneLocked();
+        return Status(K_SHUTTING_DOWN, __LINE__, __FILE__, "DataPlaneManager is shutting down");
+    }
+    out = entry->GetTransporter(kind);
     return Status::OK();
 }
 
@@ -995,9 +1116,7 @@ Status DataPlaneManager::EnsureRpcClientLocked(const HostPort &workerAddr,
                                                const std::shared_ptr<WorkerTransportEntry> &entry,
                                                TransportPhaseLatencyRecorder *recorder)
 {
-    if (entry->rpcClient != nullptr && entry->rpcClient->IsAlive()) {
-        return Status::OK();
-    }
+    RETURN_OK_IF_TRUE(entry->rpcClient != nullptr && entry->rpcClient->IsAlive());
     entry->ResetDataPlaneLocked();
     std::shared_ptr<WorkerRpcClient> rpcClient;
     const auto phaseBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
@@ -1013,12 +1132,10 @@ Status DataPlaneManager::EnsureRpcClientLocked(const HostPort &workerAddr,
 
 Status DataPlaneManager::EnsureTransporterLocked(const TransportBuildContext &context,
                                                  const std::shared_ptr<WorkerTransportEntry> &entry,
-                                                 bool &cachedFallbackAlongsideShm)
+                                                 bool &cachedWithShm)
 {
-    cachedFallbackAlongsideShm = false;
-    if (entry->HasAliveTransporter(context.expectedKind)) {
-        return Status::OK();
-    }
+    cachedWithShm = false;
+    RETURN_OK_IF_TRUE(entry->HasAliveTransporter(context.expectedKind));
     CHECK_FAIL_RETURN_STATUS(!(entry->shmDraining && context.expectedKind == AccessTransportKind::SHM), K_NOT_READY,
                              WORKER_DRAINING_FOR_SCALE_IN_MESSAGE);
     entry->ResetTransporterLocked(context.expectedKind);
@@ -1031,8 +1148,7 @@ Status DataPlaneManager::EnsureTransporterLocked(const TransportBuildContext &co
     if (context.expectedKind != AccessTransportKind::SHM) {
         entry->fallbackKind = slot->Kind();
     }
-    cachedFallbackAlongsideShm = context.expectedKind != AccessTransportKind::SHM
-                                 && entry->shmTransporter != nullptr;
+    cachedWithShm = context.expectedKind != AccessTransportKind::SHM && entry->shmTransporter != nullptr;
     return Status::OK();
 }
 
@@ -1125,6 +1241,9 @@ Status DataPlaneManager::RebuildStaleUbDataPlane(const HostPort &workerAddr,
     RETURN_IF_NOT_OK(GetOrCreateEntry(workerKey, entry));
 
     std::shared_ptr<WorkerRpcClient> rpcClient;
+    std::shared_ptr<EndpointTransportState> state;
+    std::shared_ptr<EndpointTransportState> boundState;
+    uint64_t exchange = 0;
     int64_t observedCooldown = 0;
     uint64_t slotOwner = 0;
     {
@@ -1146,6 +1265,10 @@ Status DataPlaneManager::RebuildStaleUbDataPlane(const HostPort &workerAddr,
                                      expected, slotOwner, std::memory_order_acq_rel, std::memory_order_relaxed),
                                  K_TRY_AGAIN, "UB data plane rebuild is already in flight");
         rpcClient = entry->rpcClient;
+        state = entry->networkState;
+        if (state != nullptr) {
+            exchange = state->BeginExchange();
+        }
     }
     auto releaseSlot = [entry, slotOwner] {
         uint64_t owned = slotOwner;
@@ -1169,6 +1292,10 @@ Status DataPlaneManager::RebuildStaleUbDataPlane(const HostPort &workerAddr,
             }
             CHECK_FAIL_RETURN_STATUS(entry->rpcClient == expectedRpcClient, K_TRY_AGAIN,
                                      "RPC client changed during UB data-plane rebuild");
+            if (failure.GetCode() == K_URMA_PEER_UNSUPPORTED && state && entry->networkState == state
+                && IsCurrentEndpoint(workerAddr, state->incarnation, boundState)) {
+                state->Publish(exchange, TransportMode::TCP);
+            }
             const int64_t cooldownUntil = SteadyNowMs() + UB_REBUILD_COOLDOWN_MS;
             auto currentCooldown = entry->ubRebuildAllowedAfterMs.load(std::memory_order_relaxed);
             while (currentCooldown < cooldownUntil
@@ -1201,6 +1328,30 @@ Status DataPlaneManager::RebuildStaleUbDataPlane(const HostPort &workerAddr,
                                    rpcClient);
     }
 
+    if (state == nullptr) {
+        EntryMap::const_accessor accessor;
+        CHECK_FAIL_RETURN_STATUS(entries_.find(accessor, workerKey) && accessor->second == entry, K_TRY_AGAIN,
+                                 "UB data-plane entry changed before URMA exchange");
+        bthread::RWLockWrGuard lock(entry->mutex);
+        CHECK_FAIL_RETURN_STATUS(!shutdown_.load(std::memory_order_acquire), K_SHUTTING_DOWN,
+                                 "DataPlaneManager is shutting down");
+        CHECK_FAIL_RETURN_STATUS(entry->rpcClient == rpcClient && rpcClient->IsAlive(), K_TRY_AGAIN,
+                                 "RPC client changed before URMA exchange");
+        if (entry->networkState == nullptr) {
+            const auto incarnations = CurrentIncarnations();
+            auto incarnation = FindIncarnation(incarnations, workerAddr);
+            entry->networkIncarnations = incarnations;
+            auto bound = MatchingBoundTransportState(workerAddr, incarnation);
+            entry->networkState = bound == nullptr ? std::make_shared<EndpointTransportState>(std::move(incarnation))
+                                                   : std::move(bound);
+        }
+        state = entry->networkState;
+        exchange = state->BeginExchange();
+    }
+    boundState = MatchingBoundTransportState(workerAddr, state->incarnation);
+    CHECK_FAIL_RETURN_STATUS(boundState == nullptr || boundState == state, K_NOT_READY,
+                             "Worker session changed before URMA rebuild");
+
     std::shared_ptr<IDataTransporter> candidate;
     Status buildRc = BuildTransporter(workerAddr, TransportHint::UB_CANDIDATE, rpcClient, recorder, candidate);
     if (buildRc.IsError() || candidate == nullptr) {
@@ -1223,6 +1374,12 @@ Status DataPlaneManager::RebuildStaleUbDataPlane(const HostPort &workerAddr,
         }
         CHECK_FAIL_RETURN_STATUS(entry->rpcClient == rpcClient && rpcClient->IsAlive(), K_TRY_AGAIN,
                                  "RPC client changed during UB data-plane rebuild");
+        CHECK_FAIL_RETURN_STATUS(entry->networkState == state
+                                     && IsCurrentEndpoint(workerAddr, state->incarnation, boundState),
+                                 K_NOT_READY, "Worker changed during URMA rebuild");
+        state->Publish(exchange, TransportMode::UB);
+        CHECK_FAIL_RETURN_STATUS(state->Mode() == TransportMode::UB, K_TRY_AGAIN,
+                                 "A newer exchange selected TCP during URMA rebuild");
         retired = std::move(entry->fallbackTransporter);
         entry->fallbackTransporter = std::move(candidate);
         entry->fallbackKind = AccessTransportKind::UB;
@@ -1305,6 +1462,10 @@ DataPlaneManager::UbReadAdmission DataPlaneManager::AdmitUbRead(const HostPort &
     }
     {
         bthread::RWLockRdGuard lock(entry->mutex);
+        if (entry->networkState && entry->networkState->Mode() == TransportMode::TCP
+            && ClientAllowsTcp() && IsCurrentNetworkState(workerAddr, *entry)) {
+            return UbReadAdmission::PROCEED;
+        }
         if (entry->UbRebuildCoolingDown(SteadyNowMs())) {
             if (degradedByCooldown != nullptr) {
                 *degradedByCooldown = true;
@@ -1387,7 +1548,7 @@ void DataPlaneManager::MarkShmDraining(const HostPort &workerAddr)
     }
 }
 
-void DataPlaneManager::Teardown(const HostPort &workerAddr)
+void DataPlaneManager::Teardown(const HostPort &workerAddr, bool incarnationChanged)
 {
     if (shutdown_.load(std::memory_order_acquire)) {
         return;
@@ -1401,7 +1562,7 @@ void DataPlaneManager::Teardown(const HostPort &workerAddr)
         if (entries_.find(accessor, workerAddr.ToString())) {
             entry = accessor->second;
             bthread::RWLockWrGuard lock(entry->mutex);
-            preserveEntry = entry->shmDraining;
+            preserveEntry = entry->shmDraining && !incarnationChanged;
             if (preserveEntry) {
                 staleTransporter = std::move(entry->fallbackTransporter);
                 staleRpcClient = std::move(entry->rpcClient);
@@ -1451,13 +1612,26 @@ Status DataPlaneManager::UpdateWorkerSnapshot(const WorkerSnapshot &snapshot)
                                  + std::to_string(workerSnapshotVersion_.load()) + " to "
                                  + std::to_string(snapshot.ringVersion));
     auto newLiveWorkers = std::make_shared<const std::unordered_set<std::string>>(std::move(liveWorkers));
-    auto workerIncarnations =
-        std::make_shared<const std::unordered_map<HostPort, std::string>>(snapshot.workerIncarnations);
+    const auto oldAdmission = std::atomic_load(&endpointAdmissionSnapshot_);
+    auto workerIncarnations = oldAdmission == nullptr ? nullptr : oldAdmission->workerIncarnations;
+    const bool changed = workerIncarnations != nullptr && *workerIncarnations != snapshot.workerIncarnations;
+    if (workerIncarnations == nullptr || changed) {
+        workerIncarnations =
+            std::make_shared<const std::unordered_map<HostPort, std::string>>(snapshot.workerIncarnations);
+    }
     auto endpointAdmission = std::make_shared<const EndpointAdmissionSnapshot>(
         snapshot.ringVersion, newLiveWorkers, snapshot.provisional,
         snapshot.provisional ? 0 : SteadyNowMs(), workerIncarnations,
         std::make_shared<const std::unordered_set<HostPort>>(snapshot.shmReuseCandidates));
     std::atomic_store(&endpointAdmissionSnapshot_, std::move(endpointAdmission));
+    if (changed) {
+        for (const auto &[worker, oldId] : *oldAdmission->workerIncarnations) {
+            const auto next = snapshot.workerIncarnations.find(worker);
+            if (next != snapshot.workerIncarnations.end() && next->second != oldId) {
+                Teardown(worker, true);
+            }
+        }
+    }
     ubPortHealthVerifier_.ReconcileTopology(snapshot.workerIncarnations);
     std::unordered_set<HostPort> workers;
     workers.reserve(snapshot.workerIncarnations.size());
@@ -1583,12 +1757,16 @@ Status DataPlaneManager::BuildUbTransporter(const HostPort &workerAddr,
                              "Call DataPlaneManager::Init before creating UB data-plane transport");
 
     auto ubConnection = std::make_shared<UbConnection>(rpcClient);
-    Status rc = ubConnection->Establish(workerAddr, recorder);
+    const auto incarnation = FindIncarnation(CurrentIncarnations(), workerAddr);
+    auto state = MatchingBoundTransportState(workerAddr, incarnation);
+    Status rc = ubConnection->Establish(workerAddr, recorder, [&] {
+        return IsCurrentEndpoint(workerAddr, incarnation, state);
+    });
     if (rc.IsOk() && ubConnection->IsAlive()) {
         out = std::make_shared<UbTransporter>(rpcClient, ubConnection, ubBufferProvider_, releasePool_);
         return Status::OK();
     }
-    if (rc.GetCode() == K_NOT_SUPPORTED) {
+    if (rc.GetCode() == K_NOT_SUPPORTED || rc.GetCode() == K_URMA_PEER_UNSUPPORTED || rc.GetCode() == K_NOT_READY) {
         return rc;
     }
     return Status(K_URMA_CONNECT_FAILED, "UB establish failed: " + rc.GetMsg());

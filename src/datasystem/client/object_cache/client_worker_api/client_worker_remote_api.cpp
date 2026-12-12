@@ -77,7 +77,8 @@ constexpr uint64_t P2P_SUBSCRIBE_TIMEOUT_MS = 20000;
 constexpr uint32_t MAX_PUBLISH_SESSION_REBUILD_ATTEMPTS = 32;
 
 namespace {
-Status ValidateMultiCreateResponse(const MultiCreateReqPb &req, const MultiCreateRspPb &rsp, bool mapsShm)
+Status ValidateMultiCreateResponse(const MultiCreateReqPb &req, const MultiCreateRspPb &rsp, bool mapsShm,
+                                   bool acceptUrma)
 {
     CHECK_FAIL_RETURN_STATUS(rsp.results_size() == req.data_size_size()
                                  && (req.skip_check_existence() || rsp.exists_size() == rsp.results_size()),
@@ -88,11 +89,9 @@ Status ValidateMultiCreateResponse(const MultiCreateReqPb &req, const MultiCreat
         if (!req.skip_check_existence() && rsp.exists(i)) {
             continue;
         }
-#ifdef USE_URMA
-        if (IsUrmaEnabled() && item.has_urma_info()) {
+        if (acceptUrma && item.has_urma_info()) {
             continue;
         }
-#endif
         CHECK_FAIL_RETURN_STATUS(item.store_fd() > 0 && item.store_fd() <= INT_MAX && !item.shm_id().empty()
                                      && item.offset() <= item.mmap_size() && item.offset() <= PTRDIFF_MAX
                                      && item.metadata_size() <= item.mmap_size() - item.offset()
@@ -111,6 +110,7 @@ Status AppendPublishPayload(std::atomic<uint64_t> &pendingBytes, const std::shar
                             std::vector<MemView> &payloads, UrmaFallbackTcpLimiter::Ticket &ticket)
 {
     if (IsUrmaFallbackPayload(bufferInfo)) {
+        CHECK_FAIL_RETURN_STATUS(FLAGS_enable_transport_fallback, K_URMA_ERROR, URMA_TRANSPORT_FAILED_MSG);
         auto rc = UrmaFallbackTcpLimiter::TryAcquire(pendingBytes, bufferInfo->dataSize,
                                                      Status(StatusCode::K_URMA_ERROR, URMA_TRANSPORT_FAILED_MSG),
                                                      CLIENT_TO_WORKER_FALLBACK, ticket);
@@ -365,6 +365,7 @@ Status ClientWorkerRemoteApi::Create(const std::string &objectKey, int64_t dataS
                                      uint64_t &metadataSize, std::shared_ptr<ShmUnitInfo> &shmBuf,
                                      std::shared_ptr<UrmaRemoteAddrPb> &urmaDataInfo, int32_t requestTimeoutMs)
 {
+    RETURN_IF_NOT_OK(CheckNetworkTransport(dataSize > 0 && ShmCreateable(static_cast<uint64_t>(dataSize))));
     METRIC_TIMER(metrics::KvMetricId::CLIENT_RPC_CREATE_LATENCY);
     const bool traceEnabled = ShouldCollectLatencyTrace(GetClientLatencyTraceConfig());
     VLOG(1) << AppendSrcDstForLog(FormatString("Begin to create object, client id: %s, object key: %s",
@@ -420,13 +421,15 @@ Status ClientWorkerRemoteApi::Create(const std::string &objectKey, int64_t dataS
     shmBuf->id = ShmKey::Intern(rsp.shm_id());
     metadataSize = rsp.metadata_size();
     version = workerVersion_.load(std::memory_order_relaxed);
-    FillCreateUrmaInfo(IsUrmaEnabled(), rsp, urmaDataInfo);
+    FillCreateUrmaInfo(CanAcceptUrmaInfo(), rsp, urmaDataInfo);
     return Status::OK();
 }
 
 Status ClientWorkerRemoteApi::MultiCreate(bool skipCheckExistence, std::vector<MultiCreateParam> &createParams,
-                                          uint32_t &version, std::vector<bool> &exists, bool &useShmTransfer)
+                                          bool canUseShm, uint32_t &version, std::vector<bool> &exists,
+                                          bool &useShmTransfer, std::vector<ShmKey> *unused)
 {
+    RETURN_IF_NOT_OK(CheckNetworkTransport(canUseShm));
     METRIC_TIMER(metrics::KvMetricId::CLIENT_RPC_CREATE_LATENCY);
     MultiCreateReqPb req;
     req.set_skip_check_existence(skipCheckExistence);
@@ -457,24 +460,37 @@ Status ClientWorkerRemoteApi::MultiCreate(bool skipCheckExistence, std::vector<M
         return WithRpcDiag(status, "MultiCreate", hostPort_);
     }
 
-    const bool mapsShm = IsShmEnable() && CheckUseTransferForMultiCreateRsp(rsp, skipCheckExistence);
-    auto rc = ValidateMultiCreateResponse(req, rsp, mapsShm);
-    if (rc.IsError()) {
+    const bool shm = IsShmEnable();
+    const bool acceptUrma = CanAcceptUrmaInfo();
+    const auto hasAllocation = [shm, acceptUrma](const auto &item) {
+        return (shm && !item.shm_id().empty()) || (acceptUrma && item.has_urma_info());
+    };
+    const bool useTransfer = (shm && skipCheckExistence)
+        || ((shm || acceptUrma) && std::any_of(rsp.results().begin(), rsp.results().end(), hasAllocation));
+    auto rc = ValidateMultiCreateResponse(req, rsp, shm && useTransfer, acceptUrma);
+    if (rc.IsError() || !useTransfer) {
         std::vector<ShmKey> allocated;
         for (const auto &item : rsp.results()) {
             if (!item.shm_id().empty()) {
                 allocated.push_back(ShmKey::Intern(item.shm_id()));
             }
         }
-        if (!allocated.empty()) {
-            LOG_IF_ERROR(DecreaseWorkerRef(allocated), "Release allocations after invalid MultiCreate response");
+        if (rc.IsOk() && unused != nullptr) {
+            *unused = std::move(allocated);
+        } else if (!allocated.empty()) {
+            LOG_IF_ERROR(DecreaseWorkerRef(allocated), "Release unused MultiCreate allocations");
         }
-        return rc;
+        RETURN_IF_NOT_OK(rc);
     }
     if (!skipCheckExistence) {
         exists.assign(rsp.exists().begin(), rsp.exists().end());
     }
-    PostMultiCreate(skipCheckExistence, rsp, createParams, useShmTransfer, point, version, exists);
+    useShmTransfer = useTransfer;
+    version = workerVersion_.load(std::memory_order_relaxed);
+    if (useTransfer) {
+        point.RecordAndReset(PerfKey::CLIENT_MULTI_CREATE_FILL_PARAM);
+        FillCreateParamsFromMultiCreateRsp(rsp, skipCheckExistence, createParams, exists, acceptUrma);
+    }
     return Status::OK();
 }
 
@@ -505,24 +521,6 @@ bool ClientWorkerRemoteApi::IsAllGetFailed(GetRspPb &rsp)
     return true;
 }
 
-#ifdef USE_URMA
-Status ClientWorkerRemoteApi::PrepareGetUrmaBuffer(const GetParam &getParam, GetReqPb &req,
-                                                   std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle,
-                                                   uint8_t *&ubBufferPtr, uint64_t &ubBufferSize)
-{
-    if (getParam.hixlPhysicalDevice >= 0 || !IsUrmaEnabled() || IsShmEnable()) {
-        return Status::OK();
-    }
-    if (getParam.ubTotalSize > 0) {
-        PrepareUrmaBuffer(req, ubBufferHandle, ubBufferPtr, ubBufferSize, getParam.ubTotalSize);
-    } else {
-        LOG(WARNING) << "UB size was not resolved before Get, fallback to TCP/IP payload, object key: "
-                     << VectorToString(getParam.objectKeys);
-    }
-    return Status::OK();
-}
-#endif
-
 Status ClientWorkerRemoteApi::Get(const GetParam &getParam, uint32_t &version, GetRspPb &rsp,
                                   std::vector<RpcMessage> &payloads, Status *ingressRpcStatus)
 {
@@ -532,6 +530,8 @@ Status ClientWorkerRemoteApi::Get(const GetParam &getParam, uint32_t &version, G
     const int64_t &subTimeoutMs = getParam.subTimeoutMs;
     GetReqPb req;
     RETURN_IF_NOT_OK(PreGet(getParam, subTimeoutMs, req));
+    const bool usesDeviceTransport = req.has_physical_device_id() || !req.comm_id().empty();
+    RETURN_IF_NOT_OK(CheckNetworkTransport(IsShmEnable() || usesDeviceTransport));
     int64_t requestTimeoutUs =
         std::max<int64_t>(subTimeoutMs * ONE_THOUSAND, ApiDeadline::Instance().ApiRemainingUs());
     req.set_request_timeout(TimeoutDuration::CeilUsToMs(requestTimeoutUs));
@@ -546,16 +546,28 @@ Status ClientWorkerRemoteApi::Get(const GetParam &getParam, uint32_t &version, G
     std::shared_ptr<UrmaManager::BufferHandle> ubBufferHandle;
     uint8_t *ubBufferPtr = nullptr;
     uint64_t ubBufferSize = 0;
-    if (getParam.ubPreAllocHandle != nullptr) {
-        auto *handle = static_cast<const UrmaManager::BufferHandle *>(getParam.ubPreAllocHandle);
-        UrmaRemoteAddrPb urmaInfo;
-        RETURN_IF_NOT_OK(UrmaManager::Instance().FillRemoteAddr(*handle, urmaInfo));
-        req.set_ub_buffer_size(handle->GetSegmentSize());
-        *req.mutable_urma_info() = urmaInfo;
-    } else {
-        RETURN_IF_NOT_OK(PrepareGetUrmaBuffer(getParam, req, ubBufferHandle, ubBufferPtr, ubBufferSize));
+    if (!usesDeviceTransport && !IsShmEnable() && CanAcceptUrmaInfo()) {
+        if (getParam.ubPreAllocHandle != nullptr) {
+            auto *handle = static_cast<const UrmaManager::BufferHandle *>(getParam.ubPreAllocHandle);
+            UrmaRemoteAddrPb urmaInfo;
+            RETURN_IF_NOT_OK(UrmaManager::Instance().FillRemoteAddr(*handle, urmaInfo));
+            req.set_ub_buffer_size(handle->GetSegmentSize());
+            *req.mutable_urma_info() = urmaInfo;
+        } else {
+            auto rc = PrepareUrmaBuffer(req, ubBufferHandle, ubBufferPtr, ubBufferSize, getParam.ubTotalSize);
+            if (rc.IsError()) {
+                if (!ClientAllowsTcp()) {
+                    return rc;
+                }
+                LOG(WARNING) << "UB receive buffer unavailable, using TCP payload: " << rc.ToString();
+                ubBufferHandle.reset();
+            }
+        }
+        if (req.has_urma_info()) {
+            RETURN_IF_NOT_OK(CheckClientLocalUbPortHealth());
+        }
     }
-    if (getParam.actualTransportKind != nullptr) {
+    if (!usesDeviceTransport && getParam.actualTransportKind != nullptr) {
         *getParam.actualTransportKind = req.has_urma_info() ? AccessTransportKind::UB : AccessTransportKind::TCP;
     }
 #endif
@@ -672,10 +684,21 @@ Status ClientWorkerRemoteApi::InvalidateBuffer(const std::string &objectKey)
     return DS_OC_DISPATCH(InvalidateBuffer, opts, req, rsp);
 }
 
+Status ClientWorkerRemoteApi::CheckTcpPublish() const
+{
+    CHECK_FAIL_RETURN_STATUS(ClientAllowsTcp(), K_NOT_SUPPORTED,
+                             "Client transport protocol list does not permit an ordinary TCP publish");
+    CHECK_FAIL_RETURN_STATUS(!HasClientTransportPolicy() || !CanUseUbDataPlane(), K_URMA_NEED_CONNECT,
+                             "UB publish requires a URMA allocation");
+    return Status::OK();
+}
+
 Status ClientWorkerRemoteApi::Publish(const std::shared_ptr<ObjectBufferInfo> &bufferInfo, bool isShm,
                                       const std::unordered_set<std::string> &nestedKeys, uint32_t ttlSecond,
                                       int existence, int32_t requestTimeoutMs)
 {
+    const bool usesExistingAllocation = isShm || IsUrmaFallbackPayload(bufferInfo);
+    RETURN_IF_NOT_OK(CheckNetworkTransport(usesExistingAllocation));
     METRIC_TIMER(metrics::KvMetricId::CLIENT_RPC_PUBLISH_LATENCY);
     auto config = GetClientLatencyTraceConfig();
     const bool traceEnabled = ShouldCollectLatencyTrace(config);
@@ -684,6 +707,9 @@ Status ClientWorkerRemoteApi::Publish(const std::shared_ptr<ObjectBufferInfo> &b
     std::vector<MemView> payloads;
     UrmaFallbackTcpLimiter::Ticket fallbackTicket;
     if (!isShm && !bufferInfo->ubDataSentByMemoryCopy) {
+        if (!usesExistingAllocation) {
+            RETURN_IF_NOT_OK(CheckTcpPublish());
+        }
         RETURN_IF_NOT_OK(AppendPublishPayload(urmaFallbackTcpPendingBytes_, bufferInfo, payloads, fallbackTicket));
     }
     PublishRspPb rsp;
@@ -846,9 +872,9 @@ Status ClientWorkerRemoteApi::MultiPublish(const std::vector<std::shared_ptr<Obj
     RecordMultiPublishWriteBytes(payloadBytes, shmBytes);
     AccessTransportKind batchKind = AccessTransportKind::SHM;
     for (const auto &info : bufferInfo) {
-        const AccessTransportKind k = info->ubDataSentByMemoryCopy
-            ? AccessTransportKind::UB
-            : ((info->shmId.Empty() && !IsShmEnable()) ? AccessTransportKind::TCP : AccessTransportKind::SHM);
+        const bool sentPayload = info->shmId.Empty() || IsUrmaFallbackPayload(info);
+        const auto k = info->ubDataSentByMemoryCopy ? AccessTransportKind::UB
+            : (sentPayload ? AccessTransportKind::TCP : AccessTransportKind::SHM);
         batchKind = static_cast<AccessTransportKind>(
             std::max(static_cast<uint8_t>(batchKind), static_cast<uint8_t>(k)));
     }
@@ -894,23 +920,35 @@ Status ClientWorkerRemoteApi::BuildMultiPublishPayloads(
         // Measure once per D2H request. Do not emit this point for ordinary MultiPublish calls.
         serializePoint.emplace(PerfKey::CLIENT_D2H_SERIALIZE_BLOB_SIZES);
     }
+    bool checkNetwork = ClientPrefersUrma();
+    bool checkTcp = deviceBlobRefs.empty();
     for (size_t i = 0; i < bufferInfo.size(); ++i) {
-        if (bufferInfo[i]->shmId.Empty() || IsUrmaFallbackPayload(bufferInfo[i])) {
-            if (IsUrmaFallbackPayload(bufferInfo[i])) {
+        const auto &info = bufferInfo[i];
+        const bool fallback = IsUrmaFallbackPayload(info);
+        if (checkNetwork && !fallback && (info->shmId.Empty() || info->mmapEntry == nullptr || info->ubUrmaDataInfo)) {
+            RETURN_IF_NOT_OK(CheckNetworkTransport());
+            checkNetwork = false;
+        }
+        if (info->shmId.Empty() || fallback) {
+            if (fallback) {
                 fallbackTickets.emplace_back();
-                RETURN_IF_NOT_OK(AppendPublishPayload(urmaFallbackTcpPendingBytes_, bufferInfo[i], payloads,
+                RETURN_IF_NOT_OK(AppendPublishPayload(urmaFallbackTcpPendingBytes_, info, payloads,
                                                       fallbackTickets.back()));
             } else {
-                payloads.emplace_back(bufferInfo[i]->pointer, bufferInfo[i]->dataSize);
+                if (checkTcp) {
+                    RETURN_IF_NOT_OK(CheckTcpPublish());
+                    checkTcp = false;
+                }
+                payloads.emplace_back(info->pointer, info->dataSize);
             }
-            if (!bufferInfo[i]->ubDataSentByMemoryCopy) {
-                payloadBytes += bufferInfo[i]->dataSize;
+            if (!info->ubDataSentByMemoryCopy) {
+                payloadBytes += info->dataSize;
             }
         } else {
-            shmBytes += bufferInfo[i]->dataSize;
+            shmBytes += info->dataSize;
         }
         const auto *currentBlobList = deviceBlobRefs.empty() ? nullptr : deviceBlobRefs[i];
-        FillMultiPublishObjectInfo(bufferInfo[i], currentBlobList, req);
+        FillMultiPublishObjectInfo(info, currentBlobList, req);
     }
     if (serializePoint.has_value()) {
         serializePoint->Record();

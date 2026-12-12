@@ -78,6 +78,11 @@ public:
     Status Init(int32_t requestTimeoutMs, int32_t connectTimeoutMs, uint64_t fastTransportSize = 0,
                 int32_t initAttemptTimeoutMs = -1) override;
 
+    Status PrepareNetworkTransport() override
+    {
+        return CheckNetworkTransport(false);
+    }
+
     std::shared_ptr<IClientWorkerApi> CloneWith(
         HostPort hostPort, HeartbeatType heartbeatType = HeartbeatType::RPC_HEARTBEAT,
         SensitiveValue token = "", Signature *signature = nullptr, std::string tenantId = "") const override
@@ -135,8 +140,9 @@ public:
     Status GetBlobsInfo(const std::string &devObjKey, int32_t timeoutMs, std::vector<Blob> &blobs) override;
     Status AckRecvFinish(AckRecvFinishReqPb &req) override;
     Status RemoveP2PLocation(const std::string &objectKey, int32_t deviceId) override;
-    Status MultiCreate(bool skipCheckExistence, std::vector<MultiCreateParam> &createParams, uint32_t &version,
-                       std::vector<bool> &exists, bool &useShmTransfer) override;
+    Status MultiCreate(bool skipCheckExistence, std::vector<MultiCreateParam> &createParams,
+                       bool canUseShm, uint32_t &version, std::vector<bool> &exists, bool &useShmTransfer,
+                       std::vector<ShmKey> *unused = nullptr) override;
     Status HealthCheck(ServerState &state) override;
     Status ReconnectWorker(const std::vector<std::string> &gRefIds) override;
     /**
@@ -162,11 +168,8 @@ public:
     bool WorkerSupportPiplnRH2D() override;
 
 private:
-#ifdef USE_URMA
-    Status PrepareGetUrmaBuffer(const GetParam &getParam, GetReqPb &req,
-                                std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle, uint8_t *&ubBufferPtr,
-                                uint64_t &ubBufferSize);
-#endif
+
+    Status CheckTcpPublish() const;
 
     /**
      * @brief Try to get Shm lock for decrease buffer.

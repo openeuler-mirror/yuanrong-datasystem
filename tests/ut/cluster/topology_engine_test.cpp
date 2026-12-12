@@ -1492,10 +1492,17 @@ TEST(TopologyEngineTest, TopologyPublicationPreservesFailuresUntilPeerIncarnatio
     NoopTopologyCallbacks callbacks;
     const std::string clusterName = "preserve-peer-rpc-failure";
     PutTopology(proxy, clusterName, MakeTopologyWithPeer(1));
-    auto engine = BuildEngine(proxy, ingress, callbacks, clusterName);
-    ASSERT_NE(engine, nullptr);
-
     HostPort peer("127.0.0.1", 10'002);
+    std::vector<std::string> retiredPeerIds;
+    TopologyEngine::Builder builder;
+    ConfigureBuilder(builder, proxy, ingress, callbacks, clusterName);
+    builder.SetMemberRetiredHandler([&](const HostPort &retiredPeer, const std::string &memberId) {
+        EXPECT_EQ(retiredPeer, peer);
+        retiredPeerIds.push_back(memberId);
+    });
+    std::unique_ptr<TopologyEngine> engine;
+    DS_ASSERT_OK(builder.Build(engine));
+
     const auto now = std::chrono::steady_clock::now();
     TopologyEngineTestPeer::RecordPeerRpcFailure(*engine, peer, now - std::chrono::milliseconds(1'600));
     TopologyEngineTestPeer::RecordPeerRpcFailure(*engine, peer, now - std::chrono::milliseconds(800));
@@ -1506,11 +1513,17 @@ TEST(TopologyEngineTest, TopologyPublicationPreservesFailuresUntilPeerIncarnatio
     DS_ASSERT_OK(TopologyEngineTestPeer::ReloadTopology(*engine));
 
     EXPECT_EQ(TopologyEngineTestPeer::GetFailedTargets(*engine, now), std::vector<std::string>({ peer.ToString() }));
+    EXPECT_TRUE(retiredPeerIds.empty());
 
     PutTopology(proxy, clusterName, MakeTopologyWithPeer(3, 1, 'c'));
     DS_ASSERT_OK(TopologyEngineTestPeer::ReloadTopology(*engine));
 
     EXPECT_TRUE(TopologyEngineTestPeer::GetFailedTargets(*engine, now).empty());
+    EXPECT_EQ(retiredPeerIds, std::vector<std::string>({ std::string(16, 'b') }));
+
+    PutTopology(proxy, clusterName, MakeTopology(4));
+    DS_ASSERT_OK(TopologyEngineTestPeer::ReloadTopology(*engine));
+    EXPECT_EQ(retiredPeerIds, std::vector<std::string>({ std::string(16, 'b'), std::string(16, 'c') }));
 }
 
 TEST(TopologyEngineTest, RemovedPeerCannotCarryFailureEvidenceIntoReplacement)

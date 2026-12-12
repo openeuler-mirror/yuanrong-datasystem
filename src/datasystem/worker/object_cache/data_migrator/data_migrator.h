@@ -93,6 +93,11 @@ public:
         ubAdmission_ = admission;
     }
 
+    void SetPeerUrmaResolver(std::function<Status(const HostPort &, bool &)> resolver)
+    {
+        resolvePeerUrma_ = std::move(resolver);
+    }
+
     /**
      * @brief Observe the health summary attached to a migration response.
      * @param[in] observer Callback owned by the Worker service lifecycle.
@@ -303,7 +308,6 @@ private:
     Status SelectRedirectTarget(const std::string &originAddr, uint64_t totalSize,
                                 std::shared_ptr<SelectionStrategy> &strategy, HostPort &target) const;
     bool LearnStructuredUbFailure(const MigrateDataHandler::MigrateResult &result, bool &localOperator);
-    bool IsLocalMigrationOperatorUnavailable() const;
     Status ConfigureSendAdmission(MigrateDataHandler &handler, const std::string &targetAddress);
 
     /**
@@ -333,6 +337,7 @@ private:
     PeerUbAdmission *ubAdmission_{ nullptr };
     UbHealthSummaryApplyHook ubHealthSummaryObserver_;
     MigrateDataHandler::AppendHandoff appendHandoff_;
+    std::function<Status(const HostPort &, bool &)> resolvePeerUrma_;
 
     std::unique_ptr<ThreadPool> threadPool_;
 

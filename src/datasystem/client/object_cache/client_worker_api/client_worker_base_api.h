@@ -87,13 +87,14 @@ protected:
     void FillDevObjMeta(const std::shared_ptr<DeviceBufferInfo> &bufferInfo, const std::vector<Blob> &blobs,
                         DeviceObjectMetaPb *metaPb);
 
-    bool CheckUseTransferForMultiCreateRsp(const MultiCreateRspPb &rsp, bool skipCheckExistence) const;
+    bool CanAcceptUrmaInfo() const
+    {
+        return IsUrmaEnabled() && NetworkTransportMode() != TransportMode::TCP;
+    }
+
     void FillCreateParamsFromMultiCreateRsp(const MultiCreateRspPb &rsp, bool skipCheckExistence,
                                             std::vector<MultiCreateParam> &createParams,
-                                            const std::vector<bool> &exists);
-    void PostMultiCreate(bool skipCheckExistence, const MultiCreateRspPb &rsp,
-                         std::vector<MultiCreateParam> &createParams, bool &useShmTransfer, PerfPoint &point,
-                         uint32_t &version, std::vector<bool> &exists);
+                                            const std::vector<bool> &exists, bool acceptUrma);
 
     Status SendBufferViaUb(const std::shared_ptr<ObjectBufferInfo> &bufferInfo, const void *data,
                            uint64_t length, bool traceEnabled) override;
@@ -101,12 +102,13 @@ protected:
     Status SendBufferViaUbFromPool(const std::shared_ptr<ObjectBufferInfo> &bufferInfo, const void *data,
                                    uint64_t length, bool traceEnabled) override;
 
+
 #ifdef USE_URMA
     Status PipelineDataTransferHelper(const std::shared_ptr<ObjectBufferInfo> &bufferInfo, const void *data,
                                       uint64_t totalSize, std::shared_ptr<UrmaManager::BufferHandle> &bufHandle,
                                       uint64_t realSize);
 
-    void PrepareUrmaBuffer(GetReqPb &req, std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle,
+    Status PrepareUrmaBuffer(GetReqPb &req, std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle,
                            uint8_t *&ubBufferPtr, uint64_t &ubBufferSize, uint64_t requiredSize);
     Status FillUrmaBuffer(std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle, GetRspPb &rsp,
                           std::vector<RpcMessage> &payloads, uint8_t *ubBufferPtr, uint64_t ubBufferSize);

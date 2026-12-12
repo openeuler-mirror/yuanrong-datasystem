@@ -380,11 +380,17 @@ Status UbTransporter::BatchGet(const DataGetBatchRequest &inputs, DataGetBatchRe
         begin = end;
     }
 
+    if (!tcpFallbackIndexes.empty() && !ClientAllowsTcp()) {
+        for (auto index : tcpFallbackIndexes) {
+            pendingOutputs[index].status = Status(K_URMA_ERROR, "Unable to allocate URMA BatchGet receive buffer");
+        }
+        tcpFallbackIndexes.clear();
+    }
     if (!tcpFallbackIndexes.empty()) {
         std::sort(tcpFallbackIndexes.begin(), tcpFallbackIndexes.end());
         DataGetBatchRequest fallbackInputs;
         fallbackInputs.reserve(tcpFallbackIndexes.size());
-        for (size_t index : tcpFallbackIndexes) {
+        for (auto index : tcpFallbackIndexes) {
             fallbackInputs.emplace_back(inputs[index]);
         }
 

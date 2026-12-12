@@ -281,6 +281,10 @@ public:
         }
         for (int i = 0; i < req.object_key_size(); ++i) {
             auto *item = rsp.add_results();
+            if (!req.skip_check_existence() && req.object_key(i) == "nx-existing") {
+                rsp.add_exists(true);
+                continue;
+            }
             item->set_shm_id(req.object_key(i));
             item->set_store_fd(1);
             item->set_mmap_size(req.data_size(i));
@@ -624,14 +628,35 @@ TEST_F(ClientWorkerRemoteApiReconnectTest, MultiCreateUsesOrdinaryShmAndReleases
     uint32_t version = 0;
     std::vector<bool> exists;
     bool usesShm = false;
-    DS_ASSERT_OK(api_->MultiCreate(false, valid, version, exists, usesShm));
+    DS_ASSERT_OK(api_->MultiCreate(false, valid, size, version, exists, usesShm));
     EXPECT_TRUE(usesShm);
     EXPECT_EQ(valid.front().shmBuf->id, ShmKey::Intern(good));
     EXPECT_EQ(ocService_->releasedAllocations_.load(), 0u);
 
     ocService_->invalidCreateRange_ = true;
-    EXPECT_EQ(api_->MultiCreate(false, invalid, version, exists, usesShm).GetCode(), K_INVALID);
+    EXPECT_EQ(api_->MultiCreate(false, invalid, size, version, exists, usesShm).GetCode(), K_INVALID);
     EXPECT_EQ(ocService_->releasedAllocations_.load(), 1u);
+}
+
+TEST_F(ClientWorkerRemoteApiReconnectTest, TcpMultiCreateReturnsUnusedAllocationsForBatchRelease)
+{
+    ScopedRequestContext ctx;
+    ApiDeadlineGuard deadline(kRequestTimeoutMs);
+    GetRequestContext()->reqTimeoutDuration.Init(kRequestTimeoutMs);
+    api_->shmEnableType_ = ShmEnableType::NONE;
+    const std::string first = "first", existing = "nx-existing", second = "second";
+    std::vector<object_cache::MultiCreateParam> params{ { 0, first, 64 }, { 1, existing, 64 }, { 2, second, 64 } };
+    std::vector<bool> exists;
+    std::vector<ShmKey> unused;
+    bool transfer = true;
+    uint32_t version = 0;
+    DS_ASSERT_OK(api_->MultiCreate(false, params, false, version, exists, transfer, &unused));
+    EXPECT_FALSE(transfer);
+    EXPECT_EQ(exists, (std::vector<bool>{ false, true, false }));
+    EXPECT_EQ(unused, (std::vector<ShmKey>{ ShmKey::Intern(first), ShmKey::Intern(second) }));
+    EXPECT_EQ(ocService_->releasedAllocations_.load(), 0u);
+    DS_ASSERT_OK(api_->DecreaseWorkerRef(unused));
+    EXPECT_EQ(ocService_->releasedAllocations_.load(), 2u);
 }
 
 TEST_F(ClientWorkerRemoteApiReconnectTest, GetSeparatesServerStatusFromIngressFailure)

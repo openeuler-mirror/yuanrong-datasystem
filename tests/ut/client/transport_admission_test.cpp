@@ -144,6 +144,13 @@ public:
         return providerProbeStatus;
     }
 
+    Status InvokeDecreaseReference(const TransportRequestContext &, const ShmKey &shmId, bool) override
+    {
+        releasedShmIds.push_back(shmId);
+        return Status::OK();
+    }
+
+    std::vector<ShmKey> releasedShmIds;
     ProviderUbRecoveryProbeRspPb providerProbeResponse;
     Status providerProbeStatus{ Status::OK() };
 
@@ -360,6 +367,19 @@ public:
         RETURN_IF_NOT_OK(client->Init());
         output = std::move(client);
         return Status::OK();
+    }
+
+    void ExpectControlOnlyRelease(const ObjectBuffer &buffer)
+    {
+        const auto &info = ObjectBufferInternal::GetInfo(buffer);
+        std::shared_ptr<WorkerRpcClient> rpc;
+        ASSERT_TRUE(GetOrCreateRpcClient(info.workerAddr, rpc).IsOk());
+        auto client = std::dynamic_pointer_cast<FakeWorkerRpcClient>(rpc);
+        ASSERT_NE(client, nullptr);
+        EXPECT_EQ(client->releasedShmIds, std::vector<ShmKey>{ info.shmId });
+        ASSERT_EQ(builtTransporters.size(), 1u);
+        EXPECT_EQ(builtTransporters.front()->kind, AccessTransportKind::UB);
+        EXPECT_EQ(builtTransporters.front()->releaseCount, 0);
     }
 
     Status BuildTransporter(const HostPort &workerAddr, TransportHint hint, const std::shared_ptr<WorkerRpcClient> &,
@@ -1496,9 +1516,7 @@ TEST(TransportLayerAdmissionTest, Cqe4DoesNotDirectlyCloseAdmission)
 
     EXPECT_EQ(layer.Set(*buffer, MakeSetParam()).GetCode(), K_URMA_ERROR);
     EXPECT_TRUE(layer.CheckLocalUbSenderAdmission().IsOk());
-    ASSERT_EQ(manager->builtTransporters.size(), 2u);
-    EXPECT_EQ(manager->builtTransporters.back()->kind, AccessTransportKind::TCP);
-    EXPECT_EQ(manager->builtTransporters.back()->releaseCount, 1);
+    manager->ExpectControlOnlyRelease(*buffer);
     EXPECT_TRUE(layer.Set(*buffer, MakeSetParam()).IsOk());
     std::shared_ptr<ObjectBuffer> nextBuffer;
     EXPECT_TRUE(layer.Create(MakeAddress(31), "next", 64, MakeCreateParam(), nextBuffer).IsOk());
@@ -1558,6 +1576,7 @@ TEST(TransportLayerAdmissionTest, Cqe4DoesNotDirectlyBlockSharedMemoryTransport)
     manager->builtTransporters.front()->setUbFailureReports = { Status(K_URMA_ERROR, "local sender error 4") };
     manager->builtTransporters.front()->setUbCqeStatuses = { 4 };
     ASSERT_EQ(layer.Set(*ubBuffer, MakeSetParam()).GetCode(), K_URMA_ERROR);
+    manager->ExpectControlOnlyRelease(*ubBuffer);
 
     advisor->SetHint(TransportHint::SHM_CANDIDATE);
     std::shared_ptr<ObjectBuffer> shmBuffer;

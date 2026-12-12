@@ -141,6 +141,7 @@ Status TcpTransporter::CreateBuffer(const HostPort &workerAddr, const std::strin
     info->workerAddr = workerAddr;
     info->objectMode = ModeInfo(param.consistencyType, param.writeMode);
     info->ubDataSentByMemoryCopy = false;
+    info->tcpWriteAllocation = true;
     // ObjectBuffer owns and validates the plain TCP allocation.
     info->pointer = nullptr;
 

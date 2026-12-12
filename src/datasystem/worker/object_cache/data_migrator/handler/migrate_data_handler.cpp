@@ -65,24 +65,17 @@ MigrateDataHandler::MigrateDataHandler(MigrateType type, const std::string &loca
       rebalancePolicyFence_(std::move(rebalancePolicyFence)),
       stoppingPtr_(stoppingPtr)
 {
-    if (ShouldUseFastTransport()) {
-        transport_ = std::make_shared<FastMigrateTransport2>();
-    } else {
-        transport_ = std::make_shared<TcpMigrateTransport>();
-    }
+}
+
+bool MigrateDataHandler::ShouldResolvePeerTransport() const
+{
+    // Only the TCP request can carry heat metadata or retain the source copy.
+    return objectHeats_.empty() && type_ != MigrateType::REBALANCE_KEEP_LOCAL;
 }
 
 bool MigrateDataHandler::ShouldUseFastTransport() const
 {
-    // Heat metadata is carried only by the TCP request.
-    if (!objectHeats_.empty()) {
-        return false;
-    }
-    // Fast transport cannot preserve the source copy required by REBALANCE_KEEP_LOCAL.
-    if (type_ == MigrateType::REBALANCE_KEEP_LOCAL) {
-        return false;
-    }
-    return IsUrmaEnabled();
+    return ShouldResolvePeerTransport() && IsUrmaEnabled();
 }
 
 MigrateDataHandler::MigrateResult MigrateDataHandler::MigrateDataToRemote()
@@ -151,7 +144,7 @@ bool MigrateDataHandler::SendAppendBatch(const std::vector<std::string> &keys, c
         return false;
     }
     NotifyRemoteGetRspPb rsp;
-    auto rc = handoff(keys, *remoteApi_, ShouldUseFastTransport(), rsp);
+    auto rc = handoff(keys, *remoteApi_, useUbTransport_, rsp);
     if (rsp.has_ub_health_summary()) {
         CaptureRemoteUbHealth(rsp.ub_health_summary());
     }
@@ -230,7 +223,22 @@ Status MigrateDataHandler::MigrateDataInBatches(std::vector<std::string> &needMi
 
 Status MigrateDataHandler::PrepareRemoteMigration(const std::vector<std::string> &needMigrateDataIds)
 {
-    Status s = SpyOnRemoteRemainBytes();
+    useUbTransport_ = ShouldUseFastTransport();
+    Status s = Status::OK();
+    if (ShouldResolvePeerTransport() && resolvePeerUrma_) {
+        s = resolvePeerUrma_(useUbTransport_);
+    }
+    if (s.IsOk() && sendAdmission_) {
+        s = sendAdmission_();
+    }
+    if (s.IsOk()) {
+        if (useUbTransport_) {
+            transport_ = std::make_shared<FastMigrateTransport2>();
+        } else {
+            transport_ = std::make_shared<TcpMigrateTransport>();
+        }
+        s = SpyOnRemoteRemainBytes();
+    }
     if (s.IsError()) {
         (void)failedIds_.insert(needMigrateDataIds.begin(), needMigrateDataIds.end());
     }
@@ -282,7 +290,7 @@ std::string MigrateDataHandler::ResultToString(const MigrateResult &result)
 
 Status MigrateDataHandler::SpyOnRemoteRemainBytes()
 {
-    if (ShouldUseFastTransport()) {
+    if (useUbTransport_) {
         size_t availableMemory = 0;
         Status rc = NodeSelector::Instance().TryGetAvailableMemory(remoteApi_->Address(), availableMemory);
         if (rc.IsOk()) {

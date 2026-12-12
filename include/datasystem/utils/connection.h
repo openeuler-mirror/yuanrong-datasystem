@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "datasystem/object/object_enum.h"
 #include "datasystem/utils/sensitive_value.h"
@@ -30,6 +31,8 @@ enum class DataPlacementPolicy : uint8_t {
     REQUIRED_SAME_NODE,
     PREFERRED_META_OWNER,
 };
+
+enum class ClientTransportProtocol : uint8_t { TCP, URMA };
 
 struct ConnectOptions {
     void SetAkSkAuth(const std::string &accessKey, const SensitiveValue &secretKey, const std::string &tenantId)
@@ -59,6 +62,8 @@ struct ConnectOptions {
     std::shared_ptr<IServiceDiscovery> serviceDiscovery = nullptr;
     uint64_t fastTransportMemSize = 256 * 1024 * 1024;  // 256M
     std::string deviceId = "";
+    // Empty selects [URMA, TCP] in URMA-enabled SDKs and [TCP] otherwise. Same-host SHM has priority.
+    std::vector<ClientTransportProtocol> transportProtocols{};
 };
 }  // namespace datasystem
 

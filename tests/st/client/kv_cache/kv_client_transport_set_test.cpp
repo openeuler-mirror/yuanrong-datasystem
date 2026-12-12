@@ -102,6 +102,16 @@ const char *ExpectedTransport()
 }  // namespace
 
 class KVClientTransportSetTest : public OCClientCommon {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+#ifdef USE_URMA
+        options.transportProtocols = { ClientTransportProtocol::URMA };
+#else
+        options.transportProtocols = { ClientTransportProtocol::TCP };
+#endif
+    }
+
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {

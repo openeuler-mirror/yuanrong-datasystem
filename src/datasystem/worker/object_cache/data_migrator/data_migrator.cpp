@@ -29,6 +29,7 @@
 #include "datasystem/common/object_cache/provider_ub_failure_detail.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
 #include "datasystem/common/util/hash_algorithm.h"
+#include "datasystem/common/util/request_context.h"
 #include "datasystem/worker/object_cache/data_migrator/strategy/scale_down_node_selector.h"
 #include "datasystem/worker/object_cache/data_migrator/strategy/spill_node_selector.h"
 
@@ -54,14 +55,12 @@ Status DataMigrator::CheckSourceAdmission() const
     const auto role = type_ == MigrateType::SCALE_DOWN && !taskId_.empty()
                           ? DataPlaneAdmissionRole::TOPOLOGY_SCALE_IN_SOURCE
                           : DataPlaneAdmissionRole::ORDINARY_SOURCE;
-    RETURN_IF_NOT_OK(endpointPolicy_.CheckDataPlaneAdmission(localAddress_, role));
-    return CheckUbAdmission(localAddress_, UbOperationKind::MIGRATION_WRITE);
+    return endpointPolicy_.CheckDataPlaneAdmission(localAddress_, role);
 }
 
 Status DataMigrator::CheckTargetAdmission(const HostPort &target, DataPlaneAdmissionRole role) const
 {
-    RETURN_IF_NOT_OK(endpointPolicy_.CheckDataPlaneAdmission(target, role));
-    return CheckUbAdmission(target, UbOperationKind::MIGRATION_WRITE);
+    return endpointPolicy_.CheckDataPlaneAdmission(target, role);
 }
 
 Status DataMigrator::CheckUbAdmission(const HostPort &worker, UbOperationKind operation) const
@@ -70,8 +69,7 @@ Status DataMigrator::CheckUbAdmission(const HostPort &worker, UbOperationKind op
         return Status::OK();
     }
     auto status = ubAdmission_->CheckWriteTarget(worker, operation);
-    const bool canUseTcpFallback = FLAGS_enable_transport_fallback;
-    if (status.IsError() && canUseTcpFallback) {
+    if (status.IsError() && FLAGS_enable_transport_fallback) {
         LOG_EVERY_N(WARNING, MIGRATION_RETRY_LOG_EVERY_N)
             << "[Migrate Data] UB admission denied for " << worker.ToString()
             << "; continue through the existing TCP fallback: " << status.ToString();
@@ -344,7 +342,8 @@ Status DataMigrator::HandleMigrateDataResult(const std::unordered_map<std::strin
             << ", task_id=" << taskId_;
         bool localOperator = false;
         if ((LearnStructuredUbFailure(result, localOperator) && localOperator)
-            || IsLocalMigrationOperatorUnavailable()) {
+            || (result.status.GetCode() == K_URMA_WORKER_UNAVAILABLE
+                && CheckUbAdmission(localAddress_, UbOperationKind::MIGRATION_WRITE).IsError())) {
             INJECT_POINT_NO_RETURN("DataMigrator.LocalOperatorUnavailable");
             failedKeys_.merge(std::move(result.failedIds));
             return result.status.IsError() ? result.status
@@ -572,22 +571,32 @@ bool DataMigrator::LearnStructuredUbFailure(const MigrateDataHandler::MigrateRes
     return true;
 }
 
-bool DataMigrator::IsLocalMigrationOperatorUnavailable() const
-{
-    const bool canUseTcpFallback = FLAGS_enable_transport_fallback;
-    if (!IsUrmaEnabled() || ubAdmission_ == nullptr || canUseTcpFallback) {
-        return false;
-    }
-    return ubAdmission_->CheckWriteTarget(localAddress_, UbOperationKind::MIGRATION_WRITE).IsError();
-}
-
 Status DataMigrator::ConfigureSendAdmission(MigrateDataHandler &handler, const std::string &targetAddress)
 {
     HostPort target;
     RETURN_IF_NOT_OK(target.ParseString(targetAddress));
-    handler.SetSendAdmission([this, target] {
+    if (resolvePeerUrma_) {
+        handler.SetPeerUrmaResolver([this, target](bool &useUrma) {
+            constexpr auto maxExchange = std::chrono::seconds(15);
+            const auto timeLeft = deadline_ == std::chrono::steady_clock::time_point::max()
+                ? std::chrono::milliseconds(maxExchange)
+                : std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - std::chrono::steady_clock::now());
+            CHECK_FAIL_RETURN_STATUS(timeLeft.count() > 0, K_RPC_DEADLINE_EXCEEDED,
+                                     "Migration deadline elapsed before URMA exchange");
+            ScopedRequestContext context;
+            GetRequestContext()->reqTimeoutDuration.InitWithPositiveTime(
+                std::min(timeLeft, std::chrono::milliseconds(maxExchange)).count());
+            return resolvePeerUrma_(target, useUrma);
+        });
+    }
+    handler.SetSendAdmission([this, target, &handler] {
         RETURN_IF_NOT_OK(CheckSourceAdmission());
-        return CheckTargetAdmission(target, DataPlaneAdmissionRole::NEW_MIGRATION_TARGET);
+        RETURN_IF_NOT_OK(CheckTargetAdmission(target, DataPlaneAdmissionRole::NEW_MIGRATION_TARGET));
+        if (handler.UsesUbTransport()) {
+            RETURN_IF_NOT_OK(CheckUbAdmission(localAddress_, UbOperationKind::MIGRATION_WRITE));
+            RETURN_IF_NOT_OK(CheckUbAdmission(target, UbOperationKind::MIGRATION_WRITE));
+        }
+        return Status::OK();
     });
     return Status::OK();
 }

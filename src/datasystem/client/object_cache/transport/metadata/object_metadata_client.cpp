@@ -115,10 +115,13 @@ Status ObjectMetadataClient::InitializeInlineRequest(const HostPort &address, co
         RETURN_IF_NOT_OK(PrepareShmInlineRequest(address, std::move(readContext), context, recorder));
         RETURN_OK_IF_TRUE(context.mode == InlineTransportMode::SHM);
     }
-    if (hint == TransportHint::UB_CANDIDATE || IsUrmaEnabled()) {
+    if (hint == TransportHint::UB_CANDIDATE
+        || (hint == TransportHint::SHM_CANDIDATE && ShouldTryClientUrma())) {
         return PrepareUbInlineRequest(address, items, context, recorder);
     }
-    context.mode = InlineTransportMode::TCP;
+    if (ClientAllowsTcp()) {
+        context.mode = InlineTransportMode::TCP;
+    }
     return Status::OK();
 }
 
@@ -158,10 +161,12 @@ Status ObjectMetadataClient::PrepareShmInlineFallback(const HostPort &address,
                                                       TransportPhaseLatencyRecorder *recorder) const
 {
     context.DisableInlineData();
-    if (IsUrmaEnabled()) {
+    if (ShouldTryClientUrma()) {
         return PrepareUbInlineRequest(address, items, context, recorder);
     }
-    context.mode = InlineTransportMode::TCP;
+    if (ClientAllowsTcp()) {
+        context.mode = InlineTransportMode::TCP;
+    }
     return Status::OK();
 }
 
@@ -169,31 +174,26 @@ Status ObjectMetadataClient::PrepareUbInlineRequest(const HostPort &address, con
                                                     InlineRequestContext &context,
                                                     TransportPhaseLatencyRecorder *recorder) const
 {
+    const auto skipUb = [&context] {
+        if (!HasClientTransportPolicy()) {
+            context.mode = InlineTransportMode::TCP;
+        }
+        return Status::OK();
+    };
     if (ubBufferSize_ == 0 || ubBufferProvider_ == nullptr || ubBufferSize_ > ubBufferProvider_->MaxGetSize()
         || items.size() > ubBufferProvider_->MaxGetSize() / ubBufferSize_) {
-        context.mode = InlineTransportMode::TCP;
-        return Status::OK();
+        return skipUb();
     }
 
     RETURN_RUNTIME_ERROR_IF_NULL(manager_);
-    // A single entry lookup covers both read-path gates:
-    // - the rebuild cooldown: skip a handshake the peer rejected a moment ago, and finish over TCP inline;
-    // - the per-endpoint rebuild slot: a wave of readers can all pass the cooldown before the first handshake
-    //   fails and arms it, so without a slot every queued request pays for its own handshake (N x handshake
-    //   latency, and N doomed handshakes when the peer keeps rejecting). Only the request that wins the slot
-    //   rebuilds; the others serve this request over TCP inline instead of queueing. Waiters never block, and
-    //   no lock is held across the RPC.
-    // Both gates stay private to the read path, so writers, direct leases and replica reads keep their own
-    // behaviour. Both need the entry, and a lookup costs a HostPort::ToString() plus a hash probe, so they
-    // share the single one made inside AdmitUbRead().
+    // Check cooldown and claim the rebuild slot in one lookup. Other readers never wait for the handshake.
     uint64_t slotOwner = 0;
     bool degradedByCooldown = false;
     if (manager_->AdmitUbRead(address, slotOwner, &degradedByCooldown) == DataPlaneManager::UbReadAdmission::DEGRADE) {
         VLOG(1) << "[TransportGet][Metadata] Disable UB inline data because "
                 << (degradedByCooldown ? "the data plane is cooling down" : "a UB rebuild is already in flight") << ": "
                 << address.ToString();
-        context.mode = InlineTransportMode::TCP;
-        return Status::OK();
+        return skipUb();
     }
     // Establish UB first so a connection miss does not consume receive-buffer capacity.
     std::shared_ptr<IDataTransporter> transporter;
@@ -212,18 +212,19 @@ Status ObjectMetadataClient::PrepareUbInlineRequest(const HostPort &address, con
     if (connectionRc.IsError()) {
         VLOG(1) << "[TransportGet][Metadata] Disable UB inline data because the connection is unavailable: "
                 << connectionRc.ToString();
-        // A failed handshake is not a K_URMA_NEED_CONNECT response, so it never reaches the cooldown marked
-        // in PrepareQueryRetry, and GetOrCreate deliberately enforces no gate of its own. Bound read-path
-        // handshake attempts here (still read-path private) so a peer that keeps rejecting the handshake
-        // degrades to TCP instead of re-attempting the handshake on every request.
-        manager_->MarkUbRebuildCooldown(address);
-        context.mode = InlineTransportMode::TCP;
-        return Status::OK();
+        // Setup failed before the RPC, so PrepareQueryRetry cannot arm the cooldown.
+        if (connectionRc.GetCode() != K_NOT_SUPPORTED) {
+            manager_->MarkUbRebuildCooldown(address);
+        }
+        return skipUb();
     }
 
-    if (AllocateUbInlineBuffers(items, context).IsError()) {
-        context.mode = InlineTransportMode::TCP;
+    if (transporter->Kind() == AccessTransportKind::TCP) {
+        context.mode = ClientAllowsTcp() ? InlineTransportMode::TCP : InlineTransportMode::NONE;
         return Status::OK();
+    }
+    if (CheckClientLocalUbPortHealth().IsError() || AllocateUbInlineBuffers(items, context).IsError()) {
+        return skipUb();
     }
     context.mode = InlineTransportMode::UB;
     return Status::OK();
@@ -306,7 +307,12 @@ Status ObjectMetadataClient::InvokeQueryAndGet(const HostPort &address, QueryAnd
         }
         VLOG(1) << "[TransportGet][Metadata] Inline data plane is unavailable for " << address.ToString()
                 << ", fallback to TCP: " << leaseRc.ToString();
-        SwitchInlineRequestToTcp(request, payloads, context);
+        if (HasClientTransportPolicy()) {
+            context.DisableInlineData();
+            request.clear_data_request();
+        } else {
+            SwitchInlineRequestToTcp(request, payloads, context);
+        }
     }
     return InvokeTcpQueryAndGet(address, request, response, payloads, rpcDispatched);
 }
@@ -329,7 +335,12 @@ Status ObjectMetadataClient::InvokeInlineQueryAndGet(const HostPort &address, Qu
                 RETURN_STATUS(K_NOT_READY, "QueryAndGet shared-memory session changed before dispatch");
             }
             if (context.mode == InlineTransportMode::UB) {
-                context.ubTransporter = transporter;
+                if (transporter->Kind() == AccessTransportKind::TCP) {
+                    CHECK_FAIL_RETURN_STATUS(ClientAllowsTcp(), K_NOT_SUPPORTED, "Peer requires TCP");
+                    SwitchInlineRequestToTcp(request, payloads, context);
+                } else {
+                    context.ubTransporter = transporter;
+                }
             }
             invoked = true;
             return rpcClient->InvokeQueryAndGet(request, response, payloads, &rpcDispatched);
@@ -407,6 +418,10 @@ Status ObjectMetadataClient::PrepareQueryRetry(const HostPort &address, const Ob
                 RETURN_IF_NOT_OK(retry_->Backoff(backoffMs));
             }
         } while (rebuildRc.GetCode() == K_TRY_AGAIN);
+        if (rebuildRc.GetCode() == K_URMA_PEER_UNSUPPORTED) {
+            CHECK_FAIL_RETURN_STATUS(ClientAllowsTcp(), K_NOT_SUPPORTED, "Peer does not support required URMA");
+            return PrepareUbInlineRequest(address, items, context, recorder);
+        }
         RETURN_IF_NOT_OK(rebuildRc);
         context.requireUb = true;
         RETURN_IF_NOT_OK(AllocateUbInlineBuffers(items, context));

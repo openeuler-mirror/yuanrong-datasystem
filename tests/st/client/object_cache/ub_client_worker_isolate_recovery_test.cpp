@@ -71,6 +71,7 @@ public:
         ExternalClusterTest::SetUp();
         ConnectOptions options;
         InitConnectOpt(0, options);
+        options.transportProtocols = { ClientTransportProtocol::URMA };
         options.enableLocalCache = false;
         options.requestTimeoutMs = 3000;
         client_ = std::make_shared<ObjectClient>(options);

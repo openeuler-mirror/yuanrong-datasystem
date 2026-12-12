@@ -366,7 +366,8 @@ Status RunFixedWorkerQuery(int32_t timeoutMs, const std::function<Status()> &que
 }  // namespace
 
 ObjectClientImpl::ObjectClientImpl(const ConnectOptions &options)
-    : configuredPlacementPolicy_(static_cast<client::DataPlacementPolicy>(options.dataPlacementPolicy)),
+    : transportProtocols_(options.transportProtocols),
+      configuredPlacementPolicy_(static_cast<client::DataPlacementPolicy>(options.dataPlacementPolicy)),
       hostMemoryPinManager_(std::make_shared<client::HostMemoryPinManager>()),
       shmRecoveryState_(std::make_unique<ShmRecoveryState>())
 {
@@ -551,17 +552,13 @@ client::TransportLayerOptions ObjectClientImpl::BuildTransportLayerOptions()
     client::TransportLayerOptions options;
     options.channelConfig = std::move(channelConfig);
     options.boundWorker = workerApi_->hostPort_;
+    options.boundApi = workerApi_;
     options.releasePool = asyncReleasePool_;
     options.hostMemoryPinManager = hostMemoryPinManager_;
     options.enableClientDirectPipelineH2D = enableClientDirectPipelineH2D_;
     options.pipelineThreadNum = clientDirectPipelineH2DThreadNum_;
-    // RegisterClient decides whether this process can actually use UB and requests the runtime before this method.
-    // Do not infer UB capability from local-cache settings: doing so makes TCP/SHM-only clients scan UB devices and
-    // allocate/register the transport memory pool even when no worker has advertised UB support.
     options.initializeUbRuntime = IsUrmaRuntimeConfigured();
-    // UB prewarming is optional while the primary endpoint has a working SHM path. Keep that path available when the
-    // local client cannot initialize UB; a non-SHM endpoint retains the existing fail-fast behavior.
-    options.allowUbRuntimeFailure = workerApi_->IsShmEnable();
+    options.allowUbRuntimeFailure = workerApi_->IsShmEnable() || ClientAllowsTcp();
     options.readSourceFilter = ubHealthFilter_;
     options.localPortHealthObserver = ubHealthRegistry_;
     ConfigureTransportUbHealthCallbacks(options);
@@ -948,6 +945,8 @@ void ObjectClientImpl::ClearFailedInitAttempt()
 Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, const KVClientConfig *clientConfig,
                               ClientKind kind)
 {
+    needRollbackState = false;
+    RETURN_IF_NOT_OK(ConfigureClientTransportProtocols(transportProtocols_));
     if (clientConfig != nullptr) {
         RETURN_IF_NOT_OK(ApplyKvClientProcessConfig(*clientConfig));
     }
@@ -1692,7 +1691,9 @@ Status ObjectClientImpl::Create(const std::string &objectKey, uint64_t dataSize,
         if (localRc.IsError()) {
             LogLocalWorkerFallback("Create", localRc);
             RETURN_IF_NOT_OK(CreateRoutedBuffer(objectKey, dataSize, param, newBuffer));
-        } else if (transportLayer_ != nullptr && !transportLayer_->IsSameHostWorker(workerApi->hostPort_)) {
+        } else if (transportLayer_ != nullptr
+                   && (!transportLayer_->IsSameHostWorker(workerApi->hostPort_)
+                       || (!workerApi->ShmCreateable(dataSize) && ShouldTryClientUrma(false)))) {
             RETURN_IF_NOT_OK(CreateRoutedBuffer(objectKey, dataSize, param, newBuffer));
         } else {
             RETURN_IF_NOT_OK(CreateShmBuffer(objectKey, dataSize, param, workerApi, config, traceEnabled, newBuffer));
@@ -1711,7 +1712,8 @@ Status ObjectClientImpl::Create(const std::string &objectKey, uint64_t dataSize,
 Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyList,
                                      const std::vector<uint64_t> &dataSizeList, const FullParam &param,
                                      const bool skipCheckExistence, std::vector<std::shared_ptr<Buffer>> &bufferList,
-                                     std::vector<bool> &exists, const HostPort *boundShmWorker)
+                                     std::vector<bool> &exists, const HostPort *boundShmWorker,
+                                     const std::shared_ptr<IClientWorkerApi> &boundWorkerApi)
 {
     std::shared_lock<std::shared_timed_mutex> shutdownLck(shutdownMux_);
     RETURN_IF_NOT_OK(IsClientReady());
@@ -1723,20 +1725,20 @@ Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyLi
     RETURN_IF_NOT_OK(
         ConstructMultiCreateParam(objectKeyList, dataSizeList, bufferList, multiCreateParamList, dataSizeSum));
     point.Record();
-    if (!enableLocalCache_ && boundShmWorker == nullptr) {
+    const bool canRoute = boundShmWorker == nullptr && boundWorkerApi == nullptr;
+    if (!enableLocalCache_ && canRoute) {
         // Route each buffer to its hash-ring-selected worker via the transport layer.
         return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
     }
-    // If failed with create, need to rollback.
-    auto version = 0u;
-    // This variable is the output from MultiCreate, indicates whether shared memory was actually used
-    auto useShmTransfer = false;
-    // Pre-condition check for whether we should attempt shared memory or UB
-    std::shared_ptr<IClientWorkerApi> workerApi;
+    auto workerApi = boundWorkerApi;
     std::unique_ptr<Raii> raii;
-    auto localRc = GetAvailableWorkerApi(workerApi, raii);
+    auto localRc = workerApi == nullptr ? GetAvailableWorkerApi(workerApi, raii) : Status::OK();
+    if (localRc.IsError() && canRoute) {
+        LogLocalWorkerFallback("MultiCreate", localRc);
+        return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
+    }
+    RETURN_IF_NOT_OK(localRc);
     if (boundShmWorker != nullptr) {
-        RETURN_IF_NOT_OK(localRc);
         // The registration can change between selecting local D2H and requesting its buffers.
         CHECK_FAIL_RETURN_STATUS(workerApi->hostPort_ == *boundShmWorker && workerApi->IsShmEnable(), K_NOT_SUPPORTED,
                                  "Local D2H requires a SHM connection to the selected worker");
@@ -1745,23 +1747,44 @@ Status ObjectClientImpl::MultiCreate(const std::vector<std::string> &objectKeyLi
                                      && transfer::SupportsBoundDeviceShm(workerType),
                                  K_NOT_SUPPORTED, "Bound worker transfer type no longer supports this local D2H write");
     }
-    if (localRc.IsError()) {
-        LogLocalWorkerFallback("MultiCreate", localRc);
-        return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
+    const bool canUseShm = workerApi->ShmCreateable(dataSizeSum)
+                           || (ShouldTryClientUrma(false) && workerApi->IsShmEnable());
+    bool useUb = workerApi->CanUseUbDataPlane();
+    if (boundWorkerApi != nullptr && !canUseShm && ClientPrefersUrma() && !useUb) {
+        RETURN_IF_NOT_OK(workerApi->PrepareNetworkTransport());
+        useUb = workerApi->CanUseUbDataPlane();
     }
-    if (IsUrmaEnabled() && !workerApi->IsShmEnable()) {
+    if (useUb && !workerApi->IsShmEnable()) {
         RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
         RETURN_IF_NOT_OK(transportLayer_->CheckLocalUbSenderAdmission());
     }
-    bool canUseShm = workerApi->IsShmEnable() && dataSizeSum >= workerApi->shmThreshold_;
-    if (canUseShm || IsUrmaEnabled() || !skipCheckExistence) {
+    if (canRoute && skipCheckExistence && !canUseShm && transportLayer_ != nullptr && HasClientTransportPolicy()) {
+        return MultiCreateRouted(objectKeyList, dataSizeList, param, bufferList, exists);
+    }
+    uint32_t version = 0;
+    bool useShmTransfer = false;
+    if (canUseShm || useUb || !skipCheckExistence) {
         if (!skipCheckExistence) {
             exists.assign(objectKeyList.size(), false);
         }
-        // Call MultiCreate if: 1) using shared memory, OR 2) UB enabled (need urma_info), OR 3) need to check existence
-        // When shared memory is unavailable but UB is enabled or we need to check existence, MultiCreate will use RPC
-        RETURN_IF_NOT_OK(
-            workerApi->MultiCreate(skipCheckExistence, multiCreateParamList, version, exists, useShmTransfer));
+        std::vector<ShmKey> unused;
+        RETURN_IF_NOT_OK(workerApi->MultiCreate(skipCheckExistence, multiCreateParamList, canUseShm, version,
+                                                 exists, useShmTransfer, asyncReleasePool_ ? &unused : nullptr));
+        // TCP NX only needs existence results. Return the unused allocations in one background RPC.
+        if (!unused.empty()) {
+            try {
+                asyncReleasePool_->Execute([workerApi, version, ids = std::move(unused),
+                                            tenant = GetRequestContext()->tenantId] {
+                    ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
+                    GetRequestContext()->tenantId = tenant;
+                    if (workerApi->workerVersion_.load() == version) {
+                        LOG_IF_ERROR(workerApi->DecreaseWorkerRef(ids), "Release unused MultiCreate allocations");
+                    }
+                });
+            } catch (const std::exception &e) {
+                LOG(WARNING) << "Cannot queue MultiCreate release: " << e.what();
+            }
+        }
     } else {
         // Only skip existence check when explicitly requested AND not using shared memory
         exists.resize(objectKeyList.size(), false);
@@ -3181,6 +3204,13 @@ Status ObjectClientImpl::RunClientDirectPipelineRH2D(const std::vector<std::stri
 {
     RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
     RETURN_RUNTIME_ERROR_IF_NULL(asyncGetRPCPool_);
+    auto rc = IsUrmaEnabled()
+                  ? UrmaManager::Instance().EnsureClientPipelineH2DEnv()
+                  : Status(K_NOT_SUPPORTED, "Client direct pipeline H2D requires URMA");
+    if (rc.IsError()) {
+        failedKeys = objectKeys;
+        return rc;
+    }
     std::vector<DirectPipelineItem> items;
     items.reserve(objectKeys.size());
     Status waitStatus = Status::OK();
@@ -3189,8 +3219,8 @@ Status ObjectClientImpl::RunClientDirectPipelineRH2D(const std::vector<std::stri
                                std::vector<Status> &statuses) {
         BuildClientDirectRH2DReadRequest(keys, request, statuses, requestTimeoutMs_, true);
     };
-    Status rc = ResolveAndTransferDirectItems(*transportLayer_, *asyncGetRPCPool_, objectKeys, devBlob,
-                                              h2dStream, items, failedKeys, waitStatus, firstFailure, buildRequest);
+    rc = ResolveAndTransferDirectItems(*transportLayer_, *asyncGetRPCPool_, objectKeys, devBlob,
+                                       h2dStream, items, failedKeys, waitStatus, firstFailure, buildRequest);
     if (rc.IsError()) {
         for (const auto &key : objectKeys) {
             AppendFailedKey(key, failedKeys);
@@ -4919,7 +4949,7 @@ Status ObjectClientImpl::CreateShmBuffer(const std::string &objectKey, uint64_t 
                                          std::shared_ptr<Buffer> &newBuffer)
 {
     uint32_t version = 0;
-    if (workerApi->ShmCreateable(dataSize) || IsUrmaEnabled()) {
+    if (workerApi->ShmCreateable(dataSize) || workerApi->CanUseUbDataPlane()) {
         uint64_t metadataSize = 0;
         auto shmBuf = std::make_shared<ShmUnitInfo>();
         std::shared_ptr<UrmaRemoteAddrPb> urmaDataInfo = nullptr;
@@ -5246,9 +5276,7 @@ Status ObjectClientImpl::ProcessShmPut(const std::string &objectKey, const uint8
 
 Status ObjectClientImpl::CheckLocalUbSenderAdmission(const std::shared_ptr<IClientWorkerApi> &workerApi) const
 {
-    if (!IsUrmaEnabled() || workerApi->IsShmEnable()) {
-        return Status::OK();
-    }
+    RETURN_OK_IF_TRUE(!workerApi->CanUseUbDataPlane() || workerApi->IsShmEnable());
     RETURN_RUNTIME_ERROR_IF_NULL(transportLayer_);
     return transportLayer_->CheckLocalUbSenderAdmission();
 }
@@ -5259,7 +5287,7 @@ Status ObjectClientImpl::ProcessDirectSetWithoutTransport(
     const SetRouteContext &routeContext, SetFailureStage &failureStage, std::vector<HostPort> &excludedWorkers,
     int32_t requestTimeoutMs)
 {
-    if (IsUrmaEnabled()) {
+    if (routeContext.directWorkerApi->CanUseUbDataPlane()) {
         return ProcessShmPut(objectKey, data, size, param, nestedObjectKeys, ttlSecond, routeContext.directWorkerApi,
                              existence, failureStage, requestTimeoutMs);
     }
@@ -5681,20 +5709,28 @@ Status ObjectClientImpl::GetBuffersFromWorker(std::shared_ptr<IClientWorkerApi> 
     bool shouldRecordTransport = false;
     AccessTransportKind actualTransportKind = AccessTransportKind::SHM;
     getParam.actualTransportKind = nullptr;
+    getParam.ubPreAllocHandle = nullptr;
     auto config = GetClientLatencyTraceConfig();
     const bool traceEnabled = ShouldCollectLatencyTrace(config);
 
 #ifdef USE_URMA
+    const bool usesDeviceTransport =
+        getParam.hixlPhysicalDevice >= 0 || (getParam.isRH2DSupported && IsRemoteH2DEnabled());
+    bool useUb = false;
+    if (!usesDeviceTransport && workerApi != nullptr) {
+        RETURN_IF_NOT_OK(workerApi->PrepareGetTransport(useUb));
+    }
+
     // Happy path: use pre-configured data size to skip GetObjMetaInfo RPC.
     constexpr int BASE_DECIMAL = 10;
     uint64_t configuredUbSize = 0;
-    {
+    if (useUb) {
         const char *envUbGetSize = std::getenv("DATASYSTEM_UB_GET_DATA_SIZE_BYTES");
         if (envUbGetSize != nullptr && envUbGetSize[0] != '\0') {
             configuredUbSize = std::strtoull(envUbGetSize, nullptr, BASE_DECIMAL);
         }
     }
-    if (configuredUbSize > 0) {
+    if (useUb && configuredUbSize > 0) {
         getParam.ubTotalSize = configuredUbSize;
         getParam.ubMetaResolved = true;
         getParam.ubGetObjMetaElapsedMs = 0;
@@ -5702,8 +5738,7 @@ Status ObjectClientImpl::GetBuffersFromWorker(std::shared_ptr<IClientWorkerApi> 
     }
 
     // For UB mode, pre-fetch object sizes via GetObjMetaInfo and split into batches if needed.
-    if (IsUrmaEnabled() && workerApi != nullptr && !workerApi->IsShmEnable()
-        && !(getParam.isRH2DSupported && IsRemoteH2DEnabled()) && configuredUbSize == 0) {
+    if (useUb && configuredUbSize == 0) {
         shouldRecordTransport = true;
         std::vector<ObjMetaInfo> objMetas;
         std::string tenantId = GetRequestContext()->tenantId.empty() ? tenantId_ : GetRequestContext()->tenantId;
@@ -5721,13 +5756,18 @@ Status ObjectClientImpl::GetBuffersFromWorker(std::shared_ptr<IClientWorkerApi> 
         RETURN_IF_NOT_OK_PRINT_ERROR_MSG(metaRc, "GetObjMetaInfo failed before UB get");
         if (objMetas.size() != objectsNeedToGet.size()) {
             LOG(WARNING) << "GetObjMetaInfo size mismatch, expected " << objectsNeedToGet.size() << " but got "
-                         << objMetas.size() << ", fallback to TCP/IP payload before get.";
+                         << objMetas.size();
             actualTransportKind = AccessTransportKind::TCP;
         } else {
             uint64_t ubMaxGetSize = UrmaManager::Instance().GetUBMaxGetDataSize();
             uint64_t totalSize = 0;
             for (const auto &meta : objMetas) {
                 totalSize += meta.objSize;
+            }
+            if (totalSize == 0 && !ClientAllowsTcp()) {
+                CHECK_FAIL_RETURN_STATUS(getParam.subTimeoutMs > 0, K_NOT_FOUND, "Requested objects not found");
+                // A subscribed object may appear after the metadata lookup. Keep the Worker wait on UB.
+                totalSize = ubMaxGetSize;
             }
             if (totalSize <= ubMaxGetSize) {
                 // common case: everything fits in one buffer.
@@ -5756,7 +5796,7 @@ Status ObjectClientImpl::GetBuffersFromWorker(std::shared_ptr<IClientWorkerApi> 
     uint64_t ubSize = 0;
     UrmaRemoteAddrPb urmaInfo;
 
-    if (getParam.ubTotalSize > 0 && getParam.ubMetaResolved) {
+    if (useUb && getParam.ubTotalSize > 0 && getParam.ubMetaResolved) {
         uint64_t ubMaxGetSize = UrmaManager::Instance().GetUBMaxGetDataSize();
         if (getParam.ubTotalSize <= ubMaxGetSize) {
             Status ubRc = UrmaManager::Instance().GetMemoryBufferHandle(ubHandle, getParam.ubTotalSize);
@@ -5766,7 +5806,7 @@ Status ObjectClientImpl::GetBuffersFromWorker(std::shared_ptr<IClientWorkerApi> 
             if (ubRc.IsOk()) {
                 getParam.ubPreAllocHandle = ubHandle.get();
             } else {
-                LOG(WARNING) << "UB buffer allocation failed: " << ubRc.ToString() << ", fallback to TCP";
+                LOG(WARNING) << "UB buffer allocation failed: " << ubRc.ToString();
                 ubHandle.reset();
                 ubPtr = nullptr;
             }
@@ -6641,7 +6681,15 @@ Status ObjectClientImpl::MemoryCopyParallel(bool isParallel, const std::vector<s
             workerNum = sz;
             chunkSize = 1;
         }
-        rc = Parallel::ParallelFor<size_t>(0, bufferInfoList.size(), memoryCopy, chunkSize, workerNum);
+        const auto deadline = std::chrono::steady_clock::now()
+                              + std::chrono::microseconds(ApiDeadline::Instance().ApiRemainingUs());
+        auto copyWithDeadline = [&](int start, int end) {
+            const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+                deadline - std::chrono::steady_clock::now());
+            ApiDeadlineGuard guard(remaining.count(), InUs{});
+            return memoryCopy(start, end);
+        };
+        rc = Parallel::ParallelFor<size_t>(0, bufferInfoList.size(), copyWithDeadline, chunkSize, workerNum);
     }
     if (rc.IsOk() && requestTransportKind != nullptr) {
         *requestTransportKind = aggregatedTransport.load(std::memory_order_relaxed);
@@ -6690,7 +6738,7 @@ Status ObjectClientImpl::MSetCreateCopyAndPublish(const std::vector<std::string>
     ComputeDataSizes(filteredValues, dataSizeList, dataSizeSum);
     std::vector<std::shared_ptr<Buffer>> bufferList;
     std::vector<bool> exist;
-    RETURN_IF_NOT_OK(MultiCreate(filteredKeys, dataSizeList, createParam, true, bufferList, exist));
+    RETURN_IF_NOT_OK(MultiCreate(filteredKeys, dataSizeList, createParam, true, bufferList, exist, nullptr, workerApi));
     std::vector<std::shared_ptr<ObjectBufferInfo>> bufferInfoList(bufferList.size());
     static const int minSizeThreshold = 500 * KB;
     static const int sizeThreshold = 4 * MB_TO_BYTES;

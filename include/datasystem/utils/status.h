@@ -85,6 +85,7 @@ enum StatusCode : uint32_t {
     K_RPC_PEER_DEAD = 1011,
     // The RPC failed because of an ambiguous transient network interruption.
     K_RPC_NETWORK_BLIP = 1012,
+    K_URMA_PEER_UNSUPPORTED = 1013,
 
     // object error code, range: [2000, 3000)
     K_OC_OBJECT_NOT_IN_USED = 2001,

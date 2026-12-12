@@ -382,24 +382,29 @@ Status WorkerWorkerOCServiceImpl::ProcessSingleGetObjectRemote(GetObjectRemoteRe
     return Status::OK();
 }
 
+Status WorkerWorkerOCServiceImpl::PrepareUrmaWrite(const GetObjectRemoteReqPb &req, BatchRh2dContext &context)
+{
+    CHECK_FAIL_RETURN_STATUS(IsUrmaEnabled(), K_URMA_NEED_CONNECT, "Worker URMA is unavailable");
+    const auto &remote = req.urma_info().request_address();
+    auto rc = CheckRemoteGetWriteTarget(ocClientWorkerSvc_->GetUbAdmission(), localAddress_,
+                                        HostPort(remote.host(), remote.port()));
+    if (rc.IsOk() || !FLAGS_enable_transport_fallback) {
+        return rc;
+    }
+    context.urmaTransportMode = BatchRh2dContext::UrmaTransportMode::TCP_FALLBACK;
+    context.urmaFallbackStatus = rc;
+    context.urmaFallbackName = "UrmaWriteAdmission";
+    return Status::OK();
+}
+
 Status WorkerWorkerOCServiceImpl::PrepareSingleGetObjectRemoteReq(const GetObjectRemoteReqPb &req,
                                                                   BatchRh2dContext &transportContext)
 {
-    if (IsUrmaEnabled() && req.has_urma_info()) {
-        const auto &remoteAddress = req.urma_info().request_address();
-        auto admissionRc = CheckRemoteGetWriteTarget(ocClientWorkerSvc_->GetUbAdmission(), localAddress_,
-                                                     HostPort(remoteAddress.host(), remoteAddress.port()));
-        if (admissionRc.IsError()) {
-            if (!FLAGS_enable_transport_fallback) {
-                return admissionRc;
-            }
-            transportContext.urmaTransportMode = BatchRh2dContext::UrmaTransportMode::TCP_FALLBACK;
-            transportContext.urmaFallbackStatus = admissionRc;
-            transportContext.urmaFallbackName = "UrmaWriteAdmission";
-            return Status::OK();
-        }
+    if (req.has_urma_info()) {
+        RETURN_IF_NOT_OK(PrepareUrmaWrite(req, transportContext));
+        RETURN_OK_IF_TRUE(transportContext.IsUrmaTcpFallback());
     }
-    auto connectionRc = CheckConnectionStable(req);
+    auto connectionRc = CheckConnectionStable(req, req.urma_instance_id());
     if (connectionRc.IsError()) {
         VLOG(1) << "[REMOTE_GET_CONNECTION_CHECK_FAILED] method=GetObjectRemote"
                 << ", objectKey=" << req.object_key() << ", src=" << GetRemoteAddressForLog(req)
@@ -1290,7 +1295,8 @@ Status WorkerWorkerOCServiceImpl::MigrateData(const MigrateDataReqPb &req, Migra
     return ocClientWorkerSvc_->MigrateData(req, rsp, std::move(payloads));
 }
 
-Status WorkerWorkerOCServiceImpl::CheckConnectionStable(const GetObjectRemoteReqPb &req)
+Status WorkerWorkerOCServiceImpl::CheckConnectionStable(const GetObjectRemoteReqPb &req,
+                                                        const std::string &instanceId)
 {
     const bool isUrmaRequest = IsUrmaEnabled() && req.has_urma_info();
     const bool isUcpRequest = IsUcpEnabled() && req.has_ucp_info();
@@ -1313,7 +1319,7 @@ Status WorkerWorkerOCServiceImpl::CheckConnectionStable(const GetObjectRemoteReq
     const bool isClientUrmaRequest = isUrmaRequest && !req.urma_info().client_id().empty();
     const std::string &remoteConnectionId =
         isClientUrmaRequest ? req.urma_info().client_id() : requestAddressStr;
-    auto rc = CheckTransportConnectionStable(remoteConnectionId, req.urma_instance_id(), requestAddressStr);
+    auto rc = CheckTransportConnectionStable(remoteConnectionId, instanceId, requestAddressStr);
     if (rc.IsError() && rc.GetCode() == K_URMA_NEED_CONNECT) {
         std::string remoteWorkerId = "UNKNOWN";
         cluster::MemberEndpoint remoteEndpoint;
@@ -1323,7 +1329,7 @@ Status WorkerWorkerOCServiceImpl::CheckConnectionStable(const GetObjectRemoteReq
         }
         SLOW_LOG(WARNING) << "[URMA_NEED_CONNECT] CheckConnectionStable failed, remoteAddress=" << requestAddressStr
             << ", remoteWorkerId=" << remoteWorkerId
-            << ", remoteInstanceId=" << (req.urma_instance_id().empty() ? "UNKNOWN" : req.urma_instance_id())
+            << ", remoteInstanceId=" << (instanceId.empty() ? "UNKNOWN" : instanceId)
             << ", rc=" << rc.ToString();
     }
     return rc;
@@ -1404,29 +1410,14 @@ Status WorkerWorkerOCServiceImpl::PrepareBatchGetObjectRemoteReq(BatchGetObjectR
                                                                  BatchRh2dContext &batchTransportContext)
 {
     CHECK_FAIL_RETURN_STATUS(req.requests_size() > 0, K_INVALID, "BatchGetObjectRemote request is empty");
-    auto *singleReq = req.mutable_requests(0);
-    *(singleReq->mutable_urma_instance_id()) = req.urma_instance_id();
-    if (IsUrmaEnabled()) {
-        for (const auto &subReq : req.requests()) {
-            if (!subReq.has_urma_info()) {
-                continue;
-            }
-            const auto &remoteAddress = subReq.urma_info().request_address();
-            auto admissionRc = CheckRemoteGetWriteTarget(ocClientWorkerSvc_->GetUbAdmission(), localAddress_,
-                                                         HostPort(remoteAddress.host(), remoteAddress.port()));
-            if (admissionRc.IsError()) {
-                if (!FLAGS_enable_transport_fallback) {
-                    return admissionRc;
-                }
-                batchTransportContext.urmaTransportMode = BatchRh2dContext::UrmaTransportMode::TCP_FALLBACK;
-                batchTransportContext.urmaFallbackStatus = admissionRc;
-                batchTransportContext.urmaFallbackName = "UrmaWriteAdmission";
-                return Status::OK();
-            }
-            break;
-        }
+    const auto firstUb = std::find_if(req.requests().begin(), req.requests().end(),
+                                      [](const auto &item) { return item.has_urma_info(); });
+    if (firstUb != req.requests().end()) {
+        RETURN_IF_NOT_OK(PrepareUrmaWrite(*firstUb, batchTransportContext));
+        RETURN_OK_IF_TRUE(batchTransportContext.IsUrmaTcpFallback());
     }
-    return CheckConnectionStable(*singleReq);
+    const auto &connectionReq = firstUb == req.requests().end() ? req.requests(0) : *firstUb;
+    return CheckConnectionStable(connectionReq, req.urma_instance_id());
 }
 
 Status WorkerWorkerOCServiceImpl::BatchGetObjectRemoteImpl(BatchGetObjectRemoteReqPb &req,

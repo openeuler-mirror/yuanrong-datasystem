@@ -104,8 +104,18 @@ public:
                                                bool, NotifyRemoteGetRspPb &)>;
     MigrateResult MigrateAppends(const AppendHandoff &handoff);
 
+    bool UsesUbTransport() const
+    {
+        return useUbTransport_;
+    }
+
+    void SetPeerUrmaResolver(std::function<Status(bool &)> resolver)
+    {
+        resolvePeerUrma_ = std::move(resolver);
+    }
+
     /**
-     * @brief Set the admission check executed immediately before every transport batch.
+     * @brief Set the admission check executed before the capacity probe and each transport batch.
      * @param[in] admission Non-blocking check owned by the enclosing DataMigrator.
      */
     void SetSendAdmission(std::function<Status()> admission)
@@ -254,6 +264,7 @@ private:
      * @return True if fast transport should be used.
      */
     bool ShouldUseFastTransport() const;
+    bool ShouldResolvePeerTransport() const;
     void ApplyRebalancePolicyFence(MigrateDataReqPb &req) const;
 
     /**
@@ -303,6 +314,8 @@ private:
     std::optional<ProviderUbFailureDetailPb> ubFailureDetail_;
     std::optional<UbHealthSummary> ubHealthSummary_;
     std::function<Status()> sendAdmission_;
+    std::function<Status(bool &)> resolvePeerUrma_;
+    bool useUbTransport_ = false;
     // Last capacity from a data batch. Probes and skipped sends leave it unchanged.
     uint64_t lastRemainBytes_{ UINT64_MAX };
 
