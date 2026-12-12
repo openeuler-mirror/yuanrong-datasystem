@@ -393,6 +393,144 @@ protected:
     bool hostEnvironmentChanged_ = false;
 };
 
+class AppendSyncDeleteTest : public AppendTopologyTest {
+protected:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        AppendTopologyTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -async_delete=false";
+    }
+
+    Status DeleteOn(const ShmPeer &peer, const std::string &key)
+    {
+        constexpr int deleteTimeoutMs = 10'000;
+        ScopedRequestContext scope;
+        ApiDeadlineGuard deadline(deleteTimeoutMs);
+        DeleteAllCopyReqPb request;
+        request.set_client_id(peer.context.clientId);
+        request.set_is_routed(true);
+        request.add_object_keys(key);
+        DeleteAllCopyRspPb response;
+        RETURN_IF_NOT_OK(peer.rpc->InvokeObjectRpc(
+            deleteTimeoutMs, "DeleteAllCopy", request, response,
+            [&](WorkerOCService_BrpcGenericStub &stub, const RpcOptions &options) {
+                return stub.DeleteAllCopy(options, request, response);
+            }));
+        Status result(static_cast<StatusCode>(response.last_rc().error_code()), response.last_rc().error_msg());
+        RETURN_IF_NOT_OK(result);
+        CHECK_FAIL_RETURN_STATUS(response.fail_object_keys().empty(), K_RUNTIME_ERROR, "Del reported a failed key");
+        return Status::OK();
+    }
+
+    void CheckDeleteWithPendingWrite(uint32_t ingress)
+    {
+        ShmPeer source;
+        ShmPeer target;
+        ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, source));
+        ASSERT_NO_FATAL_FAILURE(InitPeer(TARGET_WORKER, target));
+        std::unique_ptr<KVClient> reader;
+        ASSERT_NO_FATAL_FAILURE(InitRouted(TARGET_WORKER, reader));
+        const auto key = FindKeyOwnedBy(TARGET_WORKER);
+        ASSERT_FALSE(key.empty());
+
+        constexpr uint32_t capacityBytes = 64;
+        AppendParam param;
+        param.initialCapacityBytes = capacityBytes;
+        AppendReservation seed;
+        DS_ASSERT_OK(ReserveAndUpload(source, key, "old", param, seed));
+        DS_ASSERT_OK(Publish(source, key, "old", seed, param));
+        ObjectMetaPb meta;
+        DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, meta));
+        ASSERT_EQ(meta.primary_address(), workers_[SOURCE_WORKER].ToString());
+
+        const std::string late = "late";
+        AppendReservation pending;
+        ObjectBufferInfo mapped;
+        const auto pendingDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(RPC_TIMEOUT_MS);
+        {
+            ScopedRequestContext scope;
+            ApiDeadlineGuard deadline(RPC_TIMEOUT_MS);
+            DS_ASSERT_OK(ReserveSuffix(*source.rpc, source.context, key, late.size(), param, RPC_TIMEOUT_MS, pending));
+            auto mapping = pending.block;
+            mapping.set_shm_id(pending.referenceId);
+            DS_ASSERT_OK(source.session->MmapWriteRegion(
+                mapping, source.context, pending.block.append_offset() + late.size(), mapped));
+        }
+        DS_ASSERT_OK(DeleteOn(ingress == SOURCE_WORKER ? source : target, key));
+        ASSERT_LT(std::chrono::steady_clock::now(), pendingDeadline);
+        ASSERT_EQ(ReadDirectory(TARGET_WORKER, key, meta).GetCode(), K_NOT_FOUND);
+
+        const std::string replacement = "new-value-after-delete";
+        AppendReservation recreated;
+        DS_ASSERT_OK(ReserveAndUpload(source, key, replacement, param, recreated));
+        DS_ASSERT_OK(Publish(source, key, replacement, recreated, param));
+        ASSERT_NE(recreated.block.shm_id(), pending.block.shm_id());
+        DS_ASSERT_OK(HugeMemoryCopy(mapped.pointer + mapped.metadataSize + pending.block.append_offset(), late.size(),
+                                    reinterpret_cast<const uint8_t *>(late.data()), late.size()));
+        EXPECT_EQ(Publish(source, key, late, pending, param).GetCode(), K_NOT_FOUND);
+        std::string value;
+        DS_ASSERT_OK(reader->Get(key, value));
+        EXPECT_EQ(value, replacement);
+    }
+};
+
+TEST_F(AppendSyncDeleteTest, LEVEL1_SyncDelAtDataWorkerWithPendingShmWrite)
+{
+    ASSERT_NO_FATAL_FAILURE(CheckDeleteWithPendingWrite(SOURCE_WORKER));
+}
+
+TEST_F(AppendSyncDeleteTest, LEVEL1_SyncDelAtNonDataWorkerWithPendingShmWrite)
+{
+    ASSERT_NO_FATAL_FAILURE(CheckDeleteWithPendingWrite(TARGET_WORKER));
+}
+
+TEST_F(AppendSyncDeleteTest, LEVEL1_ClaimedOldPublishCannotRefreshRecreatedAppendTtl)
+{
+    constexpr char firstMetaRegistered[] = "MasterOCServiceImpl.CreateMeta.idempotence";
+    constexpr char beforeCreateMeta[] = "WorkerMasterOCApi.CreateMeta.timeoutMs";
+    constexpr uint32_t oldTtlSeconds = 60;
+    ShmPeer firstWriter;
+    ShmPeer secondWriter;
+    ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, firstWriter));
+    ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, secondWriter));
+    const auto key = FindKeyOwnedBy(TARGET_WORKER);
+    ASSERT_FALSE(key.empty());
+    AppendReservation first;
+    AppendReservation delayed;
+    AppendParam refresh;
+    refresh.isUpdateTtl = true;
+    refresh.ttlSecond = oldTtlSeconds;
+    DS_ASSERT_OK(ReserveAndUpload(firstWriter, key, "A", {}, first));
+    DS_ASSERT_OK(ReserveAndUpload(secondWriter, key, "B", refresh, delayed));
+
+    std::future<Status> firstPublish;
+    std::future<Status> delayedPublish;
+    Raii release([&] {
+        (void)cluster_->ClearInjectAction(WORKER, TARGET_WORKER, firstMetaRegistered);
+        (void)cluster_->ClearInjectAction(WORKER, SOURCE_WORKER, beforeCreateMeta);
+    });
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, TARGET_WORKER, firstMetaRegistered, "1*pause()"));
+    firstPublish = std::async(std::launch::async, [&] { return Publish(firstWriter, key, "A", first); });
+    DS_ASSERT_OK(AwaitWorkerPoint(TARGET_WORKER, firstMetaRegistered));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, beforeCreateMeta, "1*pause()"));
+    delayedPublish = std::async(std::launch::async, [&] { return Publish(secondWriter, key, "B", delayed, refresh); });
+    DS_ASSERT_OK(AwaitWorkerPoint(SOURCE_WORKER, beforeCreateMeta));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, TARGET_WORKER, firstMetaRegistered));
+    DS_ASSERT_OK(firstPublish.get());
+
+    DS_ASSERT_OK(DeleteOn(firstWriter, key));
+    DS_ASSERT_OK(AppendSuffixes(firstWriter, key, { "replacement" }));
+    ObjectMetaPb meta;
+    DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, meta));
+    ASSERT_EQ(meta.ttl_second(), 0U);
+    const auto replacementVersion = meta.version();
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, SOURCE_WORKER, beforeCreateMeta));
+    EXPECT_EQ(delayedPublish.get().GetCode(), K_NOT_FOUND);
+    DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, meta));
+    EXPECT_EQ(meta.version(), replacementVersion);
+    EXPECT_EQ(meta.ttl_second(), 0U);
+}
+
 TEST_F(AppendTopologyTest, ShmGetRelocatesAppendAfterDirectoryLookup)
 {
     const auto key = FindKeyOwnedBy(TARGET_WORKER);

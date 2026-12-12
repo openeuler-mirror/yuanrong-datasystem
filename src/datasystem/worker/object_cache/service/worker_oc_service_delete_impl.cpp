@@ -28,7 +28,7 @@
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/protos/master_object.pb.h"
 #include "datasystem/worker/authenticate.h"
-#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/object_cache/service/service_execution_policy.h"
@@ -132,8 +132,10 @@ Status WorkerOcServiceDeleteImpl::DeleteObjectFromNotification(const std::string
                                   objectKey, generation, version);
         return Status::OK();
     }
-    if (auto *append = (*entry)->GetAppendState(); append != nullptr) {
-        RETURN_IF_NOT_OK(WorkerOcServiceAppendImpl::DrainNotifiedAppend(*entry, *append, ownsLock));
+    // A first Publish without a local version may belong to a new generation.
+    if (auto *append = generation == 0 ? (*entry)->GetAppendState() : nullptr; append != nullptr) {
+        append->RemoveExpiredReservations();
+        CHECK_FAIL_RETURN_STATUS(!append->HasReservations(), K_TRY_AGAIN, "First Append has no directory version");
     }
     ObjectKV objectKV(objectKey, *entry);
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(ClearObject(objectKV),

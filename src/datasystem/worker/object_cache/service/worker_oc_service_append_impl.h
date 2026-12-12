@@ -56,9 +56,6 @@ public:
     Status Publish(const std::string &objectKey, const PublishReqPb &req, const std::vector<RpcMessage> &payloads,
                    PublishRspPb &rsp);
 
-    // Drain admitted uploads for a versioned expiry notification; ownsLock tracks the caller's write lock.
-    static Status DrainNotifiedAppend(SafeObjType &entry, ObjectAppendState &append, bool &ownsLock);
-
     struct LocalRead {
         std::unique_ptr<GetObjEntryParams> snapshot;
         uint64_t dataSize = 0;
@@ -136,8 +133,8 @@ private:
     };
     // Bind the Publish to its reserved physical block and capture the object's registration state.
     Status ClaimReservation(const PublishReqPb &req, Reservation &reservation, Publication &publication);
-    // Confirm the object generation or refresh the TTL without holding any object lock.
-    Status ResolveGeneration(const std::string &key, const PublishReqPb &req, SafeObjType &entry,
+    // Verify the reserved block after first registration before refreshing TTL. RPCs run outside the object lock.
+    Status ResolveGeneration(const std::string &key, const PublishReqPb &req, const Reservation &reservation,
                              Publication &publication, WorkerRedirectPb &redirect);
     // Register the first fragment or redirect to a competing primary.
     Status Register(const std::string &key, SafeObjType &entry, master::CreateMetaReqPb &request,

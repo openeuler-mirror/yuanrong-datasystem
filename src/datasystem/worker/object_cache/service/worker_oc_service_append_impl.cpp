@@ -35,7 +35,6 @@
 #include "datasystem/worker/object_cache/worker_worker_oc_api.h"
 #include "datasystem/common/constants.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
-#include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/eventloop/timer_queue.h"
 #include "datasystem/common/rpc/timeout_duration.h"
 #include "datasystem/common/log/log.h"
@@ -136,7 +135,7 @@ struct PlaceholderExpiry {
         if (rc.IsOk()) {
             Raii unlock([&current] { current->WUnlock(); });
             auto *state = (*current)->GetAppendState();
-            if (state == nullptr || (*current)->IsPublished() || state->IsExpiryNotified()) {
+            if (state == nullptr || (*current)->IsPublished()) {
                 return;
             }
             auto expiry = state->RemoveExpiredReservations();
@@ -179,28 +178,6 @@ Status DemotePlaceholder(ObjectTable &table, const std::string &key, SafeObjType
         }
     }
     return Status::OK();
-}
-Status DrainAppendReservations(SafeObjType &entry, std::chrono::steady_clock::time_point deadline)
-{
-    using Clock = std::chrono::steady_clock;
-    for (auto now = Clock::now(); now < deadline; now = Clock::now()) {
-        std::shared_ptr<ObjectAppendWaiter> waiter;
-        uint64_t sequence = 0;
-        auto wake = deadline;
-        {
-            const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now).count();
-            RETURN_IF_NOT_OK(entry.WLock(false, remaining));
-            Raii unlock([&entry] { entry.WUnlock(); });
-            auto *state = entry->GetAppendState();
-            RETURN_OK_IF_TRUE(state == nullptr || !state->IsExpiryNotified());
-            wake = std::min(wake, state->RemoveExpiredReservations());
-            RETURN_OK_IF_TRUE(!state->HasReservations());
-            waiter = state->GetWaiter();
-            sequence = waiter->Observe();
-        }
-        waiter->WaitForChange(sequence, wake);
-    }
-    RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "Append reservations have not drained");
 }
 
 }  // namespace
@@ -322,7 +299,6 @@ Status WorkerOcServiceAppendImpl::ReserveOnBlock(Reservation &reservation, uint6
     auto *state = entry->GetAppendState();
     CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
     CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_NOT_OWNER, "Append is no longer primary");
-    CHECK_FAIL_RETURN_STATUS(!state->IsExpiryNotified(), K_TRY_AGAIN, "Append primary is retiring");
     auto block = entry->GetShmUnit();
     RETURN_IF_NOT_OK(state->Reserve(size, deadline, block->GetSize() - metadataSize_, reservation.offset));
     reservation.shmId = block->GetId();
@@ -435,8 +411,7 @@ Status WorkerOcServiceAppendImpl::PrepareCapacity(const std::string &key, Reserv
         }
         auto *state = entry->GetAppendState();
         CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
-        CHECK_FAIL_RETURN_STATUS(!state->IsExpiryNotified() && entry->stateInfo.IsPrimaryCopy(),
-                                 K_TRY_AGAIN, "Append primary is retiring");
+        CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_TRY_AGAIN, "Append primary is retiring");
         wake = std::min(deadline, state->RemoveExpiredReservations());
         RETURN_IF_NOT_OK(state->CheckLimit(size));
         CHECK_FAIL_RETURN_STATUS(state->HasQuotaFor(size), K_TRY_AGAIN, "Append quota is reserved by in-flight writes");
@@ -502,7 +477,7 @@ Status WorkerOcServiceAppendImpl::Publish(const std::string &objectKey, const Pu
         RETURN_IF_NOT_OK(CopySuffix(payloads, req.data_size(), reservation.offset, metadataSize_, *reservation.block));
     }
     WorkerRedirectPb redirect;
-    RETURN_IF_NOT_OK(ResolveGeneration(objectKey, req, *reservation.entry, publication, redirect));
+    RETURN_IF_NOT_OK(ResolveGeneration(objectKey, req, reservation, publication, redirect));
     if (redirect.request_not_executed()) {
         *rsp.mutable_worker_redirect() = std::move(redirect);
         return Status::OK();
@@ -547,10 +522,12 @@ Status WorkerOcServiceAppendImpl::ClaimReservation(const PublishReqPb &req, Rese
     return Status::OK();
 }
 
-Status WorkerOcServiceAppendImpl::ResolveGeneration(const std::string &key, const PublishReqPb &req, SafeObjType &entry,
+Status WorkerOcServiceAppendImpl::ResolveGeneration(const std::string &key, const PublishReqPb &req,
+                                                    const Reservation &reservation,
                                                     Publication &publication, WorkerRedirectPb &redirect)
 {
     if (publication.version == 0) {
+        auto &entry = *reservation.entry;
         master::CreateMetaReqPb request;
         auto *meta = request.mutable_meta();
         meta->set_object_key(key);
@@ -565,7 +542,15 @@ Status WorkerOcServiceAppendImpl::ResolveGeneration(const std::string &key, cons
         request.set_address(address_);
         request.set_redirect(true);
         RETURN_IF_NOT_OK(Register(key, entry, request, publication, redirect));
-        RETURN_OK_IF_TRUE(redirect.request_not_executed() || publication.firstClaim);
+        RETURN_OK_IF_TRUE(redirect.request_not_executed() || publication.firstClaim || !req.is_update_ttl());
+
+        // CreateMeta can return a replacement's version when the key was recreated on this Worker.
+        RETURN_IF_NOT_OK(entry.RLock(false, GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs()));
+        Raii unlock([&entry] { entry.RUnlock(); });
+        const auto localVersion = entry->GetCreateTime();
+        CHECK_FAIL_RETURN_STATUS(entry->GetShmUnit() == reservation.block &&
+                                     (localVersion == 0 || localVersion == publication.version),
+                                 K_NOT_FOUND, "Append generation changed before TTL refresh");
     }
     // A concurrent Publish can get the original version back from CreateMeta before the first local commit.
     // Honor this caller's explicit TTL refresh even in that interval.
@@ -687,32 +672,6 @@ void WorkerOcServiceAppendImpl::FinishReservation(const std::shared_ptr<SafeObjT
         }
     }
 }
-// Called under the object write lock. Only a lock owned by this notification can be dropped for draining.
-Status WorkerOcServiceAppendImpl::DrainNotifiedAppend(SafeObjType &entry, ObjectAppendState &append, bool &ownsLock)
-{
-    const auto generation = entry->GetCreateTime();
-    append.RemoveExpiredReservations();
-    const bool needDrain = append.HasReservations();
-    // A first Publish may still be learning its generation. Retry before fencing a possible successor.
-    CHECK_FAIL_RETURN_STATUS(generation != 0 || !needDrain, K_TRY_AGAIN, "First Append has no directory version");
-    append.MarkExpired();
-    RETURN_OK_IF_TRUE(!needDrain);
-    CHECK_FAIL_RETURN_STATUS(ownsLock, K_WORKER_TIMEOUT, "Append expiry needs to drain outside the object lock");
-    const auto block = entry->GetShmUnit();
-    const auto identity = append.GetWaiter();
-    const auto remaining = std::chrono::microseconds(ApiDeadline::Instance().ApiRemainingUs());
-    const auto deadline = std::chrono::steady_clock::now() + remaining;
-    entry.WUnlock();
-    ownsLock = false;
-    RETURN_IF_NOT_OK(DrainAppendReservations(entry, deadline));
-    RETURN_IF_NOT_OK(entry.WLock(false, ApiDeadline::Instance().ApiRemainingUs()));
-    ownsLock = true;
-    auto *current = entry->GetAppendState();
-    CHECK_FAIL_RETURN_STATUS(current != nullptr && entry->GetCreateTime() == generation
-                                 && entry->GetShmUnit() == block && current->GetWaiter() == identity,
-                             K_NOT_FOUND, "Notified Append generation is gone");
-    return Status::OK();
-}
 
 namespace {
 // Write one contiguous SHM range to a UB receive buffer and wait for the completion.
@@ -811,8 +770,7 @@ Status WorkerOcServiceAppendImpl::ReadLocalAppendLocked(const std::string &key, 
     const auto &object = *entry;
     const auto *state = object.GetAppendState();
     CHECK_FAIL_RETURN_STATUS(state != nullptr && object.IsPublished() && object.stateInfo.IsPrimaryCopy() &&
-                                 !object.stateInfo.IsCacheInvalid() && !state->IsExpiryNotified() &&
-                                 object.IsShmUnitExistsAndComplete(),
+                                 !object.stateInfo.IsCacheInvalid() && object.IsShmUnitExistsAndComplete(),
                              K_NO_AVAILABLE_WORKER, "Append object has no readable local primary");
     if (sizeOnly) {
         read.dataSize = object.GetDataSize();
