@@ -638,10 +638,14 @@ private:
 
     Status InitializeOutboundConnection(const UrmaHandshakeReqPb &handShake, const UrmaJfrInfo &remoteInfo,
                                         std::shared_ptr<UrmaConnection> &connection);
-    bool TryReuseOutboundConnection(const std::shared_ptr<UrmaConnection> &connection, const UrmaJfrInfo &remoteInfo,
-                                    ConnectionOwnership ownership, std::shared_ptr<UrmaConnection> *clientOwner);
-    bool FindReusableOutboundConnection(const std::string &id, const UrmaJfrInfo &remoteInfo,
-                                        ConnectionOwnership ownership, std::shared_ptr<UrmaConnection> *clientOwner);
+    Status ImportOutboundSegments(const UrmaHandshakeReqPb &handShake, UrmaConnection &connection);
+    Status TryReuseOutboundConnection(const UrmaHandshakeReqPb &handShake,
+                                     const std::shared_ptr<UrmaConnection> &connection,
+                                     const UrmaJfrInfo &remoteInfo, ConnectionOwnership ownership,
+                                     std::shared_ptr<UrmaConnection> *clientOwner, bool &reused);
+    Status FindReusableOutboundConnection(const UrmaHandshakeReqPb &handShake, const std::string &id,
+                                         const UrmaJfrInfo &remoteInfo, ConnectionOwnership ownership,
+                                         std::shared_ptr<UrmaConnection> *clientOwner, bool &reused);
     static void RetainClientConnection(const std::shared_ptr<UrmaConnection> &connection,
                                        std::shared_ptr<UrmaConnection> &clientOwner);
     static void MarkWorkerConnectionOwned(const std::shared_ptr<UrmaConnection> &connection);

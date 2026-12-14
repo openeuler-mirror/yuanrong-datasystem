@@ -2410,14 +2410,14 @@ Status UrmaManager::ImportTargetJetty(const UrmaJfrInfo &remoteInfo, std::unique
     return Status::OK();
 }
 
-static Status ImportOutboundSegments(const UrmaHandshakeReqPb &handShake, UrmaConnection &connection,
-                                     UrmaResource &resource, urma_import_seg_flag_t importSegmentFlag)
+Status UrmaManager::ImportOutboundSegments(const UrmaHandshakeReqPb &handShake, UrmaConnection &connection)
 {
     PerfPoint segPoint(PerfKey::URMA_IMPORT_REMOTE_SEGMENT);
     for (int i = 0; i < handShake.seg_infos_size(); i++) {
         const auto &segInfo = handShake.seg_infos(i);
         RETURN_IF_NOT_OK_APPEND_MSG(
-            connection.ImportRemoteSeg(segInfo, resource.GetContext(), resource.GetUrmaToken(), importSegmentFlag),
+            connection.ImportRemoteSeg(segInfo, urmaResource_->GetContext(), urmaResource_->GetUrmaToken(),
+                                       importSegmentFlag_),
             "Failed to import remote segment in FinalizeOutboundConnection");
     }
     segPoint.Record();
@@ -2430,29 +2430,43 @@ Status UrmaManager::InitializeOutboundConnection(const UrmaHandshakeReqPb &handS
     std::unique_ptr<UrmaTargetJetty> targetJetty;
     RETURN_IF_NOT_OK(ImportTargetJetty(remoteInfo, targetJetty, nullptr));
     connection = std::make_shared<UrmaConnection>(std::move(targetJetty), remoteInfo);
-    return ImportOutboundSegments(handShake, *connection, *urmaResource_, importSegmentFlag_);
+    return ImportOutboundSegments(handShake, *connection);
 }
 
-bool UrmaManager::TryReuseOutboundConnection(const std::shared_ptr<UrmaConnection> &connection,
-                                             const UrmaJfrInfo &remoteInfo, ConnectionOwnership ownership,
-                                             std::shared_ptr<UrmaConnection> *clientOwner)
+Status UrmaManager::TryReuseOutboundConnection(const UrmaHandshakeReqPb &handShake,
+                                                const std::shared_ptr<UrmaConnection> &connection,
+                                                const UrmaJfrInfo &remoteInfo, ConnectionOwnership ownership,
+                                                std::shared_ptr<UrmaConnection> *clientOwner, bool &reused)
 {
+    reused = false;
     if (connection == nullptr || connection->GetUrmaJfrInfo().ToString() != remoteInfo.ToString()
         || connection->IsCircuitBroken()) {
-        return false;
+        return Status::OK();
     }
+
+    // A matching JFR does not imply that the worker's registered segment set is unchanged.
+    auto importStatus = ImportOutboundSegments(handShake, *connection);
+    if (importStatus.IsError()) {
+        connection->RequireReconnect();
+        return importStatus;
+    }
+
     RetainFinalizedConnection(connection, ownership, clientOwner);
-    return true;
+    reused = true;
+    return Status::OK();
 }
 
-bool UrmaManager::FindReusableOutboundConnection(const std::string &id, const UrmaJfrInfo &remoteInfo,
-                                                 ConnectionOwnership ownership,
-                                                 std::shared_ptr<UrmaConnection> *clientOwner)
+Status UrmaManager::FindReusableOutboundConnection(const UrmaHandshakeReqPb &handShake, const std::string &id,
+                                                   const UrmaJfrInfo &remoteInfo, ConnectionOwnership ownership,
+                                                   std::shared_ptr<UrmaConnection> *clientOwner, bool &reused)
 {
     // Healthy reuse needs only shared map access, but still observes the peer circuit breaker.
     TbbUrmaConnectionMap::const_accessor existing;
-    return urmaConnectionMap_.find(existing, id)
-           && TryReuseOutboundConnection(existing->second, remoteInfo, ownership, clientOwner);
+    reused = false;
+    if (!urmaConnectionMap_.find(existing, id)) {
+        return Status::OK();
+    }
+    return TryReuseOutboundConnection(handShake, existing->second, remoteInfo, ownership, clientOwner, reused);
 }
 
 void UrmaManager::RetainClientConnection(const std::shared_ptr<UrmaConnection> &connection,
@@ -2505,12 +2519,17 @@ Status UrmaManager::FinalizeOutboundConnection(const UrmaHandshakeRspPb &rsp, Co
     const std::string remoteConnectionId = requestAddress.ToString();
 
     std::shared_lock<std::shared_timed_mutex> l(remoteMapMutex_);
-    RETURN_OK_IF_TRUE(FindReusableOutboundConnection(remoteConnectionId, remoteInfo, ownership, clientOwner));
+    bool reused = false;
+    RETURN_IF_NOT_OK(FindReusableOutboundConnection(handShake, remoteConnectionId, remoteInfo, ownership,
+                                                    clientOwner, reused));
+    RETURN_OK_IF_TRUE(reused);
     std::shared_ptr<UrmaConnection> previous;
     TbbUrmaConnectionMap::accessor accessor;
     auto res = urmaConnectionMap_.insert(accessor, remoteConnectionId);
     if (!res && accessor->second != nullptr) {
-        RETURN_OK_IF_TRUE(TryReuseOutboundConnection(accessor->second, remoteInfo, ownership, clientOwner));
+        RETURN_IF_NOT_OK(TryReuseOutboundConnection(handShake, accessor->second, remoteInfo, ownership,
+                                                    clientOwner, reused));
+        RETURN_OK_IF_TRUE(reused);
         previous = accessor->second;
         if (previous->GetUrmaJfrInfo().uniqueInstanceId == remoteInfo.uniqueInstanceId) {
             CHECK_FAIL_RETURN_STATUS(previous->CanReconnect(), K_URMA_TRY_AGAIN,

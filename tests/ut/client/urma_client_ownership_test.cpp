@@ -14,6 +14,7 @@
 #include <gmock/gmock.h>
 #include <chrono>
 #include <future>
+#include <vector>
 
 #ifdef USE_URMA
 #define private public
@@ -133,6 +134,67 @@ TEST_F(UrmaClientOwnershipTest, CircuitBrokenReuseDoesNotGrantAnotherOwner)
     EXPECT_EQ(owner->clientOwners_.load(), 1U);
     EXPECT_EQ(owner->GetUrmaJfrInfo().uniqueInstanceId, info.uniqueInstanceId);
     EXPECT_EQ(manager.urmaConnectionMap_.count(info.localAddress.ToString()), 1U);
+}
+
+TEST_F(UrmaClientOwnershipTest, ReusedConnectionForwardsLatestHandshakeSegments)
+{
+    const uint64_t firstReportedSegmentVa = 0x1000;
+    const uint64_t newSegmentVa = 0x2000;
+    auto *segments = response.mutable_hand_shake()->mutable_seg_infos();
+    auto *firstSegment = segments->Add();
+    firstSegment->mutable_seg()->set_va(firstReportedSegmentVa);
+    auto *newSegment = segments->Add();
+    newSegment->mutable_seg()->set_va(newSegmentVa);
+
+    TbbUrmaConnectionMap::const_accessor entry;
+    ASSERT_TRUE(manager.urmaConnectionMap_.find(entry, info.localAddress.ToString()));
+    const auto existingConnection = entry->second;
+    entry.release();
+
+    std::vector<uint64_t> importedSegmentVas;
+    using testing::_;
+    BINEXPECT_CALL(&UrmaManager::ImportOutboundSegments, (_, _))
+        .WillOnce(testing::Invoke([&](const UrmaHandshakeReqPb &handShake, UrmaConnection &connection) {
+            EXPECT_EQ(&connection, existingConnection.get());
+            for (const auto &segment : handShake.seg_infos()) {
+                importedSegmentVas.push_back(segment.seg().va());
+            }
+            return Status::OK();
+        }));
+    Raii releaseStubs([] { RELEASE_STUBS });
+
+    std::shared_ptr<UrmaConnection> owner;
+    ASSERT_TRUE(manager.FinalizeOutboundConnection(response, UrmaManager::ConnectionOwnership::CLIENT_REF, &owner)
+                    .IsOk());
+
+    EXPECT_EQ(owner, existingConnection);
+    EXPECT_EQ(importedSegmentVas, (std::vector<uint64_t>{ firstReportedSegmentVa, newSegmentVa }));
+    EXPECT_EQ(owner->clientOwners_.load(), 1U);
+}
+
+TEST_F(UrmaClientOwnershipTest, FailedSegmentReconciliationDoesNotGrantConnectionOwner)
+{
+    const uint64_t newSegmentVa = 0x3000;
+    response.mutable_hand_shake()->mutable_seg_infos()->Add()->mutable_seg()->set_va(newSegmentVa);
+
+    TbbUrmaConnectionMap::const_accessor entry;
+    ASSERT_TRUE(manager.urmaConnectionMap_.find(entry, info.localAddress.ToString()));
+    const auto existingConnection = entry->second;
+    entry.release();
+
+    using testing::_;
+    BINEXPECT_CALL(&UrmaManager::ImportOutboundSegments, (_, _))
+        .WillOnce(testing::Return(Status(K_URMA_ERROR, "segment import failed")));
+    Raii releaseStubs([] { RELEASE_STUBS });
+
+    std::shared_ptr<UrmaConnection> owner;
+    EXPECT_EQ(manager.FinalizeOutboundConnection(response, UrmaManager::ConnectionOwnership::CLIENT_REF, &owner)
+                  .GetCode(),
+              K_URMA_ERROR);
+
+    EXPECT_EQ(owner, nullptr);
+    EXPECT_EQ(existingConnection->clientOwners_.load(), 0U);
+    EXPECT_TRUE(existingConnection->IsCircuitBroken());
 }
 
 TEST_F(UrmaClientOwnershipTest, LastClientOwnerPreservesWorkerConnectionAndInflightLease)
