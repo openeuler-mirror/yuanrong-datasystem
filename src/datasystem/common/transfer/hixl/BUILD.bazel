@@ -13,6 +13,7 @@ ds_cc_library(
         "//src/datasystem/common/inject:common_inject",
         "//src/datasystem/common/device/ascend:acl_device_manager",
         "//src/datasystem/common/rdma/npu:hixl_plugin_loader",
+        "//src/datasystem/common/util:strings_util",
     ],
 )
 
@@ -28,6 +29,8 @@ ds_cc_library(
         "//src/datasystem/common/rdma/npu:hixl_plugin_api",
         "//src/datasystem/common/util:raii",
         "//src/datasystem/common/util:status_helper",
+        "//src/datasystem/common/util:strings_util",
         "//src/datasystem/common/util:thread_pool",
+        "//src/datasystem/common/util:uuid_generator",
     ],
 )

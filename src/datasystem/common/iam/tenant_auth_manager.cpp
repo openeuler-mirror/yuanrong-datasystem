@@ -175,6 +175,15 @@ std::string TenantAuthManager::ConstructNamespaceUriWithTenantId(const std::stri
     return namespaceUri;
 }
 
+Status TenantAuthManager::AppendClientObjectUri(const std::string &tenantId, const std::string &rawKey,
+                                               std::vector<std::string> &uris)
+{
+    CHECK_FAIL_RETURN_STATUS(rawKey.find(K_SEPARATOR) == std::string::npos, K_INVALID,
+                             "Client object key must not contain a namespace prefix");
+    uris.emplace_back(ConstructNamespaceUriWithTenantId(tenantId, rawKey));
+    return Status::OK();
+}
+
 Status TenantAuthManager::ConstructNamespaceUri(const std::string &token,
                                                 const google::protobuf::RepeatedPtrField<std::string> &objectKeys,
                                                 std::vector<std::string> &outNamespaceUris)

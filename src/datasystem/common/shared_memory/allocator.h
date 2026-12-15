@@ -57,11 +57,12 @@ public:
      * @param[in] objectThreshold A limit to restrict the memory usage of object cache / kv service.
      * @param[in] streamThreshold A limit to restrict the memory usage of stream cache service.
      * @param[in] backing Optional provider of equal-sized host arenas instead of POSIX mappings.
+     * @param[in] exactHostSize Do not overallocate host mappings beyond the configured registration budget.
      * @return Status of the call.
      */
     Status Init(uint64_t shmSize, bool populate = false, bool scaling = true,
                 ssize_t decayMs = 5'000, int objectThreshold = 100, int streamThreshold = 100,
-                std::optional<SharedArenaBacking> backing = std::nullopt);
+                std::optional<SharedArenaBacking> backing = std::nullopt, bool exactHostSize = false);
 
     /**
      * @brief Pre allocate device memory size. The method will create a devHost mem and devDevice mem.
@@ -229,6 +230,9 @@ public:
      * @return Status of the call.
      */
     Status FdToPointer(const ArenaGroupKey &key, int fd, std::pair<void *, uint64_t> &ptrMmapSz) const;
+
+    // Snapshot of existing mappings; does not create a group or extend the lifetime of its pages.
+    Status GetArenaInfo(const ArenaGroupKey &key, std::vector<std::pair<void *, uint64_t>> &ranges) const;
 
     /**
      * @brief Obtains the storeFd related pointer.

@@ -649,6 +649,10 @@ public:
     {
         ++multiCreateInvokeCount;
         invokedMultiCreateRequests.push_back(request);
+        if (onMultiCreate) {
+            workerVersion = version;
+            return onMultiCreate(request, response);
+        }
         if (multiCreateInvokeStatus.IsError()) {
             return multiCreateInvokeStatus;
         }
@@ -792,6 +796,7 @@ public:
     std::vector<CreateReqPb> invokedCreateRequests;
     std::vector<PublishReqPb> invokedSetRequests;
     std::vector<MultiCreateReqPb> invokedMultiCreateRequests;
+    std::function<Status(const MultiCreateReqPb &, MultiCreateRspPb &)> onMultiCreate;
     std::vector<MultiPublishReqPb> invokedMultiSetRequests;
     std::vector<size_t> invokedSetPayloadSizes;
     std::vector<std::vector<std::string>> invokedSetPayloadData;
@@ -1805,6 +1810,13 @@ TEST(UbConnectionTest, PayloadOnlyClientBatchGetCapabilityDefaultsToFalse)
 
 class TestTransportLayer : public TransportLayer {
 public:
+    TestTransportLayer(const HostPort &bound, std::shared_ptr<DataPlaneManager> manager)
+        : TransportLayer(MakeSignature(), nullptr, 0, TransportLayerOptions{ .boundWorker = bound })
+    {
+        rpcDispatcher_ = std::make_shared<WorkerRpcDispatcher>(std::move(manager));
+        UpdateBoundWorkerShmCapability(true);
+    }
+
     explicit TestTransportLayer(std::shared_ptr<DataPlaneManager> dataPlaneManager,
                                 std::shared_ptr<TransportAdvisor> advisor = std::make_shared<TransportAdvisor>())
         : TransportLayer(std::move(dataPlaneManager), std::move(advisor))
@@ -9288,7 +9300,7 @@ TEST(HccsBoundClientTest, WriteCleanupUsesTheAllocationIdentityAndDmaOutcome)
     }
 }
 
-TEST(HccsBoundClientTest, PreRegistrationSkipsOnlyValidNonPoolModesWithoutBindingDevice)
+TEST(HccsBoundClientTest, PreRegistrationSkipsOnlyModesWithoutDeviceRegistration)
 {
     using Type = transfer::AscendTransferType;
     ConnectOptions options;
@@ -9304,7 +9316,7 @@ TEST(HccsBoundClientTest, PreRegistrationSkipsOnlyValidNonPoolModesWithoutBindin
     bool transition = false;
     ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
     client->clientStateManager_->CompleteHandler(false, transition);
-    for (auto type : { Type::NONE, Type::ROCE, Type::HCCS_FABRIC_MEM }) {
+    for (auto type : { Type::NONE, Type::HCCS_FABRIC_MEM }) {
         api->ascendTransferType_.store(type);
         EXPECT_TRUE(client->PreRegisterDeviceMemory({ &byte }, { 1 }).IsOk());
         EXPECT_EQ(client->hixl_, nullptr);
@@ -9317,13 +9329,13 @@ TEST(HccsBoundClientTest, PreRegistrationSkipsOnlyValidNonPoolModesWithoutBindin
     client->listenWorker_->SetWorkerAvailable(false);
     EXPECT_EQ(client->PreRegisterDeviceMemory({ &byte }, { 1 }).GetCode(), K_RPC_UNAVAILABLE);
     client->listenWorker_->SetWorkerAvailable(true);
-    for (auto type : { Type::INVALID, Type::HCCS_BUFFER_POOL }) {
+    for (auto type : { Type::INVALID, Type::HCCS_BUFFER_POOL, Type::ROCE }) {
         api->ascendTransferType_.store(type);
         EXPECT_EQ(client->PreRegisterDeviceMemory({ &byte }, { 1 }).GetCode(), K_NOT_SUPPORTED);
     }
 }
 
-TEST(HccsBoundClientTest, OnlyBufferPoolWithTheBoundShmChannelUsesLocalCopy)
+TEST(HccsBoundClientTest, BufferPoolAndRoceUseOnlyTheRegisteredBoundChannelForDeviceIo)
 {
     const HostPort local = MakeAddress(41), otherLocal("192.0.2.3", 1), remote("192.0.2.2", 1);
     ConnectOptions options;
@@ -9333,18 +9345,22 @@ TEST(HccsBoundClientTest, OnlyBufferPoolWithTheBoundShmChannelUsesLocalCopy)
     TransportLayerOptions binding;
     binding.boundWorker = local;
     client->transportLayer_ = std::make_unique<TransportLayer>(MakeSignature(), nullptr, 0, std::move(binding));
-    client->hixlOptions_ = transfer::HixlOptions{ transfer::HixlMode::BufferPool, true, {}, {}, "4:8" };
-    EXPECT_FALSE(client->UseShmForHccsTransfer(local));
+    client->workerApi_ = std::make_shared<object_cache::ClientWorkerRemoteApi>(local);
+    client->workerApi_->ascendTransferType_.store(transfer::AscendTransferType::HCCS_BUFFER_POOL);
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(local));
     client->transportLayer_->UpdateBoundWorkerShmCapability(true);
-    EXPECT_TRUE(client->UseShmForHccsTransfer(local));
-    EXPECT_FALSE(client->UseShmForHccsTransfer(otherLocal));
-    EXPECT_FALSE(client->UseShmForHccsTransfer(remote));
+    EXPECT_TRUE(client->CanUseBoundShmForDeviceIo(local));
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(otherLocal));
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(remote));
     EXPECT_EQ(client->hixl_, nullptr);
-    client->hixlOptions_->mode = transfer::HixlMode::FabricMem;
-    EXPECT_FALSE(client->UseShmForHccsTransfer(local));
-    client->hixlOptions_->mode = transfer::HixlMode::BufferPool;
+    client->workerApi_->ascendTransferType_.store(transfer::AscendTransferType::HCCS_FABRIC_MEM);
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(local));
+    client->workerApi_->ascendTransferType_.store(transfer::AscendTransferType::ROCE);
+    EXPECT_TRUE(client->CanUseBoundShmForDeviceIo(local));
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(otherLocal));
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(remote));
     client->transportLayer_->UpdateBoundWorkerShmCapability(false);
-    EXPECT_FALSE(client->UseShmForHccsTransfer(local));
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(local));
 }
 
 class RecordingHixlGetApi final : public object_cache::ClientWorkerRemoteApi {
@@ -9364,6 +9380,33 @@ public:
     std::vector<std::vector<std::string>> requests;
     int32_t device = -1;
 };
+
+TEST(HixlTenantTest, RejectsNamedTenantBeforeDeviceSelectionOrIo)
+{
+    const auto bound = MakeAddress(41);
+    ConnectOptions options;
+    options.host = bound.Host();
+    options.port = bound.Port();
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    client->workerApi_ = std::make_shared<object_cache::ClientWorkerRemoteApi>(bound);
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+    ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
+    ASSERT_TRUE(client->CheckDeviceTransferTenant(*client->workerApi_).IsOk());
+    for (auto mode : { transfer::AscendTransferType::ROCE, transfer::AscendTransferType::HCCS_BUFFER_POOL,
+                       transfer::AscendTransferType::HCCS_FABRIC_MEM }) {
+        client->workerApi_->ascendTransferType_.store(mode);
+        transfer::AscendTransferType active;
+        GetRequestContext()->tenantId = "named";
+        auto status = client->PrepareDeviceTransfer(0, active);
+        EXPECT_EQ(status.GetCode(), K_NOT_SUPPORTED);
+        EXPECT_NE(status.GetMsg().find("default tenant"), std::string::npos);
+    }
+    GetRequestContext()->tenantId.clear();
+    client->workerApi_->tokenTenantId_ = std::make_shared<const std::string>("from-token");
+    EXPECT_EQ(client->CheckDeviceTransferTenant(*client->workerApi_).GetCode(), K_NOT_SUPPORTED);
+}
 
 class HixlReadPlacementTest : public ::testing::TestWithParam<std::tuple<datasystem::DataPlacementPolicy, bool>> {};
 
@@ -9392,15 +9435,14 @@ TEST_P(HixlReadPlacementTest, OnlyConfiguredMetadataOwnerRequiresTheRouter)
     ApiDeadlineGuard deadline(1000);
     const std::vector<std::string> keys{ "a", "b", "a" };
     const std::vector<DeviceBlobList> blobs(keys.size(), DeviceBlobList{ {}, 0 });
-    for (auto mode : { transfer::HixlMode::FabricMem, transfer::HixlMode::BufferPool }) {
-        api->ascendTransferType_.store(mode == transfer::HixlMode::FabricMem
-                                          ? transfer::AscendTransferType::HCCS_FABRIC_MEM
-                                          : transfer::AscendTransferType::HCCS_BUFFER_POOL);
+    for (auto mode : { transfer::HixlMode::FabricMem, transfer::HixlMode::BufferPool, transfer::HixlMode::RoceDirect }) {
+        api->ascendTransferType_.store(mode == transfer::HixlMode::FabricMem ? transfer::AscendTransferType::HCCS_FABRIC_MEM
+            : mode == transfer::HixlMode::RoceDirect ? transfer::AscendTransferType::ROCE
+                                                     : transfer::AscendTransferType::HCCS_BUFFER_POOL);
         client->hixlOptions_ = transfer::HixlOptions{ mode, true, { 0 }, {}, {} };
         const auto &config = *client->hixlOptions_;
         constexpr int32_t physicalDevice = 3;
-        client->hixl_ = std::shared_ptr<transfer::HixlSession>(
-            new transfer::HixlSession{ config, transfer::HixlTransport(config, plugin, {}), physicalDevice });
+        client->hixl_ = std::make_shared<transfer::HixlSession>(config, plugin, transfer::HixlDeviceBinder{}, physicalDevice);
         api->requests.clear();
         std::vector<std::string> failed;
         auto rc = client->GetWithTransport(keys, blobs, 0, failed);
@@ -9422,8 +9464,106 @@ INSTANTIATE_TEST_SUITE_P(PlacementAndLocalCache, HixlReadPlacementTest,
                                                               datasystem::DataPlacementPolicy::PREFERRED_META_OWNER),
                                             ::testing::Bool()));
 
+class HixlForwardedLocalReadTest : public ::testing::TestWithParam<std::tuple<transfer::HixlMode, bool>> {};
+
+TEST_P(HixlForwardedLocalReadTest, QueriesBoundFdChannelWithoutReplayingMisses)
+{
+    const auto [mode, uncertainPeer] = GetParam();
+    const auto type = mode == transfer::HixlMode::BufferPool ? transfer::AscendTransferType::HCCS_BUFFER_POOL
+                                                             : transfer::AscendTransferType::ROCE;
+    const auto bound = MakeAddress(41), owner = MakeAddress(42);
+    DsHixlApi plugin{};
+    class Manager final : public FakeDataPlaneManager {
+    public:
+        Status CreateWorkerRpcClient(const HostPort &, std::shared_ptr<WorkerRpcClient> &out) override
+        {
+            out = rpc;
+            return rpc->Init();
+        }
+        std::shared_ptr<ReadFailureWorkerRpcClient> rpc = std::make_shared<ReadFailureWorkerRpcClient>();
+    };
+    auto manager = std::make_shared<Manager>();
+    auto &rsp = manager->rpc->readResponse;
+    auto *source = rsp.add_hixl_sources();
+    source->set_worker_address(bound.ToString());
+    source->set_hixl_endpoint("127.0.0.1:30001");
+    source->set_hixl_registration_epoch(mode == transfer::HixlMode::BufferPool ? 0 : 1);
+    if (uncertainPeer) {
+        auto *other = rsp.add_hixl_sources();
+        other->set_worker_address(owner.ToString());
+        other->set_hixl_endpoint("127.0.0.1:30002");
+        other->set_hixl_registration_epoch(mode == transfer::HixlMode::BufferPool ? 0 : 1);
+    }
+    for (uint32_t i = 0; i < 3; ++i) {
+        auto *item = rsp.add_objects();
+        item->set_object_index(i);
+        if (i == 1 && !uncertainPeer) {
+            item->set_store_fd(-1);
+            continue;
+        }
+        item->set_hixl_source_index(i == 1 ? 1 : 0);
+        item->mutable_hixl_region()->set_size(8);
+        item->mutable_hixl_region()->set_address(100);
+        if (i == 0) {
+            item->set_shm_id("held-local");
+        } else if (i == 1) {
+            item->set_shm_id("held-dma");
+        }
+    }
+    ConnectOptions options;
+    options.host = bound.Host();
+    options.port = bound.Port();
+    options.dataPlacementPolicy = datasystem::DataPlacementPolicy::PREFERRED_META_OWNER;
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    auto api = std::make_shared<RecordingHixlGetApi>(bound);
+    api->shmEnableType_ = ShmEnableType::UDS;
+    api->ascendTransferType_.store(type);
+    client->workerApi_ = api;
+    client->listenWorker_ = std::make_shared<ListenWorker>(api, HeartbeatType::NO_HEARTBEAT);
+    client->transportLayer_ = std::make_unique<TestTransportLayer>(bound, manager);
+    client->routing_ = MakeSingleWorkerRouting(owner);
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+    client->hixlOptions_ = transfer::HixlOptions{ mode, true, { 0 }, "127.0.0.1", "4:8" };
+    const auto &opt = *client->hixlOptions_;
+    client->hixl_ = std::make_shared<transfer::HixlSession>(opt, plugin, [](int32_t) { return Status::OK(); }, 0);
+    if (uncertainPeer) {
+        plugin.create_engine = [](DsHixlEngineHandle *h) {
+            *h = reinterpret_cast<DsHixlEngineHandle>(1);
+            return DS_HIXL_OK;
+        };
+        plugin.destroy_engine = plugin.finalize_engine = [](DsHixlEngineHandle) { return DS_HIXL_OK; };
+        plugin.initialize_engine =
+            [](DsHixlEngineHandle, DsHixlStringView, const DsHixlOption *, uint32_t, uint32_t *) { return DS_HIXL_OK; };
+        plugin.connect_engine = plugin.disconnect_engine =
+            [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *) { return DS_HIXL_OK; };
+        plugin.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *, uint32_t *) {
+            return DS_HIXL_RUNTIME_ERROR;
+        };
+        ASSERT_TRUE(client->hixl_->transport.Init().IsOk());
+    }
+    ApiDeadlineGuard deadline(1000);
+    std::vector<std::string> keys{ "a", uncertainPeer ? "peer" : "missing", "a" }, failed;
+    uint8_t buffer[8]{};
+    std::vector<DeviceBlobList> destinations(keys.size(), DeviceBlobList{ { { buffer, 8 } }, 0 });
+    auto rc = client->GetWithTransport(keys, destinations, 0, failed);
+    EXPECT_EQ(rc.GetCode(), uncertainPeer ? K_RUNTIME_ERROR : K_NOT_FOUND);
+    EXPECT_EQ(failed, keys);
+    EXPECT_EQ(client->memoryRefCount_.RefCount(ShmKey::Intern("held-local")), 0);
+    EXPECT_EQ(client->memoryRefCount_.RefCount(ShmKey::Intern("held-dma")), uncertainPeer ? 1 : 0);
+    EXPECT_EQ(api->requests, (std::vector<std::vector<std::string>>{ { "a", "a" } }));
+    EXPECT_EQ(manager->rpc->decreaseReferenceShmIds, std::vector<ShmKey>{ ShmKey::Intern("held-local") });
+}
+
+INSTANTIATE_TEST_SUITE_P(ShmCapableModes, HixlForwardedLocalReadTest,
+                         ::testing::Combine(::testing::Values(transfer::HixlMode::BufferPool,
+                                                              transfer::HixlMode::RoceDirect),
+                                            ::testing::Bool()));
+
 TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistration)
 {
+    ApiDeadlineGuard deadline(1000);
     const HostPort bound = MakeAddress(41);
     DsHixlApi plugin{};
     ConnectOptions options;
@@ -9443,10 +9583,10 @@ TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistratio
 
     ASSERT_TRUE(client->transportLayer_->IsSameHostWorker(bound));
     ASSERT_FALSE(client->workerApi_->IsShmEnable());
-    EXPECT_FALSE(client->UseShmForHccsTransfer(bound));
+    EXPECT_FALSE(client->CanUseBoundShmForDeviceIo(bound));
     std::vector<std::shared_ptr<Buffer>> buffers;
     std::vector<bool> exists;
-    EXPECT_EQ(client->MultiCreate({ "key" }, { 1 }, {}, false, buffers, exists, true).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(client->MultiCreate({ "key" }, { 1 }, {}, false, buffers, exists, &bound).GetCode(), K_NOT_SUPPORTED);
     EXPECT_EQ(manager->rpcBuildCount, 0);
     EXPECT_EQ(manager->transportBuildCount, 0);
     EXPECT_TRUE(buffers.empty() || buffers.front() == nullptr);
@@ -9454,8 +9594,7 @@ TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistratio
     // Stop at the worker allocation: the write must request a HIXL region without touching the device.
     constexpr int32_t physicalDevice = 3;
     const auto &hixl = *client->hixlOptions_;
-    client->hixl_ = std::shared_ptr<transfer::HixlSession>(
-        new transfer::HixlSession{ hixl, transfer::HixlTransport(hixl, plugin, {}), physicalDevice });
+    client->hixl_ = std::make_shared<transfer::HixlSession>(hixl, plugin, transfer::HixlDeviceBinder{}, physicalDevice);
     client->workerApi_->ascendTransferType_.store(transfer::AscendTransferType::HCCS_BUFFER_POOL);
     std::shared_ptr<WorkerRpcClient> rpc;
     ASSERT_TRUE(manager->GetOrCreateRpcClient(bound, rpc).IsOk());
@@ -9463,10 +9602,139 @@ TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistratio
     worker->multiCreateInvokeStatus = Status(K_OUT_OF_MEMORY, "No worker allocation available");
     uint8_t byte = 0;
     DeviceBlobList payload{ { { &byte, sizeof(byte) } }, 0 };
-    EXPECT_EQ(client->BondSetWithHixlTransport({ "key" }, { payload }, {}, nullptr).GetCode(), K_OUT_OF_MEMORY);
+    EXPECT_EQ(client->SetWithTransport({ "key" }, { payload }, {}, nullptr).GetCode(), K_OUT_OF_MEMORY);
     ASSERT_EQ(worker->invokedMultiCreateRequests.size(), 1u);
     EXPECT_TRUE(worker->invokedMultiCreateRequests.front().has_physical_device_id());
     EXPECT_EQ(worker->invokedMultiCreateRequests.front().physical_device_id(), physicalDevice);
+}
+
+TEST(HixlRoceWriteTest, BoundShmCreateRechecksWorkerAndSkipsExistingObjectsWithoutDma)
+{
+    class BoundApi final : public object_cache::ClientWorkerRemoteApi {
+    public:
+        explicit BoundApi(const HostPort &worker)
+            : IClientWorkerCommonApi(worker, HeartbeatType::NO_HEARTBEAT, true, nullptr),
+              ClientWorkerRemoteApi(worker, HeartbeatType::NO_HEARTBEAT)
+        {
+        }
+        Status MultiCreate(bool skip, std::vector<object_cache::MultiCreateParam> &params, uint32_t &,
+                           std::vector<bool> &exists, bool &useShm) override
+        {
+            EXPECT_FALSE(skip);
+            for (const auto &param : params) {
+                sizes.push_back(param.dataSize);
+            }
+            exists.assign(params.size(), allExist);
+            useShm = false;
+            return Status::OK();
+        }
+        bool allExist = true;
+        std::vector<size_t> sizes;
+    };
+    const auto bound = MakeAddress(41);
+    auto api = std::make_shared<BoundApi>(bound);
+    ConnectOptions options;
+    options.host = bound.Host();
+    options.port = bound.Port();
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    client->workerApi_ = api;
+    client->listenWorker_ = std::make_shared<ListenWorker>(api, HeartbeatType::NO_HEARTBEAT);
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+    const auto type = transfer::AscendTransferType::ROCE;
+    api->shmEnableType_ = ShmEnableType::UDS;
+    client->hixlOptions_ = transfer::HixlOptions{ transfer::HixlMode::RoceDirect, true, { 0 }, {}, {} };
+    DeviceBlobList source{ { { reinterpret_cast<void *>(100), 3 }, { reinterpret_cast<void *>(200), 5 } }, 0 };
+    auto write = [&](const HostPort &target) {
+        return client->WriteBoundShmGroup(target, { "flat" }, { &source }, {}, nullptr);
+    };
+    ApiDeadlineGuard deadline(1000);
+    api->ascendTransferType_.store(transfer::AscendTransferType::HCCS_BUFFER_POOL);
+    EXPECT_EQ(write(bound).GetCode(), K_NOT_SUPPORTED);
+    api->ascendTransferType_.store(type);
+    EXPECT_EQ(write(MakeAddress(42)).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_TRUE(api->sizes.empty());
+    ASSERT_TRUE(write(bound).IsOk());
+    api->allExist = false;
+    EXPECT_EQ(write(bound).GetCode(), K_NOT_SUPPORTED);  // No mapped region: neither copy nor publish.
+    EXPECT_EQ(api->sizes, (std::vector<size_t>{ 8, 8 }));
+    EXPECT_EQ(client->hixl_, nullptr);
+}
+
+TEST(HixlRoceWriteTest, WritesFlatBytesBeforePublishingBlobSizes)
+{
+    ApiDeadlineGuard deadline(1000);
+    using namespace transfer;
+    const HostPort bound = MakeAddress(41);
+    uint8_t host[8]{}, src[8]{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    DsHixlApi plugin{};
+    plugin.create_engine = [](DsHixlEngineHandle *h) { *h = reinterpret_cast<DsHixlEngineHandle>(1); return DS_HIXL_OK; };
+    plugin.destroy_engine = plugin.finalize_engine = [](DsHixlEngineHandle) { return DS_HIXL_OK; };
+    plugin.initialize_engine = [](DsHixlEngineHandle, DsHixlStringView, const DsHixlOption *, uint32_t, uint32_t *) {
+        return DS_HIXL_OK;
+    };
+    plugin.connect_engine = plugin.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *) {
+        return DS_HIXL_OK;
+    };
+    plugin.register_memory = [](DsHixlEngineHandle, const DsHixlRegisterMemoryRequest *, DsHixlMemHandle *h, uint32_t *) {
+        *h = reinterpret_cast<DsHixlMemHandle>(1);
+        return DS_HIXL_OK;
+    };
+    plugin.deregister_memory = [](DsHixlEngineHandle, DsHixlMemHandle, uint32_t *) { return DS_HIXL_OK; };
+    plugin.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *req, uint32_t *) {
+        EXPECT_EQ(req->operation, DS_HIXL_TRANSFER_WRITE);
+        for (uint32_t i = 0; i < req->descriptorCount; ++i) {
+            const auto &seg = req->descriptors[i];
+            std::memcpy(reinterpret_cast<void *>(seg.remoteAddr), reinterpret_cast<const void *>(seg.localAddr), seg.length);
+        }
+        return DS_HIXL_OK;
+    };
+    ConnectOptions options;
+    options.host = bound.Host();
+    options.port = bound.Port();
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    auto manager = std::make_shared<FakeDataPlaneManager>();
+    client->transportLayer_ = std::make_unique<TestTransportLayer>(manager);
+    client->workerApi_ = std::make_shared<object_cache::ClientWorkerRemoteApi>(bound);
+    client->workerApi_->ascendTransferType_.store(AscendTransferType::ROCE);
+    client->listenWorker_ = std::make_shared<ListenWorker>(client->workerApi_, HeartbeatType::NO_HEARTBEAT);
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+    HixlOptions config{ HixlMode::RoceDirect, true, { 0 }, "127.0.0.1", {} };
+    client->hixlOptions_ = config;
+    client->hixl_ = std::make_shared<HixlSession>(config, plugin, [](int32_t) { return Status::OK(); }, 0);
+    ASSERT_TRUE(client->hixl_->transport.Init().IsOk());
+    ASSERT_TRUE(client->hixl_->transport.RegisterMemory(src, sizeof(src)).IsOk());
+    std::shared_ptr<WorkerRpcClient> rpc;
+    ASSERT_TRUE(manager->GetOrCreateRpcClient(bound, rpc).IsOk());
+    auto worker = manager->lastRpcClient;
+    worker->onMultiCreate = [&](const MultiCreateReqPb &req, MultiCreateRspPb &rsp) {
+        EXPECT_EQ(req.data_size(0), sizeof(host));
+        EXPECT_TRUE(req.protect_hixl_write());
+        rsp.add_exists(false);
+        rsp.set_hixl_write_protected(true);
+        rsp.add_hixl_endpoints("127.0.0.1:30001");
+        rsp.add_hixl_registration_epoch(1);
+        auto *item = rsp.add_results();
+        item->set_shm_id(req.allocation_ids(0));
+        item->set_hixl_endpoint_index(0);
+        item->mutable_hixl_region()->set_address(reinterpret_cast<uintptr_t>(host));
+        item->mutable_hixl_region()->set_size(sizeof(host));
+        return Status::OK();
+    };
+    worker->onMultiSetInvoke = [&] { EXPECT_EQ(std::memcmp(host, src, sizeof(host)), 0); };
+    DeviceBlobList payload{ { { src, 3 }, { src + 3, 5 } }, 0 };
+    ASSERT_TRUE(client->SetWithTransport({ "flat-key" }, { payload }, {}, nullptr).IsOk());
+    ASSERT_EQ(worker->invokedMultiSetRequests.size(), 1u);
+    const auto &req = worker->invokedMultiSetRequests.front();
+    EXPECT_TRUE(req.hixl_write_complete());
+    ASSERT_EQ(req.object_info_size(), 1);
+    EXPECT_EQ(req.object_info(0).data_size(), sizeof(host));
+    ASSERT_EQ(req.object_info(0).blob_sizes_size(), 2);
+    EXPECT_EQ(req.object_info(0).blob_sizes(0), 3);
+    EXPECT_EQ(req.object_info(0).blob_sizes(1), 5);
 }
 
 TEST(ShmTransporterTest, RejectsDuplicateBatchWorkerOcResponseIndexes)

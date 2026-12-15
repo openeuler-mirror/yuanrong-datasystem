@@ -2852,6 +2852,40 @@ TEST_F(WorkerOcServiceImplTest, MultiPublishPreservesLayoutsAfterNxSkipAndPartia
     }
 }
 
+TEST_F(WorkerOcServiceImplTest, HixlPublishKeepsBlobSizesInMasterMetadata)
+{
+    const auto savedDevices = FLAGS_ascend_device_ids;
+    const auto savedType = FLAGS_ascend_transfer_type;
+    Raii restore([&] {
+        FLAGS_ascend_device_ids = savedDevices;
+        FLAGS_ascend_transfer_type = savedType;
+    });
+    FLAGS_ascend_device_ids = "0";
+    MultiPublishReqPb publishReq;
+    publishReq.set_hixl_write_complete(true);
+    auto *item = publishReq.add_object_info();
+    item->set_object_key("flat");
+    item->set_data_size(8);
+    item->add_blob_sizes(3);
+    item->add_blob_sizes(5);
+    auto param = MakeCrudParam();
+    WorkerOcServiceMultiPublishImpl publish(param, nullptr, nullptr, requestAuthenticator_, localAddress_);
+    std::vector<std::shared_ptr<SafeObjType>> entries;
+    entries.emplace_back(MakeMetadataFailureObject(ObjectLifeState::OBJECT_INVALID));
+    (*entries.front())->SetDataSize(8);
+    for (const std::string mode : { "ROCE", "HccsBufferPool", "HccsFabricMem" }) {
+        FLAGS_ascend_transfer_type = mode;
+        master::CreateMultiMetaReqPb masterReq;
+        publish.ConstructCreateReq({ { "flat", 0 } }, entries, { 0 }, publishReq, masterReq);
+        ASSERT_EQ(masterReq.metas_size(), 1);
+        EXPECT_EQ(masterReq.metas(0).data_size(), 8u);
+        const auto &sizes = masterReq.metas(0).device_info().blob_sizes();
+        ASSERT_EQ(sizes.size(), 2);
+        EXPECT_EQ(sizes.Get(0), 3);
+        EXPECT_EQ(sizes.Get(1), 5);
+    }
+}
+
 TEST_F(WorkerOcServiceImplTest, MultiPublishCreateMultiMetaFollowsRedirectToTarget)
 {
     ScopedRequestContext requestContext;
@@ -5887,6 +5921,67 @@ TEST_F(WorkerOcServiceImplTest, BoundHccsSourcesDeduplicateEndpointsNotObjectPos
     EXPECT_EQ(response.hixl_sources(1).hixl_endpoint(), b.hixl_endpoint());
 }
 
+TEST_F(WorkerOcServiceImplWithAllocatorTest, RoceGetReturnsLocalShmAndForwardedHixlInInputOrder)
+{
+    const auto savedDevices = FLAGS_ascend_device_ids;
+    const auto savedType = FLAGS_ascend_transfer_type;
+    Raii restore([&] {
+        FLAGS_ascend_device_ids = savedDevices;
+        FLAGS_ascend_transfer_type = savedType;
+    });
+    FLAGS_ascend_device_ids = "0";
+    FLAGS_ascend_transfer_type = "ROCE";
+    BINEXPECT_CALL(&worker::ClientManager::ClientShmEnabled, (_)).WillRepeatedly(Return(true));
+    GetReqPb req;
+    req.set_client_id("local-reader");
+    req.set_physical_device_id(0);
+    req.set_return_object_index(true);
+    req.add_object_keys("remote");
+    req.add_object_keys("local");
+    std::promise<std::pair<GetRspPb, Status>> promise;
+    auto reply = promise.get_future();
+    auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetRspPb, GetReqPb>>(req, std::move(promise));
+    DS_ASSERT_OK(rpc->Read(req));
+    GetRequest get(AccessRecorderKey::DS_POSIX_GET, localAddress_);
+    auto client = ClientKey::Intern(req.client_id());
+    impl_->memoryRefTable_->InitShmRefForClient(client, true);
+    GetRequest named(AccessRecorderKey::DS_POSIX_GET, localAddress_);
+    EXPECT_EQ(named.Init("named", req, impl_->memoryRefTable_, rpc, std::make_shared<ThreadPool>(1), client).GetCode(),
+              K_NOT_SUPPORTED);
+    DS_ASSERT_OK(get.Init("", req, impl_->memoryRefTable_, rpc, std::make_shared<ThreadPool>(1), client));
+    auto unit = std::make_shared<ShmUnit>();
+    DS_ASSERT_OK(unit->AllocateMemory("", 8, false));
+    unit->id = ShmKey::Intern("local-id");
+    auto local = MakeMetadataFailureObject(ObjectLifeState::OBJECT_PUBLISHED);
+    (*local)->SetShmUnit(unit);
+    (*local)->SetDataSize(8);
+    DS_ASSERT_OK(get.MarkSuccess("local", *local));
+    auto remote = MakeMetadataFailureObject(ObjectLifeState::OBJECT_PUBLISHED);
+    auto location = std::make_shared<HixlReadLocationPb>();
+    location->mutable_region()->set_address(100);
+    location->mutable_region()->set_size(8);
+    location->mutable_source()->set_worker_address("192.0.2.2:8000");
+    location->mutable_source()->set_hixl_endpoint("192.0.2.2:30001");
+    location->mutable_source()->set_hixl_registration_epoch(1);
+    location->set_shm_id("remote-id");
+    SafeObjType::GetDerived<ObjCacheShmUnit>(*remote)->SetHixlLocationInfo(location);
+    DS_ASSERT_OK(get.MarkSuccess("remote", *remote));
+    GetRequestContext()->reqTimeoutDuration.Init(5000);
+    DS_ASSERT_OK(get.ReturnToClient());
+    const auto [response, status] = reply.get();
+    DS_ASSERT_OK(status);
+    ASSERT_EQ(response.last_rc().error_code(), K_OK);
+    ASSERT_EQ(response.objects_size(), 2);
+    ASSERT_EQ(response.hixl_sources_size(), 1);
+    EXPECT_EQ(response.objects(0).hixl_region().address(), 100u);
+    EXPECT_EQ(response.objects(0).shm_id(), "remote-id");
+    EXPECT_EQ(response.hixl_sources(0).worker_address(), "192.0.2.2:8000");
+    EXPECT_FALSE(response.objects(1).has_hixl_region());
+    EXPECT_EQ(response.objects(1).store_fd(), unit->GetFd());
+    EXPECT_EQ(response.objects(1).shm_id(), unit->GetId().ToString());
+    DS_ASSERT_OK(impl_->memoryRefTable_->RemoveShmUnit(client, unit->GetId()));
+}
+
 TEST_F(WorkerOcServiceImplTest, OwnerOnlyHixlMultiCreateAndLocalOrPeerGetDescribeTheActualArena)
 {
     const auto savedDevices = FLAGS_ascend_device_ids;
@@ -5919,8 +6014,7 @@ TEST_F(WorkerOcServiceImplTest, OwnerOnlyHixlMultiCreateAndLocalOrPeerGetDescrib
     static const DsHixlApi api{};
     transfer::HixlOptions options{ transfer::HixlMode::FabricMem, false, backing.devices, "127.0.0.1", {} };
     options.registerOwnerOnly = true;
-    auto worker = std::shared_ptr<transfer::HixlSession>(
-        new transfer::HixlSession{ options, transfer::HixlTransport(options, api, {}), -1 });
+    auto worker = std::make_shared<transfer::HixlSession>(options, api, transfer::HixlDeviceBinder{});
     BINEXPECT_CALL(transfer::WorkerHixl, ()).WillRepeatedly(Return(worker));
     constexpr uint64_t registrationEpoch = 8;
     BINEXPECT_CALL(&transfer::HixlTransport::RegistrationEpoch, ()).WillRepeatedly(Return(registrationEpoch));
@@ -5944,6 +6038,13 @@ TEST_F(WorkerOcServiceImplTest, OwnerOnlyHixlMultiCreateAndLocalOrPeerGetDescrib
     }
     AddObject("present");
     MultiCreateRspPb create;
+    auto namedRequest = req;
+    namedRequest.set_tenant_id("named");
+    EXPECT_EQ(impl_->createProc_->MultiCreate(namedRequest, create).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(create.results_size(), 0);
+    namedRequest.clear_tenant_id();
+    namedRequest.set_object_key(0, "named$first");
+    EXPECT_EQ(impl_->createProc_->MultiCreate(namedRequest, create).GetCode(), K_INVALID);
     DS_ASSERT_OK(impl_->createProc_->MultiCreate(req, create));
     ASSERT_TRUE(create.hixl_write_protected());
     ASSERT_EQ(create.results_size(), 5);

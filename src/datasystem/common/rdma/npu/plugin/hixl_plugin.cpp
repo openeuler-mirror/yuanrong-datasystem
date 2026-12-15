@@ -196,7 +196,7 @@ DsHixlResult DisconnectEngine(DsHixlEngineHandle engine, DsHixlStringView remote
         }
         hixl::Status status = context->engine->Disconnect(ToAscendString(remoteEndpoint), timeoutMs);
         SetVendorStatus(vendorStatus, status);
-        return ToDsResult(status);
+        return status == hixl::NOT_CONNECTED ? DS_HIXL_OK : ToDsResult(status);
     });
 }
 
@@ -278,7 +278,7 @@ DsHixlResult TransferSync(DsHixlEngineHandle engine, const DsHixlTransferRequest
         hixl::Status status = context->engine->TransferSync(ToAscendString(request->remoteEndpoint), transferOperation,
                                                             transferDescriptors, request->timeoutMs);
         SetVendorStatus(vendorStatus, status);
-        return ToDsResult(status);
+        return status == hixl::NOT_CONNECTED ? DS_HIXL_NOT_CONNECTED : ToDsResult(status);
     });
 }
 

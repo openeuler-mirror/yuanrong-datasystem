@@ -18,9 +18,7 @@ namespace datasystem {
 namespace object_cache {
 inline Status CheckHixlTarget(transfer::HixlMode mode, const std::string &endpoint, uint64_t epoch)
 {
-    // FabricMem addresses belong to registered arenas; BufferPool does not register Worker memory.
-    const bool fabric = epoch != 0;
-    CHECK_FAIL_RETURN_STATUS(!endpoint.empty() && fabric == (mode == transfer::HixlMode::FabricMem),
+    CHECK_FAIL_RETURN_STATUS(!endpoint.empty() && (epoch == 0) == (mode == transfer::HixlMode::BufferPool),
                              K_NOT_SUPPORTED, "No matching HIXL memory mode at the data worker");
     HostPort peer;
     RETURN_IF_NOT_OK(peer.ParseString(endpoint));

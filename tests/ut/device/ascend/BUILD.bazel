@@ -25,6 +25,5 @@ ds_cc_test(
     tags = ["npu"],
     deps = [
         "//src/datasystem/common/rdma/npu:remote_h2d_manager",
-        "@com_google_googletest//:gtest",
     ],
 )

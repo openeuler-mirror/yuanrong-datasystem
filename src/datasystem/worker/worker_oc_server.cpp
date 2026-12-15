@@ -79,6 +79,7 @@
 #include "datasystem/common/rpc/unix_sock_fd.h"
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/common/signal/signal.h"
+#include "datasystem/common/shared_memory/shm_unit.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/util/raii.h"
@@ -109,6 +110,8 @@
 
 DS_DECLARE_int32(sc_regular_socket_num);
 DS_DECLARE_int32(sc_stream_socket_num);
+DS_DECLARE_bool(enable_fallocate);
+DS_DECLARE_uint32(arena_per_tenant);
 DS_DECLARE_bool(enable_reconciliation);
 DS_DECLARE_string(coordinator_address);
 DS_DEFINE_bool(enable_p2p_transfer, false, "Heterogeneous object transfer protocol Enables p2ptransfer");
@@ -613,8 +616,14 @@ WorkerOCServer::~WorkerOCServer()
     // All Engine threads and business borrowers are stopped. Destroy Engine while Store/Proxy and callback owners are
     // still alive, and before the process allocator is shut down.
     topologyEngine_.reset();
-    LOG_IF_ERROR(transfer::StopWorkerHixl(hixlSession_), "Failed to close HIXL before allocator destruction");
-    datasystem::memory::Allocator::Instance()->Shutdown();
+    auto rc = StopDeviceMemoryRuntime();
+    if (rc.IsOk()) {
+        datasystem::memory::Allocator::Instance()->Shutdown();
+    } else {
+        // No confirmed shutdown: keep the allocation live until process exit.
+        (void)hixlArenaLease_.release();
+        LOG(ERROR) << "Retaining allocator mappings after HiXL shutdown failure: " << rc;
+    }
 }
 
 Status WorkerOCServer::InitWorkerOCService()
@@ -2142,17 +2151,29 @@ Status WorkerOCServer::Init()
 Status WorkerOCServer::InitRpcAndMemoryRuntime()
 {
     const auto type = transfer::ParseAscendTransferType(FLAGS_ascend_transfer_type);
-    std::optional<memory::SharedArenaBacking> backing;
+    const uint64_t sharedMemoryBytes = FLAGS_shared_memory_size_mb * 1024ul * 1024ul;
+    std::optional<memory::SharedArenaBacking> hostArena;
     CHECK_FAIL_RETURN_STATUS(type != transfer::AscendTransferType::INVALID, K_INVALID, "Invalid ascend_transfer_type");
     CHECK_FAIL_RETURN_STATUS(type == transfer::AscendTransferType::HCCS_FABRIC_MEM || FLAGS_shared_memory_size_mb > 0,
                              K_INVALID, "shared_memory_size_mb must be greater than zero");
-    if (transfer::UsesHixl(type)) {
+    const bool directRoce = type == transfer::AscendTransferType::ROCE && !FLAGS_ascend_device_ids.empty();
+    if (type != transfer::AscendTransferType::ROCE || directRoce) {
         RETURN_IF_NOT_OK(transfer::StartWorkerHixl(type, hostPort_.Host(), FLAGS_shared_memory_size_mb, hixlSession_));
+        if (directRoce) {
+            RETURN_RUNTIME_ERROR_IF_NULL(hixlSession_);
+            // Register one stable mapping; never punch holes in pages advertised to remote engines.
+            FLAGS_arena_per_tenant = 1;
+            FLAGS_enable_fallocate = false;
+        }
         if (type == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
             RETURN_RUNTIME_ERROR_IF_NULL(hixlSession_);
-            backing = memory::SharedArenaBacking{
+            hostArena = memory::SharedArenaBacking{
                 hixlSession_->options.devices, transfer::FABRIC_ARENA_ALIGNMENT_MIB * MB_TO_BYTES,
-                [session = hixlSession_](int32_t device, void **ptr, size_t size) {
+                [session = hixlSession_, sharedMemoryBytes](int32_t device, void **ptr, size_t size) {
+                    // The default group consumes the full backing at startup, before serving other tenants.
+                    const auto allocated = session->transport.FabricMemoryBytes();
+                    CHECK_FAIL_RETURN_STATUS(allocated <= sharedMemoryBytes && size <= sharedMemoryBytes - allocated,
+                                             K_NOT_SUPPORTED, "FabricMem backing is reserved for the default tenant");
                     return session->transport.AllocateHostArena(device, size, *ptr);
                 },
                 [session = hixlSession_](void *ptr, size_t) { return session->transport.UnregisterMemory(ptr); }
@@ -2162,8 +2183,6 @@ Status WorkerOCServer::InitRpcAndMemoryRuntime()
             FLAGS_sc_stream_socket_num = 0;
             FLAGS_enable_pipeline_h2d = false;
         }
-    } else if (!FLAGS_ascend_device_ids.empty()) {
-        RETURN_IF_NOT_OK(InitializeRemoteH2DManager());
     }
 
     int brpcPort = bindHostPort_.Port();
@@ -2179,21 +2198,43 @@ Status WorkerOCServer::InitRpcAndMemoryRuntime()
     }
 
     // Init shared memory
-    uint64_t sharedMemoryBytes = FLAGS_shared_memory_size_mb * 1024ul * 1024ul;  // convert mb to bytes.
     ssize_t decayMs = MEMORY_RECLAMATION_TIME_S * 1000;                          // convert to ms.
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-        datasystem::memory::Allocator::Instance()->Init(sharedMemoryBytes, FLAGS_shared_memory_populate, true, decayMs,
-                                                        FLAGS_oc_shm_threshold_percentage,
-                                                        FLAGS_sc_shm_threshold_percentage, std::move(backing)),
+        datasystem::memory::Allocator::Instance()->Init(
+            sharedMemoryBytes, FLAGS_shared_memory_populate, true, decayMs, FLAGS_oc_shm_threshold_percentage,
+            FLAGS_sc_shm_threshold_percentage, std::move(hostArena), directRoce),
         "Init allocator failed");
-    if (type == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
-        auto *allocator = memory::Allocator::Instance();
-        std::shared_ptr<memory::ArenaGroup> arenas;
-        RETURN_IF_NOT_OK(allocator->GetArenaManager()->GetOrCreateArenaGroup(
-            { DEFAULT_TENANT_ID, memory::CacheType::MEMORY }, sharedMemoryBytes, arenas));
+    if (directRoce) {
+        // A live allocation keeps the default group out of the allocator's idle-tenant reclamation.
+        hixlArenaLease_ = std::make_unique<ShmUnit>();
+        RETURN_IF_NOT_OK(hixlArenaLease_->AllocateMemory(DEFAULT_TENANT_ID, 1, false));
+        std::vector<std::pair<void *, uint64_t>> ranges;
+        RETURN_IF_NOT_OK(memory::Allocator::Instance()->GetArenaInfo({ DEFAULT_TENANT_ID, memory::CacheType::MEMORY },
+                                                                     ranges));
+        CHECK_FAIL_RETURN_STATUS(ranges.size() == 1, K_RUNTIME_ERROR, "RoCE requires one default host arena");
+        RETURN_IF_NOT_OK(hixlSession_->transport.RegisterMemory(ranges.front().first, ranges.front().second));
+        roceArenaBase_ = ranges.front().first;
+    } else if (type == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
+        std::shared_ptr<memory::ArenaGroup> group;
+        RETURN_IF_NOT_OK(memory::Allocator::Instance()->GetArenaManager()->GetOrCreateArenaGroup(
+            { DEFAULT_TENANT_ID, memory::CacheType::MEMORY }, sharedMemoryBytes, group));
     }
     // Call base class to init common service
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CommonServer::Init(), "CommonServer init failed");
+    return Status::OK();
+}
+
+Status WorkerOCServer::StopDeviceMemoryRuntime()
+{
+    auto session = hixlSession_;
+    // Stop inbound links before releasing their host mapping, as for FabricMem.
+    RETURN_IF_NOT_OK(transfer::StopWorkerHixl(session));
+    if (roceArenaBase_ != nullptr) {
+        RETURN_IF_NOT_OK(hixlSession_->transport.UnregisterMemory(roceArenaBase_));
+        roceArenaBase_ = nullptr;
+    }
+    hixlSession_.reset();
+    hixlArenaLease_.reset();
     return Status::OK();
 }
 
@@ -3269,7 +3310,7 @@ Status WorkerOCServer::Shutdown()
         objCacheMasterSvc_->Shutdown();
     }
     streamServices_->ShutdownMaster();
-    RETURN_IF_NOT_OK(transfer::StopWorkerHixl(hixlSession_));
+    RETURN_IF_NOT_OK(StopDeviceMemoryRuntime());
     // Notify the pre-stop script to stop.
     errno = 0;
     std::ofstream ofs(checkFilePath_);

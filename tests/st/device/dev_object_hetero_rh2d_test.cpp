@@ -29,6 +29,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -111,10 +112,34 @@ std::string Rh2dWorkerFlags()
     return flags;
 }
 
-bool IsHccsLinkType()
+bool IsExplicitHixlType()
 {
     const auto *type = std::getenv("DS_TEST_ASCEND_TRANSFER_TYPE");
     return type && transfer::UsesHixl(transfer::ParseAscendTransferType(type));
+}
+
+std::vector<DeviceBlobList> DeviceViews(uint8_t *base, int32_t device, size_t objects, size_t blobs, size_t bytes)
+{
+    std::vector<DeviceBlobList> result(objects);
+    for (auto &object : result) {
+        object.deviceIdx = device;
+        for (size_t i = 0; i < blobs; ++i, base += bytes) {
+            object.blobs.push_back({ base, bytes });
+        }
+    }
+    return result;
+}
+
+void FillRandomDeviceViews(const std::vector<DeviceBlobList> &views, std::vector<std::vector<std::string>> &expected)
+{
+    RandomData random;
+    for (const auto &object : views) {
+        auto &values = expected.emplace_back();
+        for (const auto &blob : object.blobs) {
+            auto &value = values.emplace_back(random.GetRandomString(blob.size));
+            DS_ASSERT_OK(GetDefaultDeviceManager()->MemCopyH2D(blob.pointer, blob.size, value.data(), blob.size));
+        }
+    }
 }
 }  // namespace
 
@@ -148,12 +173,58 @@ public:
 
     void TearDown() override
     {
+        // Test-body clients (including thread-local clients) have released their registrations.
+        for (const auto &[device, base] : devicePools_) {
+            DS_EXPECT_OK(GetDefaultDeviceManager()->SetDevice(device));
+            DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(base));
+        }
         ExternalClusterTest::TearDown();
+    }
+
+    void PrepareDevicePool(const std::vector<size_t> &counts, const std::vector<size_t> &sizes, size_t blobs,
+                           int32_t device, const std::shared_ptr<HeteroClient> &reader,
+                           const std::vector<std::shared_ptr<HeteroClient>> &writers, uint8_t *&src, uint8_t *&dst)
+    {
+        ASSERT_EQ(counts.size(), sizes.size());
+        size_t capacity = 0;
+        for (size_t i = 0; i < counts.size(); ++i) {
+            capacity = std::max(capacity, counts[i] * blobs * sizes[i]);
+        }
+        ASSERT_GT(capacity, 0u);
+        void *base = nullptr;
+        DS_ASSERT_OK(GetDefaultDeviceManager()->MallocDeviceMemory(2 * capacity, base));
+        {
+            std::lock_guard<std::mutex> lock(poolMutex_);
+            devicePools_.emplace_back(device, base);
+        }
+        src = static_cast<uint8_t *>(base);
+        dst = src + capacity;
+        DS_ASSERT_OK(reader->PreRegisterDeviceMemory({ base }, { 2 * capacity }));
+        for (const auto &writer : writers) {
+            if (writer != reader) {
+                DS_ASSERT_OK(writer->PreRegisterDeviceMemory({ base }, { 2 * capacity }));
+            }
+        }
     }
 
     void InitTestHeteroClientForRemoteH2D(uint32_t workerIndex, std::shared_ptr<HeteroClient> &client);
 
     void InitTestKVClientForRemoteH2D(uint32_t workerIndex, std::shared_ptr<KVClient> &client);
+
+    void AssertBoundWorkerRejectsDeviceIo(uint32_t workerIndex)
+    {
+        std::shared_ptr<HeteroClient> client;
+        InitTestHeteroClientForRemoteH2D(workerIndex, client);
+        void *ptr = nullptr;
+        DS_ASSERT_OK(AclDeviceManager::Instance()->MallocDeviceMemory(8, ptr));
+        Raii release([&] { DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(ptr)); });
+        const std::vector<DeviceBlobList> blobs{ DeviceBlobList{ { { ptr, 8 } }, deviceId_ } };
+        const std::vector<std::string> keys{ GetStringUuid() };
+        std::vector<std::string> failed;
+        EXPECT_EQ(client->MSetD2H(keys, blobs).GetCode(), K_NOT_SUPPORTED);
+        EXPECT_EQ(client->MGetH2D(keys, blobs, failed, 0).GetCode(), K_NOT_SUPPORTED);
+        EXPECT_EQ(failed, keys);
+    }
 
     void RunMGetH2DTest(const std::shared_ptr<HeteroClient> &client1, const std::shared_ptr<HeteroClient> &client2,
                         const std::vector<size_t> &numObjChoices, const std::vector<size_t> &blkSzChoices,
@@ -168,6 +239,8 @@ public:
 
 public:
     std::mt19937 gen_;
+    std::mutex poolMutex_;
+    std::vector<std::pair<int32_t, void *>> devicePools_;
     int32_t deviceId_ = BASE_DEV_ID;
 };
 
@@ -312,13 +385,15 @@ void DevObjectHeteroRH2DTest::RunMGetH2DTest(const std::shared_ptr<HeteroClient>
                                              const std::vector<size_t> &blkSzChoices, size_t deviceId,
                                              const size_t blksPerObj, int loopsNum)
 {
+    uint8_t *src = nullptr, *dst = nullptr;
+    ASSERT_NO_FATAL_FAILURE(PrepareDevicePool(numObjChoices, blkSzChoices, blksPerObj, deviceId,
+                                             client2, { client1 }, src, dst));
     for (size_t vecIdx = 0; vecIdx < numObjChoices.size(); vecIdx++) {
         auto blkSz = blkSzChoices[vecIdx];
         auto numOfObjs = numObjChoices[vecIdx];
 
-        std::vector<DeviceBlobList> setBlobListUseless;
-        std::vector<DeviceBlobList> getBlobList;
-        PrePareDevData(numOfObjs, blksPerObj, blkSz, setBlobListUseless, getBlobList, deviceId);
+        auto setBlobList = DeviceViews(src, deviceId, numOfObjs, blksPerObj, blkSz);
+        auto getBlobList = DeviceViews(dst, deviceId, numOfObjs, blksPerObj, blkSz);
 
         std::vector<std::string> inObjectIds;
         for (auto i = 0ul; i < numOfObjs; i++) {
@@ -335,9 +410,8 @@ void DevObjectHeteroRH2DTest::RunMGetH2DTest(const std::shared_ptr<HeteroClient>
         };
 
         for (int i = 0; i < loopsNum; i++) {
-            std::vector<DeviceBlobList> setBlobList;
             std::vector<std::vector<std::string>> verifyList;
-            PrePareRandomData(numOfObjs, blksPerObj, blkSz, deviceId, setBlobList, verifyList);
+            ASSERT_NO_FATAL_FAILURE(FillRandomDeviceViews(setBlobList, verifyList));
             DS_ASSERT_OK(client1->MSetD2H(inObjectIds, setBlobList));
             std::vector<std::string> failedList;
             DS_ASSERT_OK(client2->MGetH2D(inObjectIds, getBlobList, failedList, DEFAULT_GET_TIMEOUT));
@@ -362,14 +436,15 @@ void DevObjectHeteroRH2DTest::RunDistributedMGetH2DTest(const int numSetWorkers,
         InitTestHeteroClientForRemoteH2D(i, setClients[i]);
     }
     InitTestHeteroClientForRemoteH2D(numSetWorkers, getClient);
+    uint8_t *src = nullptr, *dst = nullptr;
+    ASSERT_NO_FATAL_FAILURE(PrepareDevicePool(numObjChoices, blkSzChoices, blksPerObj, deviceId_,
+                                             getClient, setClients, src, dst));
 
     for (size_t vecIdx = 0; vecIdx < numObjChoices.size(); vecIdx++) {
         auto blkSz = blkSzChoices[vecIdx];
         auto numOfObjs = numObjChoices[vecIdx];
 
-        std::vector<DeviceBlobList> setBlobListUseless;
-        std::vector<DeviceBlobList> getBlobList;
-        PrePareDevData(numOfObjs, blksPerObj, blkSz, setBlobListUseless, getBlobList, deviceId_);
+        auto getBlobList = DeviceViews(dst, deviceId_, numOfObjs, blksPerObj, blkSz);
 
         auto verifyFunc = [&](std::vector<std::vector<std::string>> &verifyList) {
             for (size_t j = 0; j < numOfObjs; j++) {
@@ -387,10 +462,10 @@ void DevObjectHeteroRH2DTest::RunDistributedMGetH2DTest(const int numSetWorkers,
             inObjectIds.emplace_back(uuid);
             splitInObjectIds[i % numSetWorkers].emplace_back(uuid);
         }
-        std::vector<DeviceBlobList> setBlobList;
+        auto setBlobList = DeviceViews(src, deviceId_, numOfObjs, blksPerObj, blkSz);
         std::vector<std::vector<DeviceBlobList>> splitSetBlobList(numSetWorkers);
         std::vector<std::vector<std::string>> verifyList;
-        PrePareRandomData(numOfObjs, blksPerObj, blkSz, deviceId_, setBlobList, verifyList);
+        ASSERT_NO_FATAL_FAILURE(FillRandomDeviceViews(setBlobList, verifyList));
         for (size_t i = 0; i < setBlobList.size(); i++) {
             splitSetBlobList[i % numSetWorkers].emplace_back(setBlobList[i]);
         }
@@ -724,6 +799,140 @@ protected:
     }
 };
 
+TEST_F(DevObjectHeteroRH2DTwoSetWorkersTest, DISABLED_RoceDirectRoutedRoundTrip)
+{
+    const char *type = std::getenv("DS_TEST_ASCEND_TRANSFER_TYPE");
+    if (ShouldUseAclMock() || !type || transfer::ParseAscendTransferType(type) != transfer::AscendTransferType::ROCE) {
+        GTEST_SKIP() << "Requires Ascend devices with direct RoCE configured on both peers";
+    }
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.dataPlacementPolicy = DataPlacementPolicy::PREFERRED_META_OWNER;
+    InitAcl(deviceId_);
+    std::vector<DeviceBlobList> src, dst;
+    PrePareDevData(2, 2, 8, src, dst, deviceId_);
+    Raii freeBuffers([&] {
+        for (const auto *batch : { &src, &dst }) {
+            for (const auto &object : *batch) {
+                for (const auto &blob : object.blobs) {
+                    DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(blob.pointer));
+                }
+            }
+        }
+    });
+    HeteroClient client(options);
+    DS_ASSERT_OK(client.Init());
+    std::vector<void *> devicePointers;
+    std::vector<uint64_t> allocationSizes;
+    for (const auto *batch : { &src, &dst }) {
+        for (const auto &object : *batch) {
+            for (const auto &blob : object.blobs) {
+                devicePointers.push_back(blob.pointer);
+                allocationSizes.push_back(blob.size);
+            }
+        }
+    }
+    DS_ASSERT_OK(client.PreRegisterDeviceMemory(devicePointers, allocationSizes));
+    for (size_t i = 0; i < 2; ++i) {
+        src[i].blobs[0].size = 3;
+        src[i].blobs[1].size = 5;
+        SetContentToDevPtr(src[i].blobs[0].pointer, 3, i ? "123" : "abc");
+        SetContentToDevPtr(src[i].blobs[1].pointer, 5, i ? "45678" : "defgh");
+        dst[i].blobs[0].size = dst[i].blobs[1].size = 4;
+    }
+    const std::array<std::string, 2> probes{ "worker.before_CreateMultiMetaToMaster", "WorkerOCServiceImpl.Get.Retry" };
+    for (const auto &probe : probes) {
+        for (int worker : { 0, 1, 2 }) {
+            DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, probe, "print"));
+        }
+    }
+    for (bool async : { false, true }) {
+        std::vector<std::string> keys(2), failed;
+        DS_ASSERT_OK(FindKeyRoutedToWorker(1, async ? "async_b" : "sync_b", keys[0]));
+        DS_ASSERT_OK(FindKeyRoutedToWorker(2, async ? "async_c" : "sync_c", keys[1]));
+        if (async) {
+            DS_ASSERT_OK(client.AsyncMSetD2H(keys, src).get().status);
+        } else {
+            std::vector<std::string> local;
+            DS_ASSERT_OK(client.MSetD2H(keys, src, {}, &local));
+            EXPECT_TRUE(local.empty());
+        }
+        std::reverse(keys.begin(), keys.end());
+        for (auto &object : dst) {
+            for (const auto &blob : object.blobs) {
+                SetContentToDevPtr(blob.pointer, 4, "----");
+            }
+        }
+        if (async) {
+            auto result = client.AsyncMGetH2D(keys, dst, 0).get();
+            DS_ASSERT_OK(result.status);
+            failed = result.failedList;
+        } else {
+            DS_ASSERT_OK(client.MGetH2D(keys, dst, failed, 0));
+        }
+        EXPECT_TRUE(failed.empty());
+        CheckDevPtrContent(dst[0].blobs[0].pointer, 4, "1234");
+        CheckDevPtrContent(dst[0].blobs[1].pointer, 4, "5678");
+        CheckDevPtrContent(dst[1].blobs[0].pointer, 4, "abcd");
+        CheckDevPtrContent(dst[1].blobs[1].pointer, 4, "efgh");
+        for (const auto &probe : probes) {
+            for (int worker : { 0, 1, 2 }) {
+                uint64_t calls = 0;
+                DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, worker, probe, calls));
+                EXPECT_EQ(calls, worker == 0 ? 0u : (async ? 2u : 1u)) << probe << " on worker " << worker;
+            }
+        }
+    }
+    // Bind to one data worker so the same call exercises SHM and HiXL in both directions.
+    ConnectOptions mixedOptions;
+    InitConnectOpt(1, mixedOptions);
+    mixedOptions.dataPlacementPolicy = DataPlacementPolicy::PREFERRED_META_OWNER;
+    HeteroClient mixed(mixedOptions);
+    DS_ASSERT_OK(mixed.Init());
+    DS_ASSERT_OK(mixed.PreRegisterDeviceMemory(devicePointers, allocationSizes));
+    for (bool async : { false, true }) {
+        std::vector<std::string> keys(2), failed;
+        DS_ASSERT_OK(FindKeyRoutedToWorker(1, async ? "mixed_async_b" : "mixed_sync_b", keys[0]));
+        DS_ASSERT_OK(FindKeyRoutedToWorker(2, async ? "mixed_async_c" : "mixed_sync_c", keys[1]));
+        if (async) {
+            DS_ASSERT_OK(mixed.AsyncMSetD2H(keys, src).get().status);
+        } else {
+            std::vector<std::string> local;
+            SetParam nx;
+            nx.existence = ExistenceOpt::NX;
+            DS_ASSERT_OK(mixed.MSetD2H(keys, src, nx, &local));
+            EXPECT_EQ(local, std::vector<std::string>{ keys[0] });
+            DS_ASSERT_OK(mixed.MSetD2H(keys, src, nx, &local));
+            EXPECT_TRUE(local.empty());  // NX: neither local nor remote objects were newly published.
+        }
+        std::reverse(keys.begin(), keys.end());
+        for (auto &object : dst) {
+            for (const auto &blob : object.blobs) {
+                SetContentToDevPtr(blob.pointer, 4, "----");
+            }
+        }
+        if (async) {
+            const auto result = mixed.AsyncMGetH2D(keys, dst, 0).get();
+            DS_ASSERT_OK(result.status);
+            failed = result.failedList;
+        } else {
+            DS_ASSERT_OK(mixed.MGetH2D(keys, dst, failed, 0));
+        }
+        EXPECT_TRUE(failed.empty());
+        CheckDevPtrContent(dst[0].blobs[0].pointer, 4, "1234");
+        CheckDevPtrContent(dst[0].blobs[1].pointer, 4, "5678");
+        CheckDevPtrContent(dst[1].blobs[0].pointer, 4, "abcd");
+        CheckDevPtrContent(dst[1].blobs[1].pointer, 4, "efgh");
+        std::vector<MetaInfo> meta;
+        DS_ASSERT_OK(mixed.GetMetaInfo(keys, false, meta, failed));
+        EXPECT_TRUE(failed.empty());
+        ASSERT_EQ(meta.size(), keys.size());
+        for (const auto &item : meta) {
+            EXPECT_EQ(item.blobSizeList, (std::vector<uint64_t>{ 3, 5 }));
+        }
+    }
+}
+
 TEST_F(BoundShmCopyTest, DISABLED_LocalBufferPoolRoundTripWithoutRegistration)
 {
     ConnectOptions first, second;
@@ -742,6 +951,8 @@ TEST_F(BoundShmCopyTest, DISABLED_LocalBufferPoolRoundTripWithoutRegistration)
     std::vector<DeviceBlobList> sources, destinations;
     PrePareDevData(3, 2, 8, sources, destinations, deviceId_);
     Raii releaseBuffers([&] {
+        client.reset();  // Deregister HBM before freeing the allocations.
+        other.reset();
         for (const auto *batch : { &sources, &destinations }) {
             for (const auto &object : *batch) {
                 for (const auto &blob : object.blobs) {
@@ -830,6 +1041,18 @@ TEST_F(BoundShmCopyTest, DISABLED_LocalBufferPoolRoundTripWithoutRegistration)
     for (int worker : { 0, 1 }) {
         DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, peerGet, "print"));
         DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, sdkGet, "print"));
+    }
+    if (!ShouldUseAclMock()) {
+        std::vector<void *> pointers;
+        std::vector<uint64_t> sizes;
+        for (const auto &object : destinations) {
+            for (const auto &blob : object.blobs) {
+                pointers.push_back(blob.pointer);
+                sizes.push_back(blob.size);
+            }
+        }
+        DS_ASSERT_OK(client->PreRegisterDeviceMemory(pointers, sizes));
+        DS_ASSERT_OK(boundReader.PreRegisterDeviceMemory(pointers, sizes));
     }
     // B owns otherHit and missing. A must not coordinate this group; two occurrences still use one Get.
     const std::vector<std::string> remoteKeys{ otherHit, missing, otherHit };
@@ -996,9 +1219,8 @@ TEST_F(BoundShmCopyTest, DISABLED_RegistrationAdvertisesWorkerBufferPool)
 
 TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DPreRegisterDeviceMemory)
 {
-    // HCCS-only path: pre-register one large destination device range, then MGetH2D into slices of it.
-    if (!IsHccsLinkType()) {
-        GTEST_SKIP() << "Select HccsBufferPool or HccsFabricMem before pre-registration.";
+    if (!IsExplicitHixlType()) {
+        GTEST_SKIP() << "Select an Ascend HiXL transfer type before pre-registration.";
     }
     InitAcl(deviceId_);
 
@@ -1153,40 +1375,10 @@ TEST_F(DevObjectHeteroRH2DMultiDevTest, DISABLED_RemoteH2DTestMultiProcess3)
     RunMGetMultiProcessH2DTest(0, 1, 600, 1);
 }
 
-TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection1)
+TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_WorkerWithoutDevicesRejectsBothDirections)
 {
-    if (IsHccsLinkType()) {
-        GTEST_SKIP() << "Tests automatic RoCE selection with a worker without Ascend devices";
-    }
     InitAcl(deviceId_);
-
-    std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };
-    std::vector<size_t> blkSzChoices = { 73 * 1024, 73 * 1024, 73 * 1024, 73 * 1024 };
-
-    std::shared_ptr<HeteroClient> client1;
-    std::shared_ptr<HeteroClient> client2;
-    InitTestHeteroClientForRemoteH2D(0, client1);
-    InitTestHeteroClientForRemoteH2D(1, client2);
-
-    RunMGetH2DTest(client1, client2, numObjChoices, blkSzChoices, deviceId_);
-}
-
-TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection2)
-{
-    if (IsHccsLinkType()) {
-        GTEST_SKIP() << "Tests automatic RoCE selection with a worker without Ascend devices";
-    }
-    InitAcl(deviceId_);
-
-    std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };
-    std::vector<size_t> blkSzChoices = { 73 * 1024, 73 * 1024, 73 * 1024, 73 * 1024 };
-
-    std::shared_ptr<HeteroClient> client1;
-    std::shared_ptr<HeteroClient> client2;
-    InitTestHeteroClientForRemoteH2D(0, client1);
-    InitTestHeteroClientForRemoteH2D(1, client2);
-
-    RunMGetH2DTest(client2, client1, numObjChoices, blkSzChoices, deviceId_);
+    AssertBoundWorkerRejectsDeviceIo(1);
 }
 
 TEST_F(DevObjectHeteroRH2DDistributedTest, DISABLED_RemoteH2DTest2)
@@ -1273,16 +1465,8 @@ TEST_F(DevObjectHeteroRH2DDistributedTest, DISABLED_MSetD2HNxReturnsOnlyLocallyP
 TEST_F(DevObjectHeteroRH2DNoNpuTest, DISABLED_RemoteH2DTestNoNpu)
 {
     InitAcl(deviceId_);
-
-    std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };
-    std::vector<size_t> blkSzChoices = { 73 * 1024, 73 * 1024, 73 * 1024, 73 * 1024 };
-
-    std::shared_ptr<HeteroClient> client1;
-    std::shared_ptr<HeteroClient> client2;
-    InitTestHeteroClientForRemoteH2D(0, client1);
-    InitTestHeteroClientForRemoteH2D(1, client2);
-
-    RunMGetH2DTest(client1, client2, numObjChoices, blkSzChoices, deviceId_);
+    AssertBoundWorkerRejectsDeviceIo(0);
+    AssertBoundWorkerRejectsDeviceIo(1);
 }
 
 TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTestNoUpdateOnExistingKey)

@@ -2,30 +2,36 @@
 
 远端主机到设备数据传输（Remote Host to Device，RH2D）是一种基于昇腾（Ascend）NPU（Neural Processing Unit）的，支持从远端节点主机侧共享内存到设备侧 HBM 内存的跨节点数据传输机制。通过 NPU 驱动及 CANN 工具包的支持，RH2D 提供了一个高效的数据传输通道，支持异构计算单元间的高效协同，支持大规模的并行计算、AI 训练等高性能计算任务。
 
-openYuanrong datasystem 支持 RH2D over P2P-Transfer RoCE（RDMA over Converged Ethernet）和 RH2D over HIXL。P2P-Transfer RoCE 是默认链路，适用于配置了 RoCE 网络的跨节点场景；HIXL 未配置协议环境变量时在 Atlas A2 上默认使用 RoCE、在 Atlas A3 上默认使用 HCCS，也可通过环境变量强制使用 RoCE。两种链路对上层 MGetH2D/MSetD2H API 透明，均由 Client 主动将远端 Worker 共享内存中的数据读取到本地 NPU HBM。
+`HeteroClient` 的 `ROCE` 模式下，`MSetD2H` 写入本机绑定 Worker、`MGetH2D` 读取该 Worker 的驻留数据时，均优先使用已建立的共享内存通道和本地设备拷贝（默认 FFTS）。其他 Worker 或没有可用共享内存通道时走 HiXL WRITE/READ。混合批内本地拷贝与远端传输可并发，每个写组在拷贝成功后才发布。读写接口及其异步版本均支持 `PREFERRED_META_OWNER` 按 key 分散请求；默认放置策略不变。
 
 ## 链路选择与约束
 
-| 项目 | RH2D over P2P-Transfer RoCE | RH2D over HIXL |
+| 项目 | HiXL ROCE 直传 | HiXL HCCS 模式 |
 | --- | --- | --- |
 | 适用环境 | 配置并打通 RoCE 网络的 Ascend 节点 | HIXL 可用且 HCCS 或 RoCE 可达的 Atlas A2/A3 环境 |
 | Worker 传输类型 | `--ascend_transfer_type ROCE`，默认值 | `--ascend_transfer_type HccsFabricMem` 或 `HccsBufferPool` |
 | Client 传输类型 | 从绑定 Worker 获取，使用 NPU 时启用 | 从绑定 Worker 获取传输类型和对应的 HIXL 参数 |
 | Worker Host内存 | 注册到 NPU，需要锁页 | BufferPool 不注册业务 Host 内存；FabricMem 预分配 Host arena，默认共享注册，也可只向分配设备的 engine 注册 |
-| 传输后端及依赖 | P2P-Transfer及RoCE运行环境 | HIXL及HCCS/RoCE运行环境；需要CANN HIXL头文件、`libcann_hixl.so`、`libmetadef.so` |
+| 传输后端及依赖 | HiXL 插件及可达的 RoCE 网络，无中继池 | HiXL 插件及 HCCS/RoCE 运行环境 |
 
 使用时需满足以下约束：
 
-1. 传输类型区分大小写。参与同一组 HCCS 读写的 Worker 必须配置相同的传输类型和对应参数。`HCCL_INTRA_ROCE_ENABLE` 只影响 HIXL 自身的网络协议。
-2. 在 Worker 启动时设置类型。SDK 注册时获取配置，可在绑定 NPU 前初始化，首次设备操作才使用设备 ID。所需设备、依赖不可用时返回错误，不自动改用其他传输后端。
+三种 HiXL 模式的设备读写和显存预注册仅支持默认租户（空租户 ID）。SDK 和 Worker 在设备操作入口拒绝具名租户；普通共享内存分配不检查 HiXL 模式。FabricMem 的专用 backing 由 Worker 在启动时分给默认租户。
+
+ROCE Worker 启动时查询默认租户 arena 的地址和长度，一次注册到配置的所有 engine，停服时释放。客户端必须预注册远端读目的和写源显存。每个 key 保存连续业务字节，元数据另存原始 blob 长度。按 `[3,5]` 写入后，`GetMetaInfo` 返回 `[3,5]`，仍可按 `[4,4]` 读回。SDK 和可能命中的 Worker 需配套升级并使用一致模式；停流后切到新设备对象命名空间或从业务源重建，不直接复用旧版 ROCE 对象。回滚同样先停流、排空 DMA，再成组回退软件及数据集。
+
+上线前须确认目标卡、驱动和 HiXL 版本支持将普通 `memfd` 映射注册为 `MEM_HOST`，并运行 `HixlRh2dSmokeTest.DISABLED_RoceWriteReadSharedMemfd`。例如 [CANN 9.1 的 RegisterMem 说明](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/commlib/hixlug/llmcrv2_42_27.html) 对列出的 A2/A3 产品要求 `aclrtMallocHost`；不能仅凭版本号或一次注册成功就认定该组合支持直传。对于未确认支持的组合，不启用此模式。发生 DMA 超时后还须验证客户端 engine 关闭能停止设备访问，再允许复用 HBM。
+
+1. 两端的传输类型区分大小写，必须匹配。只有 `HccsBufferPool` 读取池规格。`HCCL_INTRA_ROCE_ENABLE` 只影响 HIXL 自身的网络协议。
+2. 在 Worker 上设置类型。SDK 注册时获取配置，可在绑定 NPU 前初始化，首次设备操作才使用设备 ID。所需设备或依赖不可用时返回错误，不自动改用其他传输后端。
 3. Client 进程仅使用一个 NPU device id。Worker 可配置多个 device id，每个 device 初始化一个 HIXL engine。
 4. HCCS 场景要求构建产物包含 HIXL 支持，且使用的 `cann_hixl` 需支持 `comm_resource_config.listen_port`。构建时未发现 HIXL 头文件、`libcann_hixl.so` 或 `libmetadef.so`，将无法使用 `HCCS` 链路。
-5. HCCS 下，HeteroClient 同步 `MSetD2H` 按 `data_placement_policy` 为每个 key 选 Worker，同一次调用可以同时写入本机和异机。默认策略优先本机；选择 `PREFERRED_META_OWNER` 可让数据与元数据优先同址，使后续读取少一次 Worker 间回源。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
-6. `HccsBufferPool`：仅在 Worker 设置 `--ascend_hccs_buffer_pool`，例如 `4:8`。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HIXL；走 HIXL 写的源显存需预注册，读的目标显存可临时注册。
+5. 三种 Ascend 模式的同步和异步设备写均按配置的 `data_placement_policy` 分流。默认策略写绑定 Worker；选择 `PREFERRED_META_OWNER` 可让数据与元数据优先同址，使后续读取少一次 Worker 间回源。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
+6. `HccsBufferPool`：在 Worker 上设置 `--ascend_hccs_buffer_pool`（如 `4:8`），Client 自动获取。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HiXL；走 HiXL 的写源和读目的显存均需预注册。
 7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 只注册到分配它的 engine，也可配置为注册到所有 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
 8. 需要 HIXL 搬运的对象（FabricMem 全部对象、BufferPool 不走共享内存的对象）按目标 **engine endpoint** 合批，各调用一次 `TransferSync`。一次读可同时包含同机与跨机数据。`DS_HIXL_TRANSFER_THREAD_NUM` 控制 HIXL 并发线程数（默认 16，范围 1–64）。写入确认后才发布；设备完成状态不确定时停止请求、保留内存并重启 SDK，不能直接重写。
 9. 两种 HIXL 模式都要求 Worker 配置非空、无重复的 NPU 设备列表。设备或插件不可用时 Worker 不会报告就绪。
-10. 在两种 HCCS 模式下，每个 key 保存一段连续数据。`MSetD2H` 和 `MGetH2D` 分别按调用方提供的长度拼接和切分：例如可按 `[3,5]` 写入、按 `[4,4]` 读回。每个 key 的总字节数必须匹配。可通过 `GetMetaInfo` 查询已发布对象的原始写入分段。
+10. 两种 HCCS 模式与 ROCE 相同：`GetMetaInfo` 返回每个 key 的原始写入段长，`MGetH2D` 按本次提供的目标长度切分连续数据，总字节数必须匹配。
 11. HCCS 的同步 `MGetH2D` 和异步 `AsyncMGetH2D` 都使用客户端初始化时的 `data_placement_policy`。选择 `PREFERRED_META_OWNER` 时，SDK 按 key 的元数据归属分组，并发向各组 Worker 发 Get；选择 `PREFERRED_SAME_NODE`（默认）或 `REQUIRED_SAME_NODE` 时，整批发给绑定 Worker。例如 SDK 绑定 A、所有 key 归 B 且数据在 B 时，前者只请求 B，后者只请求 A，由 A 向 B 回源。两种方式均保留输入顺序，并向持有内存的 Worker 归还引用。此选择与 `enable_local_cache` 无关。请配套升级 SDK 和 Worker；ACL 运行时需能查询 SDK 的物理设备 ID，供 Worker 选取 engine。
 
 ## Client 无本地 Worker 的 Pipeline H2D
@@ -67,7 +73,9 @@ RETURN_IF_NOT_OK(client.Init());
 |软件名称|版本|作用|
 |-|-|-|
 |Ascend-hdk-npu-driver|25.5.0+|Ascend驱动依赖|
-|Ascend-cann-toolkit|8.2.RC1+（P2P-Transfer RoCE）；8.5.2+（HIXL HCCS）|Ascend工具包依赖|
+|Ascend-cann-toolkit|HiXL 8.5.2+；直传 CS RoCE 需 HiXL 9.1.0+|Ascend工具包依赖|
+
+Atlas A2/A3 的 [HiXL Initialize（表 1，OPTION_LOCAL_COMM_RES）](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/commlib/hixlug/llmcrv2_42_25.html) 指出：使用 `version="1.3"` 通过 HixlCS 建链需要 HDK ≥ 25.5.0、Toolkit ≥ 9.1.0。构建版本门槛不是对每个运行库、拓扑或 `protocol_desc` 取值的能力证明。
 
 ### 下载源码
 
@@ -83,7 +91,7 @@ RH2D需要异构能力的编译。默认配置下数据系统会启用异构能�
 bash build.sh
 ```
 
-构建 HIXL HCCS 能力时，CANN 安装目录中必须包含 `include/hixl/hixl.h`、`include/hixl/hixl_types.h`、`lib64/libcann_hixl.so` 和 `lib64/libmetadef.so`。缺少任一依赖时，构建产物不会包含 HCCS transport，只能使用默认 P2P-Transfer RoCE 链路。
+构建 HiXL 设备传输时，CANN 安装目录中必须包含 `include/hixl/hixl.h`、`include/hixl/hixl_types.h`、`lib64/libcann_hixl.so` 和 `lib64/libmetadef.so`。缺少插件时，配置了 ROCE 设备的 Worker 启动失败，不会降级；未启用设备的普通 Worker 不受影响。
 
 > 注意：RH2D over HIXL HCCS 的 Worker 侧会通过 HIXL `OPTION_GLOBAL_RESOURCE_CONFIG` 设置 `comm_resource_config.listen_port`，因此仅满足 CANN toolkit 版本要求并不代表在复杂场景可用。已知 CANN 9.0.0 自带的 `cann_hixl` 仍不支持该配置项，使用 HCCS 链路前需手动编译并安装支持该配置项的新版本 HIXL，并确保编译期和运行期加载的都是升级后的 `libcann_hixl.so`。以 aarch64 run 包为例：
 >
@@ -170,11 +178,12 @@ openYuanrong datasystem 进程部署主要通过 dscli 工具，在使用前请�
 
 分别在两个节点执行如下命令。非空的 `ascend_device_ids` 会启用 Worker 侧 RH2D。
 
-P2P-Transfer RoCE 链路使用以下命令：
+HiXL ROCE 非 CS 链路使用以下命令（Client 进程也要设置同一环境变量）：
 
 ```bash
 # 根据共享内存大小提升最大锁定内存大小
 ulimit -l unlimited
+export HCCL_INTRA_ROCE_ENABLE=1
 # 启动datasystem worker
 dscli start \
     -w \
@@ -225,7 +234,7 @@ Worker 参数说明：
 | `ascend_fabric_mem_register_owner_only` | `true` | 仅 `HccsFabricMem` 生效。`true` 只向每块 arena 的归属设备注册；`false` 注册到所有 engine |
 | `hixl_fabric_mem_enable_aicpu_unfold` | `true` | 仅 `HccsFabricMem` 生效。设为 `false` 关闭 Worker 和 Client engine 的 AICPU unfold |
 | `ascend_hccs_buffer_pool` | `0:0` | `0:0` 与空均表示未配置池。仅 `HccsBufferPool` 必填：两个正整数 `<count>:<size>`，例如 `4:8` |
-| `hixl_cs_enable` | `false` | 在 `HccsBufferPool` 和 `HccsFabricMem` 模式下，Worker 和 Client 是否通过 HIXL `LocalCommRes` version 1.3 启用 HIXL CS。Client 注册时自动获取该设置。 |
+| `hixl_cs_enable` | `False` | 通过 HiXL `LocalCommRes` version 1.3 启用 CS。ROCE 直传在 CS 下使用 `roce:device`；两端 CS 配置必须一致 |
 
 
 :::
@@ -237,17 +246,17 @@ Worker 参数说明：
 Client 无需在 Python 或 C++ 构造函数中传启用参数。设备读写使用本次 `DeviceBlobList` 的 NPU ID，预注册使用当前绑定的 NPU。Worker 在注册响应中声明实际启用的类型；请配套升级 SDK 和 Worker。C++ 应用须使用新头文件重新编译；Python 的 `enable_local_cache` 和 `data_placement_policy` 按关键字传入。
 升级前请停流并保存旧清单：移除 `enable_remote_h2d` / `enableRemoteH2D` 和 `DS_ENABLE_REMOTE_H2D`。Worker 将 `remote_h2d_device_ids`、`remote_h2d_link_type` 换成 `ascend_device_ids`、`ascend_transfer_type`。旧 HCCS 正数池改用 `HccsBufferPool` 和 Worker 的 `ascend_hccs_buffer_pool`。
 
-先升级 Worker，再升级 SDK。旧 SDK 仍需原配置；新版 HeteroClient 不再读取 `DS_ASCEND_TRANSFER_TYPE`、`DS_ASCEND_HCCS_BUFFER_POOL`、`DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD`、`DS_HIXL_CS_ENABLE`。旧 Worker 如果声明 HCCS 类型但未下发对应模式的参数或 CS 开关，新版 HeteroClient 初始化会失败。回滚时一并恢复旧应用、SDK、Worker 和清单后再放流。
+先升级 Worker，再升级 SDK。旧 SDK 仍需原配置；新版 HeteroClient 不再读取 `DS_ASCEND_TRANSFER_TYPE`、`DS_ASCEND_HCCS_BUFFER_POOL`、`DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD`、`DS_HIXL_CS_ENABLE`。Worker 声明 HiXL 类型时必须下发 CS 开关，HCCS 模式还须下发对应参数，否则 HeteroClient 初始化失败。回滚时一并恢复旧应用、SDK、Worker 和清单后再放流。
 
-Worker 未配置设备时保留普通拷贝；启用 RoCE 时，Client 使用 NPU 才启用 RoCE。重连后若传输类型、HIXL CS 开关、池规格或 FabricMem 的 AICPU 设置与首次注册不一致，设备传输会报错。请恢复原配置，或停止传输并重建 Client。同进程共享 HIXL 引擎的 Client 必须采用一致的配置。
+Worker 未配置设备时不支持这两个设备读写接口。重连后若传输类型、HiXL CS 开关、池规格或 FabricMem 的 AICPU 设置与首次注册不一致，设备传输会报错。请恢复原配置，或停止传输并重建 Client。同进程共享 HiXL 引擎的 Client 必须采用一致的配置。
 
-如果使用 HIXL RoCE，请在两端进程启动前设置 `HCCL_INTRA_ROCE_ENABLE=1`，并确保 RoCE 网络可达。该变量不改变选定的 FabricMem 或 BufferPool 内存模式。
+非 CS 的 ROCE 直传要求在两端进程启动前设置 `HCCL_INTRA_ROCE_ENABLE=1`。该变量不改变内存模式。
 
-如果使用 HIXL CS RoCE，请在 Worker 设置 `--hixl_cs_enable=true`，Client 自动采用该设置。两端仍需设置 `HCCL_INTRA_ROCE_ENABLE=1`。CS RoCE 支持同节点跨进程、同 NPU 卡建链，还针对小数据传输进行了专项优化，可降低通信时延。
+如果使用 CS RoCE 直传，请在 Worker 设置 `--hixl_cs_enable=true`，Client 自动采用该设置。两端通过 `roce:device` 指定物理链路，无需 HCCL 开关。
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
-| `HCCL_INTRA_ROCE_ENABLE` | 未设置 | HIXL 链路协议开关。未设置时 A2 默认使用 RoCE、A3 默认使用 HCCS，设置为 `1` 时使用 RoCE；数据系统不感知该协议选择，也不会据此改写 buffer-pool 配置，Worker 和 Client 必须一致 |
+| `HCCL_INTRA_ROCE_ENABLE` | 未设置 | 非 CS 的 ROCE 直传要求两端设置为 `1`。HCCS 模式仍由 HiXL 根据部署环境选择链路。 |
 
 ## 快速验证
 
@@ -268,6 +277,7 @@ expected_val = "value"
 blob_size = len(expected_val)
 dev_ptr, _ = acl.rt.malloc(blob_size, 0)
 acl.rt.memcpy(dev_ptr, blob_size, acl.util.bytes_to_ptr(expected_val.encode()), blob_size, 1)
+client.pre_register_device_memory([dev_ptr], [blob_size])
 in_data_blob_list = [DeviceBlobList(device_id, [Blob(dev_ptr, blob_size)])]
 client.mset_d2h(["key"], in_data_blob_list)
 print("[OK] Set value")
@@ -289,6 +299,7 @@ key = "key"
 expected_val = "value"
 blob_size = len(expected_val)
 dev_ptr, _ = acl.rt.malloc(blob_size, 0)
+client.pre_register_device_memory([dev_ptr], [blob_size])
 out_data_blob_list = [DeviceBlobList(device_id, [Blob(dev_ptr, blob_size)])]
 client.mget_h2d([key], out_data_blob_list, 60000)
 output_byte = bytes("0", "utf-8").zfill(blob_size)
@@ -419,17 +430,17 @@ dscli start -w \
 
 ::::
 
-### HIXL HCCS设备内存预注册
+### HiXL 设备内存预注册
 
-RH2D over HIXL HCCS 支持在 Client 侧预注册后续 MGetH2D 会写入的 device 目标内存，减少热路径中反复执行 HIXL `RegisterMem(MEM_DEVICE)` 的开销。Python 使用 `HeteroClient.pre_register_device_memory(dev_ptrs, sizes)`，C++ 使用 `HeteroClient::PreRegisterDeviceMemory(devPtrs, sizes)`。
+远端 ROCE/BufferPool 读写前请一次注册整块显存，后续批次复用其子区间。Python 使用 `HeteroClient.pre_register_device_memory(dev_ptrs, sizes)`，C++ 使用 `HeteroClient::PreRegisterDeviceMemory(devPtrs, sizes)`。
 
 使用该接口时需满足以下约束：
 
-1. 应用可在 `HeteroClient.init()` 成功后统一调用此接口，无需自行判断传输模式。只有 `HccsBufferPool` 实际注册显存。普通本地拷贝、`ROCE` 和 `HccsFabricMem` 会记录跳过原因并返回成功；参数、连接或配置异常及实际注册失败仍会报错。
-2. `HccsBufferPool` 模式下，调用前需完成 ACL 初始化、设置当前 device；当前 device 应与后续传输的 `DeviceBlobList` 中的 device id 一致。
+1. `ROCE` 和 `HccsBufferPool` 的 HiXL READ/WRITE 均要求本端显存已注册，`HccsFabricMem` 无需预注册。此接口不适用于 GPU。
+2. 调用前需完成 ACL 初始化、设置当前 device，并完成 `HeteroClient.init()`；当前 device 应与后续 MGetH2D 的 `DeviceBlobList` 中的 device id 一致。
 3. 预注册句柄由 Client 管理，并在 `HeteroClient` shutdown 或析构时释放；用户无需在每次 MGetH2D 后手动释放。
 4. 推荐预注册一块或少量大连续 HBM 目标池，再把后续 MGetH2D 的目标 Blob 切分到这些范围内。避免把大量离散小块逐个预注册，以免占满 HIXL MEM_DEVICE 注册预算。
-5. 预注册范围之外的目标 Blob 仍会走临时注册 fallback；长期预注册和临时注册共享同一 HIXL 注册预算，因此混用时应预留足够空间。
+5. SDK 不逐段查注册表。应用负责正确预注册；HiXL 对传输请求的错误会返回给调用方，不保证未注册时的具体厂商错误码。
 
 示例：
 
@@ -470,13 +481,13 @@ client.mget_h2d(["key"], out_data_blob_list, 60000)
 在节点1执行以下命令：
 
 ```bash
-python hetero_h2d_d2h_benchmark.py -i 192.168.0.1 -p 31501 --set-only --no-warmup -n 1process_1thread_32key_1024KB
+python hetero_h2d_d2h_benchmark.py -i 192.168.0.1 -p 31501 --set-only --pre-register-device-memory --no-warmup -n 1process_1thread_32key_1024KB
 ```
 
 将生成的keys.json通过scp拷贝到节点2的benchmark路径，并在节点2执行以下命令：
 
 ```bash
-python hetero_h2d_d2h_benchmark.py -i 192.168.0.2 -p 31501 --get-only --no-warmup -n 1process_1thread_32key_1024KB
+python hetero_h2d_d2h_benchmark.py -i 192.168.0.2 -p 31501 --get-only --pre-register-device-memory --no-warmup -n 1process_1thread_32key_1024KB
 ```
 
 > 注意事项：
@@ -497,7 +508,7 @@ python hetero_h2d_d2h_benchmark.py -i 192.168.0.2 -p 31501 --get-only --no-warmu
 > | --get-multiplier | 倍数重复相同的 get 请求。多 client 进程测试 MGetH2D 时建议设置该参数，增加每个进程的 get 请求数量，减少进程启动和同步开销对带宽结果的影响 | 1 |
 > | --show-all-request-times | 展示每个请求的时延信息 | False |
 > | --perf-path | datasystem perf 日志记录输出路径 | `datasystem_perf_<timestamp>.csv` |
-> | --pre-register-device-memory | 在 get/all 模式下为每种 blob 配置预分配一块连续 device 目标内存并预注册，再将 MGetH2D 的目标 Blob 切分到该范围内。仅适用于 RH2D over HIXL HCCS | False |
+> | --pre-register-device-memory | ROCE 和 HccsBufferPool 跨节点传输时开启。按实际读写方向预注册写源和读目标显存，计时期间复用；开启预热时两个方向都注册。 | False |
 >
 > 入参IP和端口号需要替换为节点1/节点2 Worker组件的IP和端口号。
 >
@@ -567,6 +578,8 @@ python3 -m vllm.entrypoints.openai.api_server \
 ```
 
 ## 常见问题FAQ
+
+排查 HiXL 初始化或首次读写建链失败时，先在客户端与 Worker 日志中查 `HIXL session init`（本机 IP、设备列表和 CS 开关），再查 `HIXL engine init`（实际引擎端点和传给插件的选项）。客户端对每次实际建链记录 `HIXL connect begin` 和 `HIXL connect end`；按 `local`、`remote` 对照读写方向、超时预算与实际耗时。失败的 `end` 为 ERROR，`result` 是插件返回码，`vendor` 是底层返回码。已有连接被复用时不会再次输出这对日志。
 
 ::::{tab-set}
 

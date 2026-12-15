@@ -58,10 +58,8 @@ Status GetRequest::Init(const std::string &tenantId, const GetReqPb &req,
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(Validator::IsBatchSizeUnderLimit(req.object_keys_size()),
                                          StatusCode::K_INVALID, "invalid object size");
 
-    rawObjectKeys_ = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_keys());
-
     // Get offset and size.
-    uint64_t objectsCount = rawObjectKeys_.size();
+    uint64_t objectsCount = req.object_keys_size();
     uint64_t readOffsetCount = static_cast<uint64_t>(req.read_offset_list_size());
     uint64_t readSizeCount = static_cast<uint64_t>(req.read_size_list_size());
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
@@ -87,6 +85,7 @@ Status GetRequest::Init(const std::string &tenantId, const GetReqPb &req,
     clientCommId_ = req.comm_id();
     routedHixlRead_ = req.routed_hixl_read();
     if (req.has_physical_device_id()) {
+        RETURN_IF_NOT_OK(transfer::CheckHixlTenant(tenantId));
         CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested(), K_NOT_SUPPORTED, "Worker is not configured for HIXL");
         const bool hasOtherTransport = !req.comm_id().empty() || req.has_urma_info()
                                        || !req.pipeline_rh2d_reqids().empty();
@@ -109,12 +108,15 @@ Status GetRequest::Init(const std::string &tenantId, const GetReqPb &req,
         }
     }
     objects_.reserve(objectsCount);
+    rawObjectKeys_.clear();
+    rawObjectKeys_.reserve(objectsCount);
     orderedObjectInfos_.reserve(objectsCount);
     if (needResponseObjectKeys) {
         responseObjectKeys_.reserve(objectsCount);
     }
     for (size_t i = 0; i < objectsCount; i++) {
-        const auto &objectKey = rawObjectKeys_[i];
+        RETURN_IF_NOT_OK(TenantAuthManager::AppendClientObjectUri(tenantId, req.object_keys(i), rawObjectKeys_));
+        const auto &objectKey = rawObjectKeys_.back();
         OffsetInfo offsetInfo;
         if (readOffsetCount > 0 && readSizeCount > 0) {
             offsetInfo.readOffset = req.read_offset_list(static_cast<int>(i));
@@ -593,7 +595,7 @@ Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::v
     HixlSourceTable sources;
     LocalHixlSources::Entries localEntries;
     LocalHixlSources localSources(operatorWorkerAddress_, localEntries);
-    const bool fabric = hixlReader_ && transfer::WorkerAscendType() == transfer::AscendTransferType::HCCS_FABRIC_MEM;
+    const bool descriptorOnly = hixlReader_ && !transfer::SupportsBoundDeviceShm(transfer::WorkerAscendType());
 
     for (size_t objectIndex = 0; objectIndex < rawObjectKeys_.size(); objectIndex++) {
         auto &objectKeyUri = rawObjectKeys_[objectIndex];
@@ -604,11 +606,11 @@ Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::v
         }
         const auto &params = objectInfo->params;
         totalSize += params->dataSize;
-        const bool useHixl = hixlReader_ && (params->hixlLocation || !shmEnabled || fabric);
+        const bool useHixl = hixlReader_ && (params->hixlLocation || !shmEnabled || descriptorOnly);
         rc = useHixl ? AddHixlObjectToResponse(objectIndex, *params, localSources, sources, resp)
                      : AddObjectToResponse(objectKeyUri, *objectInfo, objectIndex, shmEnabled, useUbGet, ubWriteOffset,
                                            resp, payloads, shmBytes);
-        if (!useHixl && shmEnabled
+        if (rc.IsOk() && !useHixl && shmEnabled
             && !(IsRemoteH2DEnabled() && params->shmUnit == nullptr && params->remoteH2DHostInfo
                  && !params->remoteH2DHostInfo->empty())) {
             // If object is shm, we increase the refCnt for client.
@@ -737,6 +739,11 @@ Status GetRequest::AddObjectToResponse(const ObjectKey &objectKeyUri, GetObjInfo
                                        std::vector<RpcMessage> &outPayloads, uint64_t &shmBytes)
 {
     const auto &params = objectInfo.params;
+    if (hixlReader_) {
+        CHECK_FAIL_RETURN_STATUS(params->shmUnit && !params->objectState.IsMigrationUnconfirmed()
+                                     && !params->objectState.IsCacheInvalid() && !params->objectState.IsIncomplete(),
+                                 K_NOT_FOUND, "Device Get has no complete resident allocation");
+    }
     if (shmEnabled
         || (IsRemoteH2DEnabled() && objectInfo.params->remoteH2DHostInfo
             && !objectInfo.params->remoteH2DHostInfo->empty())) {

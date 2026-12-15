@@ -156,6 +156,7 @@ ds_cc_test(
     copts = MOCK_COPTS,
     tags = ["manual"],
     deps = DEVICE_COMMON_DEPS + [
+        ":dev_test_helper",
         "//src/datasystem/client/hetero_cache:hetero_cache_headers",
         "//src/datasystem/common/device/ascend:acl_device_manager",
         "//src/datasystem/common/shared_memory:common_shared_memory",
@@ -163,6 +164,7 @@ ds_cc_test(
         "//src/datasystem/common/util:random_data",
         "//src/datasystem/common/util:thread_pool",
         "//src/datasystem/common/util:uuid_generator",
+        "//src/datasystem/worker:add_miss_libs_fixme",
         "//tests/common/binmock",
     ],
 )
@@ -170,8 +172,10 @@ ds_cc_test(
 ds_cc_test(
     name = "hetero_get_meta_info_test",
     srcs = ["hetero_get_meta_info_test.cpp"],
+    copts = MOCK_COPTS,
     tags = ["manual"],
     deps = DEVICE_COMMON_DEPS + [
+        ":dev_test_helper",
         "//src/datasystem/common/perf:common_perf",
         "//src/datasystem/common/rpc:rpc_constants",
         "//src/datasystem/common/shared_memory:common_shared_memory",
@@ -179,6 +183,7 @@ ds_cc_test(
         "//src/datasystem/common/util:random_data",
         "//src/datasystem/common/util:strings_util",
         "//src/datasystem/common/util:uuid_generator",
+        "//src/datasystem/worker:add_miss_libs_fixme",
     ],
 )
 

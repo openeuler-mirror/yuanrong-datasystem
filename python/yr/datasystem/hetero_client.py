@@ -126,15 +126,14 @@ class HeteroClient:
             server_public_key(str): The worker server's public key, for curve authentication.
             access_key(str): The access key used by AK/SK authorize.
             secret_key(str): The secret key for AK/SK authorize.
-            tenant_id(str): The tenant ID.
+            tenant_id(str): The tenant ID. HiXL device I/O requires the default tenant (empty ID).
             req_timeout_ms(int): The timeout of request, when req_timeout_ms<=0, req_timeout_ms is the same with
             connect_timeout_ms.
             enable_local_cache(bool): Prefer the bound worker for ordinary object operations. Does not select the
                 HCCS read path.
-            data_placement_policy(DataPlacementPolicy): Select the target worker per key for synchronous HCCS writes.
-                For synchronous and asynchronous HCCS reads, PREFERRED_META_OWNER groups keys by metadata owner;
-                both same-node policies send the whole batch to the bound worker.
-            service_discovery(CoordinatorServiceDiscovery): Initialized discovery instance used to
+            data_placement_policy(DataPlacementPolicy): For synchronous and asynchronous device reads and writes,
+                PREFERRED_META_OWNER groups keys by metadata owner; both same-node policies target the bound worker.
+            service_discovery(ServiceDiscovery|CoordinatorServiceDiscovery): Initialized discovery instance used to
                 select the bound Worker. Host and port can be omitted when discovery is supplied.
 
         Raises:
@@ -313,9 +312,8 @@ class HeteroClient:
 
     def pre_register_device_memory(self, dev_ptrs: list, sizes: list) -> None:
         """
-        Pre-register BufferPool write sources or frequently used read destinations for transfers over HIXL.
-        Only HccsBufferPool registers memory. Local copy, ROCE and HccsFabricMem validate the arguments
-        and worker connection, then return without binding a device or registering memory.
+        Register write sources and read destinations before transferring over HiXL in ROCE or BufferPool mode.
+        Copies through the bound worker's shared-memory channel and FabricMem transfers need no device registration.
 
         Args:
             dev_ptrs(list): The start addresses of the device memory ranges.

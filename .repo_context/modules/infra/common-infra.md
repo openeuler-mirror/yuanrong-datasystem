@@ -355,8 +355,8 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
   - CUDA host-memory registration lives under `common/device/nvidia` but remains independent of hetero GPU and Pipeline
     H2D build switches. It uses CUDA Runtime API declarations when toolkit headers are available and builds as a no-op
     registration helper when they are absent; runtime calls remain dynamically loaded rather than linked to libcudart.
-  - HCCS RH2D is compiled only when `cann_hixl` is found and its detected HIXL version is `8.5.2` or newer. Older
-    CANN/HIXL environments still build hetero and default RoCE paths, but the HIXL modes are not available
+  - The device I/O HiXL plugin is compiled only when `cann_hixl` is found and its version is `8.5.2` or newer. Older
+    environments can still build hetero, but the HiXL modes (including RoCE) are not available
     because the production HIXL plugin loader is unavailable. In supported builds,
     `libdatasystem.so` and `libdatasystem_worker.so` contain only the versioned C ABI loader and opaque HIXL handles;
     `libds_hixl_plugin.so` is the leaf that links `libascendcl.so`, `libcann_hixl.so`, and `libmetadef.so`. The loader
@@ -365,19 +365,23 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     Selecting HCCS without a usable plugin fails RemoteH2D initialization; it does not fall back to ROCE. Worker startup
     propagates this failure before allocator initialization, and client configuration preserves it for the first HCCS
     operation. The plugin boundary does not apply to `transfer_engine`.
-  - Worker startup and SDK registration use the same case-sensitive `ascend_transfer_type` parser (`ROCE`,
-    `HccsFabricMem`, `HccsBufferPool`). The two HIXL modes delegate network protocol selection to HIXL: without
+  - Worker startup and SDK registration use the same case-sensitive parser for `ascend_transfer_type` (`ROCE`,
+    `HccsFabricMem`, `HccsBufferPool`). Direct ROCE uses `roce:device` in CS mode, or requires
+    `HCCL_INTRA_ROCE_ENABLE=1` without CS. The two HCCS modes delegate network protocol selection to HIXL: without
     `HCCL_INTRA_ROCE_ENABLE`, Atlas A2 defaults to RoCE and Atlas A3 defaults to HCCS; setting the variable to `1`
     forces RoCE. Only BufferPool consumes the Worker-provided `ascend_hccs_buffer_pool`
     (positive `<count>:<size>` required; empty and `0:0` both mean unconfigured). Before starting any FabricMem
     engine, validate the original `shared_memory_size_mb` against the distinct `ascend_device_ids` count times 1024 MiB.
-  - `common/transfer/hixl/` owns the explicit FabricMem and BufferPool paths independently of the legacy RH2D manager.
+  - `common/transfer/hixl/` owns RoceDirect, FabricMem and BufferPool. RoceDirect registers the Worker memfd
+    arena once at startup: the Worker queries the default tenant's mapped range from the allocator,
+    registers it on every serving engine, and closes the listeners before releasing the mapping at shutdown.
+    Both HiXL reads and writes require the caller to pre-register local HBM for RoCE and BufferPool.
     BufferPool uses local copies without creating a client engine only for objects accessible via the bound SHM channel.
     Only HIXL transfers use the engine's configured internal relay pool. Each Worker FabricMem
     arena registers only on its allocating device by default; standalone and aggregated `ShmUnit`s carry that logical
     device ID. Set `ascend_fabric_mem_register_owner_only=false` to register on all configured engines instead.
     FabricMem engines on both sides use the Worker's `hixl_fabric_mem_enable_aicpu_unfold` startup flag (default true).
-    Both modes take `hixl_cs_enable` from Worker registration, including explicit false. The shared SDK session
+    All three modes take `hixl_cs_enable` from Worker registration, including explicit false. The shared SDK session
     requires matching device, local IP, memory mode, pool, AICPU and CS settings.
     The client groups HIXL object descriptors by the endpoint returned by the data Worker, not the Worker address.
     A client pool runs one synchronous plugin call per
@@ -389,6 +393,18 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     `MEMORY` group after transport initialization and before the first handshake, including when SHM IPC is disabled.
     Both URMA whole-arena and FabricMem default pools skip idle reclamation and are destroyed at allocator shutdown.
     FabricMem preallocated bytes are reported separately from the six shared-memory fields.
+    For RoCE the Worker holds one allocation until shutdown to keep the registered mapping alive.
+    Only the default tenant uses HiXL. Tenant eligibility is enforced at the SDK and Worker RPC boundaries;
+    the shared-memory allocator does not read the HiXL configuration.
+    A transfer rejected with `NOT_CONNECTED` invalidates the cached peer link only. The failed call is not replayed;
+    the next call refreshes that link.
+    After a vendor parameter rejection in RoCE/BufferPool, the SDK drains users of the client engine, finalizes
+    it, and restores live registrations on a new engine. The rejected transfer is never replayed. Failed
+    recovery and other ambiguous DMA failures still quarantine the engine. For both RoCE and BufferPool,
+    an ambiguous transfer waits for active vendor calls to exit and attempts to finalize the quarantined client
+    engine before returning; finalization does not lift quarantine or authorize releasing Worker references.
+    Client shutdown pauses new transfer admissions, drains admitted tasks, and unregisters its batch of HBM ranges.
+    A failed RoCE disconnect or device bind during unregistration quarantines the session; shutdown reports the error.
     Allocations and reads use the ordinary shared-memory reference table and DecreaseReference on the owning worker.
     Unknown device completion quarantines the transport and its memory. The tail of the plugin
     ABI exposes optional ADXL host allocation/free; BufferPool does not require those functions. The engine grouping

@@ -54,6 +54,12 @@ using namespace acl;
 namespace st {
 
 class HeteroGetMetaInfoTest : public DevTestHelper {
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        DevTestHelper::SetClusterSetupOptions(opts);
+        ConfigureBoundDeviceIo(opts);
+    }
+
     void SetUp() override
     {
         UseAclMockIfNoDeviceBackend(true);

@@ -41,8 +41,12 @@ TEST(HixlConfigurationTest, ClientUsesWorkerModeAndPoolInsteadOfEnvironment)
     EXPECT_TRUE(BuildClientHixlOptions(config, options).IsOk());
     EXPECT_FALSE(options);
     config.type = AscendTransferType::ROCE;
-    EXPECT_TRUE(BuildClientHixlOptions(config, options).IsOk());
-    EXPECT_FALSE(options);
+    EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_NOT_SUPPORTED);
+    config.csEnable = false;
+    ASSERT_TRUE(BuildClientHixlOptions(config, options).IsOk());
+    ASSERT_TRUE(options);
+    EXPECT_EQ(options->mode, HixlMode::RoceDirect);
+    config.csEnable.reset();
     ip.Set("192.0.2.7");
     config.type = AscendTransferType::HCCS_BUFFER_POOL;
     EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_NOT_SUPPORTED);
@@ -97,10 +101,10 @@ TEST(HixlConfigurationTest, FabricMemRequiresWorkerUnfoldButNotWorkerRegistratio
     }
 }
 
-TEST(HixlConfigurationTest, BothHixlModesUseWorkerCsInsteadOfEnvironment)
+TEST(HixlConfigurationTest, AllHixlModesUseWorkerCsInsteadOfEnvironment)
 {
     ScopedVariable cs("DS_HIXL_CS_ENABLE");
-    for (auto type : { AscendTransferType::HCCS_BUFFER_POOL, AscendTransferType::HCCS_FABRIC_MEM }) {
+    for (auto type : { AscendTransferType::HCCS_BUFFER_POOL, AscendTransferType::HCCS_FABRIC_MEM, AscendTransferType::ROCE }) {
         AscendTransferConfig config;
         config.type = type;
         config.bufferPool = "4:8";
@@ -172,9 +176,9 @@ TEST(HixlConfigurationTest, DeviceOperationsUseWorkerModeAndLocalBackend)
         EXPECT_EQ(active, type);
         EXPECT_EQ(ResolveDeviceTransfer(type, true, -1, active).GetCode(), K_INVALID);
     }
-    EXPECT_TRUE(ResolveDeviceTransfer(T::NONE, true, 0, active).IsOk());
+    EXPECT_EQ(ResolveDeviceTransfer(T::NONE, true, 0, active).GetCode(), K_NOT_SUPPORTED);
     EXPECT_EQ(active, T::NONE);
-    EXPECT_TRUE(ResolveDeviceTransfer(T::ROCE, false, 0, active).IsOk());
+    EXPECT_EQ(ResolveDeviceTransfer(T::ROCE, false, 0, active).GetCode(), K_NOT_SUPPORTED);
     EXPECT_EQ(active, T::NONE);
     EXPECT_EQ(ResolveDeviceTransfer(T::HCCS_FABRIC_MEM, false, 0, active).GetCode(), K_NOT_SUPPORTED);
     EXPECT_EQ(ResolveDeviceTransfer(T::HCCS_BUFFER_POOL, false, 0, active).GetCode(), K_NOT_SUPPORTED);
@@ -231,6 +235,7 @@ TEST(HixlConfigurationTest, MultiCreateRequiresPairedWriteTargetsAndAnExplicitIn
     EXPECT_EQ(AppendHixlWrite(rsp, *item, payload, groups).GetCode(), K_INVALID);
     rsp.add_hixl_endpoints("192.0.2.1:31001");
     ASSERT_TRUE(CheckHixlWriteTargets(HixlMode::FabricMem, rsp).IsOk());
+    ASSERT_TRUE(CheckHixlWriteTargets(HixlMode::RoceDirect, rsp).IsOk());
     EXPECT_EQ(CheckHixlWriteTargets(HixlMode::BufferPool, rsp).GetCode(), K_NOT_SUPPORTED);
     item->clear_hixl_endpoint_index();
     EXPECT_EQ(AppendHixlWrite(rsp, *item, payload, groups).GetCode(), K_INVALID);
@@ -245,6 +250,7 @@ TEST(HixlConfigurationTest, MultiCreateRequiresPairedWriteTargetsAndAnExplicitIn
     rsp.set_hixl_registration_epoch(0, 0);
     rsp.set_hixl_registration_epoch(1, 0);
     EXPECT_TRUE(CheckHixlWriteTargets(HixlMode::BufferPool, rsp).IsOk());
+    EXPECT_EQ(CheckHixlWriteTargets(HixlMode::RoceDirect, rsp).GetCode(), K_NOT_SUPPORTED);
     EXPECT_EQ(CheckHixlWriteTargets(HixlMode::FabricMem, rsp).GetCode(), K_NOT_SUPPORTED);
 }
 
@@ -351,7 +357,7 @@ TEST_F(HixlEndpointBatchTest, ClientSessionRequiresMatchingWorkerOptions)
 {
     for (auto mode : { HixlMode::FabricMem, HixlMode::BufferPool }) {
         HixlOptions options{ mode, true, { 0 }, "127.0.0.1", mode == HixlMode::BufferPool ? "4:8" : "" };
-        HixlSession session{ options, HixlTransport(options, api, {}) };
+        HixlSession session(options, api, {});
         options.devices.clear();
         EXPECT_TRUE(session.CanReuseForClient(options, 0));
         EXPECT_FALSE(session.CanReuseForClient(options, 1));
@@ -377,6 +383,92 @@ TEST_F(HixlEndpointBatchTest, FailedAclDeviceBindIsNotCalledAgainForErrorReporti
     EXPECT_EQ(rc.GetCode(), K_ACL_ERROR);
     EXPECT_NE(rc.GetMsg().find("ACL api failed with error code 1,"), std::string::npos);
     EXPECT_EQ(calls, 1);
+}
+
+TEST_F(HixlEndpointBatchTest, UnregisterBindFailureQuarantinesSharedSession)
+{
+    bool failBind = false;
+    HixlOptions options{ HixlMode::RoceDirect, true, { 0 }, "127.0.0.1", {} };
+    HixlTransport transport(options, api, [&](int32_t) {
+        return std::exchange(failBind, false) ? Status(K_ACL_ERROR, "bind failed") : Status::OK();
+    });
+    ASSERT_TRUE(transport.Init().IsOk());
+    auto *ptr = reinterpret_cast<void *>(16);
+    ASSERT_TRUE(transport.RegisterMemory(ptr, 8).IsOk());
+    failBind = true;
+    std::vector<void *> outstanding{ ptr };
+    EXPECT_EQ(transport.UnregisterMemories(outstanding).GetCode(), K_ACL_ERROR);
+    EXPECT_EQ(outstanding, (std::vector<void *>{ ptr }));
+    EXPECT_TRUE(transport.IsQuarantined());
+    EXPECT_EQ(transport.RegisterMemory(ptr, 8).GetCode(), K_NOT_READY);
+    EXPECT_EQ(registrations, 1);
+    EXPECT_EQ(releases, 0);
+    delete engine;  // The quarantined fake engine has no outstanding DMA.
+}
+
+TEST_F(HixlEndpointBatchTest, PendingUnregisterDrainsAcceptedWorkWithoutAdmittingRefills)
+{
+    using namespace std::chrono;
+    static std::mutex mutex;
+    static std::condition_variable cv;
+    static bool active, finish;
+    static int disconnects;
+    active = finish = false;
+    disconnects = 0;
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *req, uint32_t *) {
+        if (req->operation == DS_HIXL_TRANSFER_WRITE) {
+            std::unique_lock<std::mutex> lock(mutex);
+            active = true;
+            cv.notify_all();
+            if (!cv.wait_for(lock, seconds(8), [] { return finish; })) {
+                return DS_HIXL_RUNTIME_ERROR;
+            }
+        }
+        return DS_HIXL_OK;
+    };
+    api.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *) {
+        ++disconnects;
+        return DS_HIXL_OK;
+    };
+    HixlOptions options{ HixlMode::RoceDirect, true, { 0 }, "127.0.0.1", {} };
+    options.threads = 2;
+    HixlTransport transport(options, api, [](int32_t) { return Status::OK(); });
+    ASSERT_TRUE(transport.Init().IsOk());
+    auto *keep = reinterpret_cast<void *>(16);
+    std::vector<void *> leaving{ reinterpret_cast<void *>(64), reinterpret_cast<void *>(96) };
+    ASSERT_TRUE(transport.RegisterMemory(keep, 8).IsOk());
+    for (auto *address : leaving) {
+        ASSERT_TRUE(transport.RegisterMemory(address, 8).IsOk());
+    }
+    HixlTransferTask task{ HixlOp::Write, "127.0.0.1:30001", {{16, 100, 8}},
+                           steady_clock::now() + seconds(10), 1 };
+    auto write = transport.Submit(task);
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(cv.wait_for(lock, seconds(3), [] { return active; }));
+    }
+    auto drain = std::async(std::launch::async, [&] { return transport.UnregisterMemories(leaving); });
+    task.op = HixlOp::Read;
+    const auto until = steady_clock::now() + seconds(3);
+    Status rc;
+    do {
+        task.deadline = steady_clock::now() + milliseconds(100);
+        rc = transport.Submit(task).get().status;
+    } while (rc.IsOk() && steady_clock::now() < until);
+    EXPECT_EQ(rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_NE(rc.GetMsg().find("admission"), std::string::npos);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        finish = true;
+        cv.notify_all();
+    }
+    EXPECT_TRUE(write.get().status.IsOk());
+    EXPECT_TRUE(drain.get().IsOk());
+    EXPECT_TRUE(leaving.empty());
+    EXPECT_EQ(disconnects, 1);
+    EXPECT_EQ(releases, 2);
+    task.deadline = steady_clock::now() + seconds(2);
+    EXPECT_TRUE(transport.Submit(task).get().status.IsOk());
 }
 
 TEST_F(HixlEndpointBatchTest, ReadAndWriteCanExecuteTogetherOnOneConnectedEndpoint)
@@ -751,21 +843,294 @@ TEST_F(HixlEndpointBatchTest, RelayPoolIsAnEngineOptionForBothPeers)
     }
 }
 
-TEST_F(HixlEndpointBatchTest, BufferPoolReadsTemporarilyRegisterAndWritesRequireCoverage)
+TEST_F(HixlEndpointBatchTest, ReadsAndWritesLeaveDeviceRegistrationValidationToPlugin)
 {
-    auto transport = Make(HixlMode::BufferPool, true);
-    ASSERT_TRUE(transport->Init().IsOk());
-    HixlEndpointBatches group;
-    group["192.0.2.1:30001"].segments = { { 16, 100, 8 } };
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    EXPECT_EQ(transport->Transfer(HixlOp::Write, group, deadline).status.GetCode(), K_INVALID);
-    EXPECT_TRUE(transport->Transfer(HixlOp::Read, group, deadline).status.IsOk());
-    EXPECT_EQ(registrations, 1);
+    static int attempts;
+    static DsHixlResult result;
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *, uint32_t *vendor) {
+        ++attempts;
+        *vendor = result == DS_HIXL_INVALID_ARGUMENT ? 1 : 0;
+        return result;
+    };
+    for (auto mode : { HixlMode::RoceDirect, HixlMode::BufferPool }) {
+        auto transport = Make(mode, true);
+        ASSERT_TRUE(transport->Init().IsOk());
+        HixlEndpointBatches group;
+        group["192.0.2.1:30001"].segments = { { 16, 100, 8 } };
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto before = registrations;
+        attempts = 0;
+        result = DS_HIXL_INVALID_ARGUMENT;
+        for (auto op : { HixlOp::Read, HixlOp::Write }) {
+            EXPECT_EQ(transport->Transfer(op, group, deadline).status.GetCode(), K_INVALID);
+        }
+        EXPECT_EQ(attempts, 2);
+        EXPECT_EQ(registrations, before);
+        ASSERT_TRUE(transport->RegisterMemory(reinterpret_cast<void *>(16), 8).IsOk());
+        result = DS_HIXL_OK;
+        for (auto op : { HixlOp::Read, HixlOp::Write }) {
+            EXPECT_TRUE(transport->Transfer(op, group, deadline).status.IsOk());
+        }
+        EXPECT_EQ(registrations, before + 1);
+        EXPECT_EQ(attempts, 4);
+    }
+}
+
+TEST_F(HixlEndpointBatchTest, DirectRoceUsesCsOptionsOnlyWhenEnabledOnEachPeer)
+{
+    for (bool client : { false, true }) {
+        for (bool cs : { false, true }) {
+            HixlOptions options{ HixlMode::RoceDirect, client, { 0 }, "127.0.0.1", {} };
+            options.csEnable = cs;
+            HixlTransport transport(std::move(options), api, [](int32_t) { return Status::OK(); });
+            ASSERT_TRUE(transport.Init().IsOk());
+            EXPECT_EQ(engine->options.at("BufferPool"), "0:0");
+            EXPECT_EQ(engine->options.count("LocalCommRes"), static_cast<size_t>(cs));
+            if (cs) {
+                EXPECT_NE(engine->options.at("GlobalResourceConfig").find(R"("roce:device")"), std::string::npos);
+            } else {
+                EXPECT_EQ(engine->options.count("GlobalResourceConfig"), 0u);
+            }
+        }
+    }
+}
+
+TEST_F(HixlEndpointBatchTest, DirectRoceRegistersMappedHostOnAllEnginesAndTransfersFlatPayload)
+{
+    auto worker = Make(HixlMode::RoceDirect, false);
+    ASSERT_TRUE(worker->Init().IsOk());
+    EXPECT_EQ(engine->options.at("BufferPool"), "0:0");
+    uint8_t host[8]{};
+    const auto base = reinterpret_cast<uintptr_t>(host);
+    failAt = 2;
+    EXPECT_TRUE(worker->RegisterMemory(host, sizeof(host)).IsError());
     EXPECT_EQ(releases, 1);
-    ASSERT_TRUE(transport->RegisterMemory(reinterpret_cast<void *>(16), 16).IsOk());
-    EXPECT_TRUE(transport->Transfer(HixlOp::Write, group, deadline).status.IsOk());
-    EXPECT_EQ(registrations, 2);
-    EXPECT_EQ(transport->Transfer(HixlOp::Read, group, HixlDeadline{}).status.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(worker->RegistrationEpoch(), 0u);
+    ASSERT_TRUE(worker->RegisterMemory(host, sizeof(host)).IsOk());
+    EXPECT_EQ(registrations, 4);
+    std::string endpoint;
+    ASSERT_TRUE(worker->GetLocalEndpoint(1, -1, endpoint).IsOk());
+    auto client = Make(HixlMode::RoceDirect, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    static int activeLinks;
+    activeLinks = 0;
+    api.connect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *) {
+        ++activeLinks;
+        return DS_HIXL_OK;
+    };
+    api.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *) {
+        --activeLinks;
+        return DS_HIXL_OK;
+    };
+    api.deregister_memory = [](DsHixlEngineHandle, DsHixlMemHandle, uint32_t *) {
+        EXPECT_EQ(activeLinks, 0);
+        ++releases;
+        return DS_HIXL_OK;
+    };
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *req, uint32_t *) {
+        for (size_t i = 0; i < req->descriptorCount; ++i) {
+            const auto &seg = req->descriptors[i];
+            auto *local = reinterpret_cast<void *>(seg.localAddr);
+            auto *remote = reinterpret_cast<void *>(seg.remoteAddr);
+            if (req->operation == DS_HIXL_TRANSFER_WRITE) {
+                std::memcpy(remote, local, seg.length);
+            } else {
+                std::memcpy(local, remote, seg.length);
+            }
+        }
+        return DS_HIXL_OK;
+    };
+    uint8_t in[] = { 1, 3, 2, 4, 7, 5, 6, 8 }, out[8]{};
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto write = HixlTransferTask{ HixlOp::Write, endpoint,
+        {{ reinterpret_cast<uintptr_t>(in), base, 3 }, { reinterpret_cast<uintptr_t>(in + 3), base + 3, 5 }},
+        deadline, worker->RegistrationEpoch() };
+    ASSERT_TRUE(client->RegisterMemory(in, sizeof(in)).IsOk());
+    ASSERT_TRUE(client->RegisterMemory(out, sizeof(out)).IsOk());
+    ASSERT_TRUE(client->Submit(write).get().status.IsOk());
+    EXPECT_TRUE(std::equal(std::begin(in), std::end(in), host));
+    EXPECT_EQ(releases, 1);
+    const int afterRegister = registrations;
+    auto read = HixlTransferTask{ HixlOp::Read, endpoint,
+        {{ reinterpret_cast<uintptr_t>(out), base, 4 }, { reinterpret_cast<uintptr_t>(out + 4), base + 4, 4 }},
+        deadline, worker->RegistrationEpoch() };
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    EXPECT_TRUE(std::equal(std::begin(in), std::end(in), out));
+    EXPECT_EQ(registrations, afterRegister);
+    ASSERT_TRUE(client->UnregisterMemory(out).IsOk());
+    ASSERT_TRUE(worker->UnregisterMemory(host).IsOk());
+}
+
+TEST_F(HixlEndpointBatchTest, DirectRoceSubmitsRemoteReadBeforeLocalCopyAndJoinsBeforeReturn)
+{
+    static std::mutex mutex;
+    static std::condition_variable cv;
+    static bool reading, copied;
+    reading = copied = false;
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *req, uint32_t *) {
+        EXPECT_EQ(req->operation, DS_HIXL_TRANSFER_READ);
+        std::unique_lock<std::mutex> lock(mutex);
+        reading = true;
+        cv.notify_all();
+        return cv.wait_for(lock, std::chrono::seconds(3), [] { return copied; }) ? DS_HIXL_OK : DS_HIXL_RUNTIME_ERROR;
+    };
+    HixlOptions options{ HixlMode::RoceDirect, true, { 3 }, "127.0.0.1", {} };
+    options.threads = 1;
+    auto client = std::make_unique<HixlTransport>(options, api, [](int32_t) { return Status::OK(); });
+    ASSERT_TRUE(client->Init().IsOk());
+    ASSERT_TRUE(client->RegisterMemory(reinterpret_cast<void *>(16), 8).IsOk());
+    HixlEndpointBatches batches;
+    auto &remote = batches["127.0.0.1:30001"];
+    remote.registrationEpoch = 1;
+    remote.segments.push_back({ 16, 100, 8 });
+    batches["127.0.0.1:30002"] = remote;
+    const auto rc = client->ConsumeBatches(HixlOp::Read, batches,
+        std::chrono::steady_clock::now() + std::chrono::seconds(5), [] {
+            std::unique_lock<std::mutex> lock(mutex);
+            EXPECT_TRUE(cv.wait_for(lock, std::chrono::seconds(3), [] { return reading; }));
+            EXPECT_FALSE(copied);
+            copied = true;
+            cv.notify_all();
+        });
+    EXPECT_TRUE(rc.status.IsOk());
+    EXPECT_TRUE(rc.safeToRelease);
+    EXPECT_TRUE(remote.completed);
+    EXPECT_TRUE(batches.at("127.0.0.1:30002").completed);
+}
+
+TEST_F(HixlEndpointBatchTest, DirectRoceReusesPreRegisteredHbmAcrossConcurrentEndpoints)
+{
+    static std::mutex mutex;
+    static std::condition_variable cv;
+    static size_t arrived;
+    arrived = 0;
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *, uint32_t *) {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++arrived;
+        cv.notify_all();
+        return cv.wait_for(lock, std::chrono::seconds(2), [] { return arrived == 2; })
+                   ? DS_HIXL_OK : DS_HIXL_RUNTIME_ERROR;
+    };
+    auto client = Make(HixlMode::RoceDirect, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    ASSERT_TRUE(client->RegisterMemory(reinterpret_cast<void *>(16), 8).IsOk());
+    HixlTransferTask t{ HixlOp::Write, "127.0.0.1:30001", {{16, 100, 8}},
+                        std::chrono::steady_clock::now() + std::chrono::seconds(4), 1 };
+    auto a = client->Submit(t);
+    t.endpoint = "127.0.0.1:30002";
+    auto b = client->Submit(t);
+    EXPECT_TRUE(a.get().status.IsOk());
+    EXPECT_TRUE(b.get().status.IsOk());
+    EXPECT_EQ(registrations, 1);
+    EXPECT_EQ(releases, 0);
+}
+
+TEST_F(HixlEndpointBatchTest, RegisteredDeviceMemoryModesFenceUncertainDmaBeforeReturning)
+{
+    static bool finalized;
+    api.finalize_engine = [](DsHixlEngineHandle) { finalized = true; return DS_HIXL_OK; };
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *, uint32_t *) { return DS_HIXL_RUNTIME_ERROR; };
+    for (auto mode : { HixlMode::RoceDirect, HixlMode::BufferPool }) {
+        SCOPED_TRACE(HixlModeName(mode));
+        finalized = false;
+        auto client = Make(mode, true);
+        ASSERT_TRUE(client->Init().IsOk());
+        ASSERT_TRUE(client->RegisterMemory(reinterpret_cast<void *>(16), 8).IsOk());
+        HixlTransferTask t{ HixlOp::Read, "127.0.0.1:30001", {{16, 100, 8}},
+                            std::chrono::steady_clock::now() + std::chrono::seconds(2), 1 };
+        auto read = client->Submit(t).get();
+        EXPECT_TRUE(read.status.IsError());
+        EXPECT_FALSE(read.safeToRelease);
+        EXPECT_TRUE(finalized);
+        EXPECT_TRUE(client->IsQuarantined());
+        EXPECT_EQ(client->Submit(t).get().status.GetCode(), K_NOT_READY);
+    }
+}
+
+TEST_F(HixlEndpointBatchTest, MissingLinkFailsOnlyCurrentCallAndReconnectsOnNextTransfer)
+{
+    static DsHixlResult outcome;
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *, uint32_t *) { return outcome; };
+    for (auto mode : { HixlMode::FabricMem, HixlMode::RoceDirect, HixlMode::BufferPool }) {
+        auto client = Make(mode, true);
+        ASSERT_TRUE(client->Init().IsOk());
+        ASSERT_TRUE(client->RegisterMemory(reinterpret_cast<void *>(16), 8).IsOk());
+        HixlTransferTask t{ HixlOp::Write, "127.0.0.1:30001", {{16, 100, 8}},
+                            std::chrono::steady_clock::now() + std::chrono::seconds(5), 1 };
+        outcome = DS_HIXL_NOT_CONNECTED;
+        auto failed = client->Submit(t).get();
+        EXPECT_TRUE(failed.status.IsError());
+        EXPECT_TRUE(failed.safeToRelease);
+        EXPECT_FALSE(client->IsQuarantined());
+        EXPECT_EQ(engine->connects[t.endpoint], 1);
+        auto peer = t;
+        peer.endpoint = "127.0.0.1:30002";
+        outcome = DS_HIXL_OK;
+        EXPECT_TRUE(client->Submit(peer).get().status.IsOk());
+        EXPECT_TRUE(client->Submit(t).get().status.IsOk());
+        EXPECT_EQ(engine->connects[t.endpoint], 2);
+        EXPECT_EQ(engine->connects[peer.endpoint], 1);
+    }
+}
+
+TEST_F(HixlEndpointBatchTest, ConnectFailureRetainsVendorStatusAndDoesNotSubmitDma)
+{
+    api.connect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *vendor) {
+        *vendor = 503900;
+        return DS_HIXL_RUNTIME_ERROR;
+    };
+    auto client = Make(HixlMode::RoceDirect, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    uint8_t dest{};
+    ASSERT_TRUE(client->RegisterMemory(&dest, sizeof(dest)).IsOk());
+    HixlTransferTask read{ HixlOp::Read, "127.0.0.1:30001", {{reinterpret_cast<uintptr_t>(&dest), 100, 1}},
+                           std::chrono::steady_clock::now() + std::chrono::seconds(2), 1 };
+    auto result = client->Submit(read).get();
+    EXPECT_EQ(result.status.GetCode(), K_RUNTIME_ERROR);
+    EXPECT_NE(result.status.GetMsg().find("vendor=503900"), std::string::npos);
+    EXPECT_TRUE(result.safeToRelease);
+    EXPECT_TRUE(engine->calls.empty());
+}
+
+TEST_F(HixlEndpointBatchTest, ParameterRejectionRestoresLiveRegistrationsButNeverReplaysTheTransfer)
+{
+    auto client = Make(HixlMode::RoceDirect, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    uint8_t buffer[8]{};
+    ASSERT_TRUE(client->RegisterMemory(buffer, sizeof(buffer)).IsOk());
+    auto validTransfer = api.transfer_sync;
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *, uint32_t *vendor) {
+        *vendor = 1;
+        return DS_HIXL_INVALID_ARGUMENT;
+    };
+    HixlTransferTask read{ HixlOp::Read, "127.0.0.1:30001", {{reinterpret_cast<uintptr_t>(buffer + 1), 100, 8}},
+                           std::chrono::steady_clock::now() + std::chrono::seconds(2), 1 };
+    auto rejected = client->Submit(read).get();
+    EXPECT_EQ(rejected.status.GetCode(), K_INVALID);
+    EXPECT_TRUE(rejected.safeToRelease);
+    EXPECT_FALSE(client->IsQuarantined());
+    EXPECT_EQ(registrations, 2);  // Initial registration and replay on the replacement engine.
+    api.transfer_sync = validTransfer;
+    read.segments[0].length = 7;
+    EXPECT_TRUE(client->Submit(read).get().status.IsOk());
+    ASSERT_TRUE(client->UnregisterMemory(buffer).IsOk());
+    EXPECT_EQ(releases, 1);
+}
+
+TEST_F(HixlEndpointBatchTest, DirectRoceReusedEndpointCannotReuseThePreviousListenersConnection)
+{
+    auto client = Make(HixlMode::RoceDirect, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    uint8_t bytes[8]{};
+    ASSERT_TRUE(client->RegisterMemory(bytes, sizeof(bytes)).IsOk());
+    HixlTransferTask read{ HixlOp::Read, "127.0.0.1:30001", {{reinterpret_cast<uintptr_t>(bytes), 100, 8}},
+                           std::chrono::steady_clock::now() + std::chrono::seconds(2), UINT64_MAX - 1 };
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    EXPECT_EQ(engine->connects[read.endpoint], 1);
+    read.registrationEpoch = 1;
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    EXPECT_EQ(engine->connects[read.endpoint], 2);
 }
 }  // namespace
 }  // namespace transfer

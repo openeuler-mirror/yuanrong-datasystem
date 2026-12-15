@@ -23,6 +23,7 @@
 #include <utility>
 
 
+#include "datasystem/common/flags/ascend_transfer_config.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/inject/inject_point.h"
@@ -130,12 +131,17 @@ Status WorkerOcServiceMultiPublishImpl::MultiPublishImpl(const MultiPublishReqPb
                                          StatusCode::K_INVALID,
                                          "The objectKeys size exceed " + std::to_string(OBJECT_KEYS_MAX_SIZE_LIMIT));
     if (req.hixl_write_complete()) {
+        RETURN_IF_NOT_OK(transfer::CheckHixlTenant(tenantId));
         CHECK_FAIL_RETURN_STATUS(!req.auto_release_memory_ref() && payloads.empty(),
                                  K_INVALID, "Invalid HIXL publish");
     }
     std::vector<ShmKey> shmUnits;
     shmUnits.reserve(req.object_info_size());
+    const size_t objectSize = req.object_info_size();
+    std::vector<std::string> namespaceUri;
+    namespaceUri.reserve(objectSize);
     for (const auto &info : req.object_info()) {
+        RETURN_IF_NOT_OK(TenantAuthManager::AppendClientObjectUri(tenantId, info.object_key(), namespaceUri));
         if (!info.shm_id().empty()) {
             shmUnits.emplace_back(ShmKey::Intern(info.shm_id()));
         }
@@ -144,15 +150,6 @@ Status WorkerOcServiceMultiPublishImpl::MultiPublishImpl(const MultiPublishReqPb
         WorkerOcServiceCrudCommonApi::CheckShmUnitByTenantId(tenantId, clientId, shmUnits, memoryRefTable_));
 
     RETURN_IF_NOT_OK(CheckIfL2CacheNeededAndWritable(supportL2Storage_, WriteMode(req.write_mode())));
-
-    std::vector<std::string> namespaceUri;
-    size_t objectSize = static_cast<size_t>(req.object_info_size());
-    namespaceUri.reserve(objectSize);
-    Status checkStatus = Status::OK();
-    for (size_t i = 0; i < objectSize; ++i) {
-        namespaceUri.emplace_back(
-            TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_info(i).object_key()));
-    }
 
     RETURN_IF_NOT_OK(VerifyDuplicateKeys(namespaceUri));
     VLOG(1) << "Multi publish with key : " << VectorToString(namespaceUri);

@@ -64,9 +64,9 @@ public:
     ///     MGetH2D and MSetD2H must be used together.
     ///     If multiple memory addresses are combined and written to the host during MSetD2H, the host data
     ///     is automatically split into multiple memory addresses and written to the device in MGetH2D.
-    ///     In HCCS mode PREFERRED_META_OWNER groups reads by metadata owner; other policies use the bound Worker.
+    ///     For routed reads, PREFERRED_META_OWNER groups keys by metadata owner; other policies use the bound Worker.
     ///     Destination buffers and failed keys retain input order, including duplicates. The destination lengths
-    ///     define the split and must sum to the stored size.
+    ///     define the split and must sum to the stored size. HiXL device I/O supports only the default tenant.
     /// \param[in] keys Keys in the host
     /// \param[out] devBlobList Address of the HBM pointer on the device. Data read from the host key is written to
     ///     these pointers.
@@ -76,10 +76,10 @@ public:
     Status MGetH2D(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &devBlobList,
                    std::vector<std::string> &failKeys, int32_t subTimeoutMs);
 
-    /// \brief Pre-register device memory regions for RemoteH2D/HCCS transfers.
-    ///     BufferPool writes over HIXL require registered sources; HIXL reads can reuse registered destinations.
-    ///     Copies through the bound worker's shared-memory channel need no HIXL registration.
-    ///     Local copy, ROCE and FabricMem skip registration and return success after validation.
+    /// \brief Pre-register device memory regions for device transfers.
+    ///     ROCE and BufferPool transfers outside the bound shared-memory channel require pre-registered
+    ///     write sources and read destinations. Bound shared-memory copies need no pre-registration.
+    ///     FabricMem does not require device registration. Only the default tenant may use this API.
     ///     Datasystem keeps the device memory registrations until the client shuts down.
     /// \param[in] devPtrs Starting addresses of the device memory regions.
     /// \param[in] sizes Sizes of the device memory regions in bytes.
@@ -88,6 +88,7 @@ public:
 
     /// \brief Write the data of the device to the host. If the BLOB of the device contains multiple memory addresses,
     ///     the device automatically combines data and writes the data to the host.
+    ///     Each target worker's group is published only after its copy succeeds. Only the default tenant may use HiXL.
     /// \param[in] keys Keys in the host. For performance reasons, only the validity of the first key is validated.
     /// \param[in] devBlobList Pointers to the HBM memory in a group of devices. Data is obtained from these pointers
     ///     and written to the key of the host. If the DeviceBlobList contains multiple HBM pointers, the data is
@@ -131,7 +132,7 @@ public:
                                                  const SetParam &setParam = {});
 
     /// @brief For device object, to async get multiple objects
-    ///     HCCS reads follow the same placement policy as MGetH2D.
+    ///     Follows the same placement policy as MGetH2D.
     /// \param[in] keys Keys in the host. Constraint: The number of keys cannot exceed 10,000.
     /// \param[in] devBlobList Address of the HBM pointer on the device. Data read from the host key is written to
     ///     these pointers.
@@ -231,7 +232,7 @@ public:
     Status Exist(const std::vector<std::string> &keys, std::vector<bool> &exists);
 
     /// \brief Get device meta info of the keys.
-    ///     HCCS host objects published by MSetD2H include the original device blob lengths.
+    ///     For host objects published by MSetD2H, blobSizeList reports the original write segment lengths.
     /// \param[in] keys The keys to be queried. Constraint: The number of keys cannot exceed 10000.
     /// \param[in] isDevKey It indicates whether the keys are used for D2H or D2D transmission, and when it is true, it
     /// represents D2D transmission.

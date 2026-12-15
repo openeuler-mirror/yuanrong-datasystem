@@ -15,13 +15,20 @@
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/strings_util.h"
+#include "datasystem/common/util/uuid_generator.h"
 
 namespace datasystem {
 namespace transfer {
 namespace {
 constexpr size_t MAX_DEVICE_REGISTRATIONS = 253;
+constexpr uint64_t HIXL_EPOCH_COUNTER_MASK = (uint64_t{1} << HIXL_EPOCH_COUNTER_BITS) - 1;
 constexpr int32_t DISCONNECT_TIMEOUT_MS = 1000;
 constexpr size_t MAX_THREADS = 64;
+
+bool UsesRegisteredDeviceMemory(HixlMode mode)
+{
+    return mode == HixlMode::RoceDirect || mode == HixlMode::BufferPool;
+}
 
 Status Result(DsHixlResult result, uint32_t vendor, const char *operation)
 {
@@ -111,10 +118,18 @@ Status HixlTransferExecutor::InitEngine(int32_t device)
         config += options_.aicpuUnfold
                       ? R"(,"fabric_memory.enable_aicpu_unfold":true,"fabric_memory.task_stream_num":1)"
                       : R"(,"fabric_memory.enable_aicpu_unfold":false,"fabric_memory.task_stream_num":8)";
+    } else if (options_.mode == HixlMode::RoceDirect) {
+        values.emplace_back("BufferPool", "0:0");
+        if (options_.csEnable) {
+            config += R"(,"comm_resource_config.protocol_desc":"roce:device")";
+        }
     } else {
         values.emplace_back("BufferPool", options_.bufferPool);
     }
-    values.emplace_back("GlobalResourceConfig", config + "}");
+    // Non-CS direct RoCE uses the engine endpoint and HCCL route selector. Older HiXL rejects listen_port.
+    if (options_.mode != HixlMode::RoceDirect || options_.csEnable) {
+        values.emplace_back("GlobalResourceConfig", config + "}");
+    }
     if (options_.csEnable) {
         values.emplace_back("LocalCommRes", R"({"version":"1.3"})");
     }
@@ -122,6 +137,8 @@ Status HixlTransferExecutor::InitEngine(int32_t device)
     for (const auto &value : values) {
         options.push_back({ View(value.first), View(value.second) });
     }
+    LOG(INFO) << "HIXL engine init: device=" << device << " endpoint=" << endpoint
+              << " memoryMode=" << HixlModeName(options_.mode) << " options=[" << VectorToString(values) << "]";
     auto inserted = engines_.emplace(device, nullptr);
     CHECK_FAIL_RETURN_STATUS(inserted.second, K_INVALID, "Duplicate HIXL device");
     auto &engine = inserted.first->second;
@@ -131,7 +148,7 @@ Status HixlTransferExecutor::InitEngine(int32_t device)
     RETURN_IF_NOT_OK(Result(rc, vendor, "initialize_engine"));
     endpoints_.emplace(device, endpoint);
     LOG(INFO) << "HIXL engine ready: device=" << device << " endpoint=" << endpoint
-              << " memoryMode=" << (options_.mode == HixlMode::FabricMem ? "fabric_mem" : "buffer_pool");
+              << " memoryMode=" << HixlModeName(options_.mode);
     return Status::OK();
 }
 
@@ -154,6 +171,8 @@ Status HixlTransferExecutor::Init()
     for (int32_t device : options_.devices) {
         auto status = InitEngine(device);
         if (status.IsError()) {
+            LOG(ERROR) << "HIXL engine init failed: device=" << device << " localIp=" << options_.localIp
+                       << " status=" << status;
             lock.unlock();
             LOG_IF_ERROR(Shutdown(), "Failed to roll back HIXL engine initialization");
             return status;
@@ -217,6 +236,18 @@ Status HixlTransferExecutor::RegisterRegion(uintptr_t address, size_t size, int3
         ++next->second.references;
         return Status::OK();
     }
+    uint64_t epoch = RegistrationEpoch();
+    if (!options_.client && options_.mode == HixlMode::RoceDirect) {
+        CHECK_FAIL_RETURN_STATUS((epoch & HIXL_EPOCH_COUNTER_MASK) != HIXL_EPOCH_COUNTER_MASK, K_NOT_READY,
+                                 "RoCE listener registration counter exhausted; restart required");
+        if (epoch == 0) {
+            uint64_t instance = 0;
+            for (unsigned char byte : GetBytesUuid()) {
+                instance = (instance << 8) | byte;
+            }
+            epoch = instance << HIXL_EPOCH_COUNTER_BITS;
+        }
+    }
     CHECK_FAIL_RETURN_STATUS((next == regions_.end() || size <= next->first - address)
                                  && (next == regions_.begin()
                                      || std::prev(next)->second.bytes <= address - std::prev(next)->first),
@@ -254,8 +285,8 @@ Status HixlTransferExecutor::RegisterRegion(uintptr_t address, size_t size, int3
         it->second.handles.emplace_back(device, handle);
     }
     complete = true;
-    if (!options_.client) {
-        registrationEpoch_.fetch_add(1, std::memory_order_release);
+    if (!options_.client || options_.mode == HixlMode::RoceDirect) {
+        registrationEpoch_.store(epoch + 1, std::memory_order_release);
     }
     return Status::OK();
 }
@@ -297,8 +328,8 @@ Status HixlTransferExecutor::AllocateHostArena(int32_t arenaDevice, size_t bytes
 Status HixlTransferExecutor::RegisterMemory(void *address, size_t bytes)
 {
     std::unique_lock<std::shared_timed_mutex> lock(lifecycle_);
-    CHECK_FAIL_RETURN_STATUS(ready_ && !quarantined_, K_NOT_READY, "HIXL registration unavailable");
-    if ((options_.client && options_.mode == HixlMode::FabricMem)
+    CHECK_FAIL_RETURN_STATUS(ready_ && !quarantined_ && !rebuildPending_, K_NOT_READY, "HIXL registration unavailable");
+    if ((options_.client && !UsesRegisteredDeviceMemory(options_.mode))
         || (!options_.client && options_.mode == HixlMode::BufferPool)) {
         return Status::OK();
     }
@@ -306,10 +337,21 @@ Status HixlTransferExecutor::RegisterMemory(void *address, size_t bytes)
     return RegisterRegion(reinterpret_cast<uintptr_t>(address), bytes, options_.devices.front(), nullptr);
 }
 
-Status HixlTransferExecutor::UnregisterMemory(void *address)
+Status HixlTransferExecutor::UnregisterMemories(std::vector<void *> &addresses)
 {
     std::unique_lock<std::shared_timed_mutex> lock(lifecycle_);
-    CHECK_FAIL_RETURN_STATUS(!quarantined_, K_NOT_READY, "HIXL memory retained after uncertain transfer");
+    CHECK_FAIL_RETURN_STATUS(!quarantined_ && !rebuildPending_, K_NOT_READY,
+                             "HIXL memory retained after uncertain transfer");
+    bool disconnect = options_.client && options_.mode == HixlMode::RoceDirect;
+    while (!addresses.empty()) {
+        RETURN_IF_NOT_OK(UnregisterRegion(addresses.back(), disconnect));
+        addresses.pop_back();
+    }
+    return Status::OK();
+}
+
+Status HixlTransferExecutor::UnregisterRegion(void *address, bool &disconnect)
+{
     auto it = regions_.find(reinterpret_cast<uintptr_t>(address));
     if (it == regions_.end()) {
         return Status::OK();
@@ -317,6 +359,14 @@ Status HixlTransferExecutor::UnregisterMemory(void *address)
     if (it->second.references > 1) {
         --it->second.references;
         return Status::OK();
+    }
+    if (disconnect) {
+        auto rc = DisconnectClientLinks();
+        if (rc.IsError()) {
+            quarantined_ = true;
+            return rc;
+        }
+        disconnect = false;
     }
     auto rc = ReleaseRegion(it->first, it->second);
     if (rc.IsError()) {
@@ -327,26 +377,29 @@ Status HixlTransferExecutor::UnregisterMemory(void *address)
     return Status::OK();
 }
 
-Status HixlTransferExecutor::CheckAndConnect(const HixlTransferTask &task,
-                                             std::shared_lock<std::shared_timed_mutex> &lease)
+HixlTransferExecutor::Connection &HixlTransferExecutor::GetConnection(const std::string &endpoint)
 {
-    Connection *connection;
-    {
-        std::lock_guard<std::mutex> lock(connectionsMutex_);
-        auto &slot = connections_[task.endpoint];
-        if (!slot) {
-            slot = std::make_unique<Connection>();
-        }
-        connection = slot.get();
+    std::lock_guard<std::mutex> lock(connectionsMutex_);
+    auto &slot = connections_[endpoint];
+    if (!slot) {
+        slot = std::make_unique<Connection>();
     }
-    lease = std::shared_lock<std::shared_timed_mutex>(connection->mutex, std::defer_lock);
+    return *slot;
+}
+
+Status HixlTransferExecutor::CheckAndConnect(const HixlTransferTask &task, Connection &connection,
+                                            std::shared_lock<std::shared_timed_mutex> &lease)
+{
+    lease = std::shared_lock<std::shared_timed_mutex>(connection.mutex, std::defer_lock);
     // Hold the shared lease through DMA. Reconnecting must wait for transfers on the old channel.
     while (lease.try_lock_until(task.deadline)) {
-        if (connection->connected && connection->registrationEpoch >= task.registrationEpoch) {
+        if (connection.connected && !connection.needsReconnect
+            && SameHixlListener(connection.registrationEpoch, task.registrationEpoch)
+            && connection.registrationEpoch >= task.registrationEpoch && connection.localEpoch == RegistrationEpoch()) {
             return Status::OK();
         }
         lease.unlock();
-        RETURN_IF_NOT_OK(RefreshConnection(task, *connection));
+        RETURN_IF_NOT_OK(RefreshConnection(task, connection));
     }
     RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "HIXL connection wait expired");
 }
@@ -357,14 +410,18 @@ Status HixlTransferExecutor::RefreshConnection(const HixlTransferTask &task, Con
     CHECK_FAIL_RETURN_STATUS(refresh.try_lock_until(task.deadline), K_RPC_DEADLINE_EXCEEDED,
                              "HIXL refresh wait expired");
     CHECK_FAIL_RETURN_STATUS(!quarantined_, K_NOT_READY, "HIXL transport quarantined");
-    if (connection.connected && task.registrationEpoch > connection.registrationEpoch) {
+    const auto localEpoch = RegistrationEpoch();
+    if (connection.connected && (connection.needsReconnect
+                                 || !SameHixlListener(connection.registrationEpoch, task.registrationEpoch)
+                                 || task.registrationEpoch > connection.registrationEpoch
+                                 || connection.localEpoch != localEpoch)) {
         // Fabric handles are exchanged on Connect. A lazily allocated tenant arena is invisible on an older channel.
         auto ms = RemainingMs(task.deadline);
         CHECK_FAIL_RETURN_STATUS(ms > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL connection refresh deadline expired");
         uint32_t vendor = 0;
         auto rc = api_.disconnect_engine(engines_.begin()->second, View(task.endpoint), ms, &vendor);
         if (rc != DS_HIXL_OK) {
-            quarantined_ = true;
+            connection.needsReconnect = true;
             return Result(rc, vendor, "disconnect_engine");
         }
         connection.connected = false;
@@ -372,28 +429,54 @@ Status HixlTransferExecutor::RefreshConnection(const HixlTransferTask &task, Con
     if (!connection.connected) {
         auto ms = RemainingMs(task.deadline);
         CHECK_FAIL_RETURN_STATUS(ms > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL connect deadline expired");
+        const int32_t device = options_.devices.front();
+        const auto context = FormatString("op=%s device=%d local=%s remote=%s timeoutMs=%d",
+                                          task.op == HixlOp::Read ? "read" : "write", device, endpoints_.at(device),
+                                          task.endpoint, ms);
+        LOG(INFO) << "HIXL connect begin: " << context;
         uint32_t vendor = 0;
+        const auto start = std::chrono::steady_clock::now();
         auto rc = api_.connect_engine(engines_.begin()->second, View(task.endpoint), ms, &vendor);
-        RETURN_IF_NOT_OK(Result(rc, vendor, "connect_engine"));
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const auto outcome = FormatString("HIXL connect end: %s elapsedMs=%lld result=%d vendor=%u",
+                                          context, static_cast<long long>(elapsedMs), rc, vendor);
+        if (rc != DS_HIXL_OK) {
+            LOG(ERROR) << outcome;
+            return Result(rc, vendor, "connect_engine");
+        }
+        LOG(INFO) << outcome;
         connection.connected = true;
+        connection.needsReconnect = false;
         connection.registrationEpoch = task.registrationEpoch;
+        connection.localEpoch = localEpoch;
     }
     return Status::OK();
 }
 
-bool HixlTransferExecutor::Covers(uintptr_t address, size_t bytes) const
+Status HixlTransferExecutor::DisconnectClientLinks()
 {
-    auto it = regions_.upper_bound(address);
-    if (it == regions_.begin()) {
-        return false;
+    // Caller holds lifecycle_ exclusively; no transfer can use a link being disconnected.
+    RETURN_IF_NOT_OK(bind_(options_.devices.front()));
+    for (auto &[endpoint, conn] : connections_) {
+        if (conn->connected) {
+            uint32_t vendor = 0;
+            auto rc = api_.disconnect_engine(engines_.begin()->second, View(endpoint), DISCONNECT_TIMEOUT_MS, &vendor);
+            if (rc != DS_HIXL_OK) {
+                quarantined_ = true;
+                return Result(rc, vendor, "disconnect_engine");
+            }
+            conn->connected = false;
+        }
     }
-    --it;
-    auto offset = address - it->first;
-    return offset <= it->second.bytes && bytes <= it->second.bytes - offset;
+    return Status::OK();
 }
 
 HixlTransferResult HixlTransferExecutor::TransferSync(const HixlTransferTask &task)
 {
+    std::shared_lock<std::shared_timed_mutex> connectionLease;
+    auto &connection = GetConnection(task.endpoint);
+    RETURN_IF_NOT_OK(CheckAndConnect(task, connection, connectionLease));
     auto remaining = RemainingMs(task.deadline);
     CHECK_FAIL_RETURN_STATUS(remaining > 0, K_RPC_DEADLINE_EXCEEDED, "HIXL transfer deadline expired");
     CHECK_FAIL_RETURN_STATUS(!quarantined_, K_NOT_READY, "HIXL transport quarantined");
@@ -410,8 +493,20 @@ HixlTransferResult HixlTransferExecutor::TransferSync(const HixlTransferTask &ta
         rc = api_.transfer_sync(engines_.begin()->second, &request, &vendor);
     }
     if (rc != DS_HIXL_OK) {
-        quarantined_ = true;
         METRIC_INC(read ? KvMetricId::HIXL_RH2D_READ_ERROR_TOTAL : KvMetricId::HIXL_D2RH_WRITE_ERROR_TOTAL);
+        if (rc == DS_HIXL_NOT_CONNECTED) {
+            connection.needsReconnect = true;
+            return Result(rc, vendor, "transfer_sync: peer link unavailable");
+        }
+        // The plugin rejects malformed requests before calling the vendor (vendor status remains SUCCESS).
+        if (rc == DS_HIXL_INVALID_ARGUMENT && vendor == 0) {
+            return Result(rc, vendor, "transfer_sync");
+        }
+        if (rc == DS_HIXL_INVALID_ARGUMENT && UsesRegisteredDeviceMemory(options_.mode)) {
+            rebuildPending_ = true;
+            return { Result(rc, vendor, "transfer_sync"), false };
+        }
+        quarantined_ = true;
     } else {
         uint64_t bytes = 0;
         for (const auto &seg : task.segments) {
@@ -422,58 +517,30 @@ HixlTransferResult HixlTransferExecutor::TransferSync(const HixlTransferTask &ta
     return { Result(rc, vendor, "transfer_sync"), rc == DS_HIXL_OK };
 }
 
-HixlTransferResult HixlTransferExecutor::TransferBufferPool(const HixlTransferTask &task)
+// Caller holds lifecycle_ exclusively. A vendor parameter error is not proof that no DMA was issued.
+// Fence the engine before reusing the session; replay only caller-owned, still-live registrations.
+Status HixlTransferExecutor::RebuildClientEngine()
 {
-    std::vector<DsHixlRegisterMemoryRequest> missing;
-    for (const auto &seg : task.segments) {
-        if (!Covers(seg.localAddr, seg.length)) {
-            CHECK_FAIL_RETURN_STATUS(task.op == HixlOp::Read, K_INVALID,
-                                     "HIXL write requires registered device memory");
-            if (std::any_of(missing.begin(), missing.end(), [&](const auto &region) {
-                    return seg.localAddr >= region.address && seg.length <= region.length
-                           && seg.localAddr - region.address <= region.length - seg.length;
-                })) {
-                continue;
-            }
-            CHECK_FAIL_RETURN_STATUS(missing.size() < MAX_DEVICE_REGISTRATIONS - regions_.size(),
-                                     K_OUT_OF_MEMORY, "HIXL temporary registration budget exhausted");
-            missing.push_back({ seg.localAddr, seg.length, DS_HIXL_MEMORY_DEVICE });
-        }
-    }
-    if (missing.empty()) {
-        return TransferSync(task);
-    }
-    std::unique_lock<std::timed_mutex> lock(temporaryRegistrations_, std::defer_lock);
-    CHECK_FAIL_RETURN_STATUS(lock.try_lock_until(task.deadline), K_RPC_DEADLINE_EXCEEDED,
-                             "HIXL registration wait expired");
-    CHECK_FAIL_RETURN_STATUS(!quarantined_, K_NOT_READY, "HIXL transport quarantined");
-    auto engine = engines_.begin()->second;
-    std::vector<DsHixlMemHandle> handles;
-    handles.reserve(missing.size());
-    uint32_t vendor = 0;
-    HixlTransferResult transfer{ Status::OK() };
-    for (const auto &region : missing) {
+    const auto device = options_.devices.front();
+    RETURN_IF_NOT_OK(bind_(device));
+    LOG_IF_ERROR(DisconnectClientLinks(), "Disconnect failed; fencing rejected transfer by finalizing the engine");
+    auto engine = engines_.at(device);
+    RETURN_IF_NOT_OK(Result(api_.finalize_engine(engine), 0, "finalize rejected transfer"));
+    RETURN_IF_NOT_OK(Result(api_.destroy_engine(engine), 0, "destroy rejected transfer engine"));
+    engines_.clear();
+    endpoints_.clear();
+    connections_.clear();
+    RETURN_IF_NOT_OK(InitEngine(device));
+    for (auto &[base, region] : regions_) {
+        DsHixlRegisterMemoryRequest req{ base, region.bytes, DS_HIXL_MEMORY_DEVICE };
         DsHixlMemHandle handle = nullptr;
-        auto rc = api_.register_memory(engine, &region, &handle, &vendor);
-        transfer.status = Result(rc, vendor, "temporary register_memory");
-        if (transfer.status.IsError()) {
-            break;
-        }
-        handles.push_back(handle);
+        uint32_t vendor = 0;
+        auto rc = api_.register_memory(engines_.at(device), &req, &handle, &vendor);
+        RETURN_IF_NOT_OK(Result(rc, vendor, "restore device registration"));
+        region.handles.front().second = handle;
     }
-    if (transfer.status.IsOk()) {
-        transfer = TransferSync(task);
-    }
-    if (!quarantined_) {
-        for (auto handle : handles) {
-            auto rc = api_.deregister_memory(engine, handle, &vendor);
-            if (rc != DS_HIXL_OK) {
-                quarantined_ = true;
-                return Result(rc, vendor, "temporary deregister_memory");
-            }
-        }
-    }
-    return transfer;
+    quarantined_ = false;
+    return Status::OK();
 }
 
 HixlTransferResult HixlTransferExecutor::Execute(const HixlTransferTask &task)
@@ -481,7 +548,8 @@ HixlTransferResult HixlTransferExecutor::Execute(const HixlTransferTask &task)
     std::shared_lock<std::shared_timed_mutex> lock(lifecycle_, std::defer_lock);
     CHECK_FAIL_RETURN_STATUS(lock.try_lock_until(task.deadline) && RemainingMs(task.deadline) > 0,
                              K_RPC_DEADLINE_EXCEEDED, "HIXL task deadline expired");
-    CHECK_FAIL_RETURN_STATUS(ready_ && options_.client && !quarantined_, K_NOT_READY, "HIXL engine unavailable");
+    CHECK_FAIL_RETURN_STATUS(ready_ && options_.client && !quarantined_ && !rebuildPending_, K_NOT_READY,
+                             "HIXL engine unavailable");
     CHECK_FAIL_RETURN_STATUS(!task.endpoint.empty() && !task.segments.empty() && task.segments.size() <= UINT32_MAX,
                              K_INVALID, "Invalid HIXL endpoint batch");
     for (auto &seg : task.segments) {
@@ -489,9 +557,45 @@ HixlTransferResult HixlTransferExecutor::Execute(const HixlTransferTask &task)
                                  K_INVALID, "Invalid HIXL descriptor");
     }
     RETURN_IF_NOT_OK(bind_(options_.devices.front()));
-    std::shared_lock<std::shared_timed_mutex> connectionLease;
-    RETURN_IF_NOT_OK(CheckAndConnect(task, connectionLease));
-    return options_.mode == HixlMode::FabricMem ? TransferSync(task) : TransferBufferPool(task);
+    auto result = TransferSync(task);
+    const bool rejected = result.status.GetCode() == K_INVALID && !result.safeToRelease;
+    if ((!rejected && !quarantined_) || !UsesRegisteredDeviceMemory(options_.mode)) {
+        return result;
+    }
+    lock.unlock();
+    std::unique_lock<std::shared_timed_mutex> drain(lifecycle_);
+    if (rejected && rebuildPending_ && !quarantined_) {
+        ready_ = false;
+        auto rc = RebuildClientEngine();
+        if (rc.IsError()) {
+            quarantined_ = true;
+            LOG(ERROR) << result.status << "; cannot recover HiXL after rejected transfer: " << rc;
+            result.status = rc;
+        } else {
+            ready_ = true;
+        }
+        rebuildPending_ = false;
+    }
+    if (!quarantined_) {
+        result.safeToRelease = true;
+        return result;
+    }
+    // All vendor calls have left the shared lease. Close the client engine before releasing caller-owned HBM.
+    if (ready_) {
+        LOG_IF_ERROR(DisconnectClientLinks(), "Failed to disconnect quarantined HiXL links before finalization");
+        auto &engine = engines_.at(options_.devices.front());
+        auto fenced = Result(api_.finalize_engine(engine), 0, "finalize after uncertain DMA");
+        if (fenced.IsError()) {
+            LOG(ERROR) << result.status << "; cannot confirm HBM quiescence: " << fenced;
+            result.status = fenced;
+        } else {
+            ready_ = false;
+            LOG_IF_ERROR(Result(api_.destroy_engine(engine), 0, "destroy fenced engine"),
+                         "Failed to release finalized HiXL engine");
+            engine = nullptr;
+        }
+    }
+    return result;
 }
 
 Status HixlTransferExecutor::Shutdown()
@@ -501,21 +605,12 @@ Status HixlTransferExecutor::Shutdown()
     CHECK_FAIL_RETURN_STATUS(!quarantined_, K_NOT_READY,
                              "HIXL cleanup unsafe after uncertain transfer; restart required");
     if (!connections_.empty()) {
-        RETURN_IF_NOT_OK(bind_(options_.devices.front()));
-        for (auto &[endpoint, conn] : connections_) {
-            if (conn->connected) {
-                uint32_t vendor = 0;
-                auto rc =
-                    api_.disconnect_engine(engines_.begin()->second, View(endpoint), DISCONNECT_TIMEOUT_MS, &vendor);
-                RETURN_IF_NOT_OK(Result(rc, vendor, "disconnect_engine"));
-                conn->connected = false;
-            }
-        }
+        RETURN_IF_NOT_OK(DisconnectClientLinks());
         connections_.clear();
     }
     for (auto it = regions_.begin(); it != regions_.end();) {
         // The allocator returns its arena explicitly after shutting down object services.
-        if (it->second.ownsBacking) {
+        if (it->second.ownsBacking || (!options_.client && options_.mode == HixlMode::RoceDirect)) {
             ++it;
         } else {
             RETURN_IF_NOT_OK(ReleaseRegion(it->first, it->second));

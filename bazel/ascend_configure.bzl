@@ -135,6 +135,8 @@ def _ascend_configure_impl(repository_ctx):
             "-Wl,--as-needed",
         ])
         hixl_defines.append("ASCEND_HIXL_AVAILABLE")
+        if _hixl_version_at_least(hixl_version, [9, 1, 0]):
+            hixl_defines.append("ASCEND_HIXL_CS_AVAILABLE")
         hixl_deps.append(":hixl_plugin_sha256_header")
         hixl_plugin_targets.append("//src/datasystem/common/rdma/npu/plugin:libds_hixl_plugin.so")
         adxl = repository_ctx.path(root + "/include/adxl/adxl_engine.h")

@@ -179,6 +179,78 @@ protected:
     AllocatorConfig config_;
 };
 
+TEST_F(AllocatorTest, GetArenaInfoSnapshotsOnlyExistingTenantMappings)
+{
+    DS_ASSERT_OK(Init(64 * 1024 * 1024));
+    auto *allocator = memory::Allocator::Instance();
+    const memory::ArenaGroupKey key{ "tenant-a", memory::CacheType::MEMORY };
+    std::vector<std::pair<void *, uint64_t>> ranges;
+    EXPECT_TRUE(allocator->GetArenaInfo(key, ranges).IsError());
+    std::shared_ptr<ArenaGroup> group;
+    DS_ASSERT_OK(CreateArenaGroup(MaxSize(), group, key.tenantId));
+    DS_ASSERT_OK(allocator->GetArenaInfo(key, ranges));
+    const auto fds = group->GetAllFds();
+    ASSERT_FALSE(fds.empty());
+    ASSERT_EQ(ranges.size(), fds.size());
+    for (int fd : fds) {
+        std::pair<void *, uint64_t> mapping;
+        DS_ASSERT_OK(group->FdToPointer(fd, mapping));
+        EXPECT_NE(std::find(ranges.begin(), ranges.end(), mapping), ranges.end());
+    }
+    EXPECT_TRUE(allocator->GetArenaInfo({ "tenant-b", key.type }, ranges).IsError());
+    EXPECT_TRUE(ranges.empty());
+}
+
+TEST_F(AllocatorTest, RoceDefaultArenaRemainsStableUntilShutdown)
+{
+    const auto arenaCount = FLAGS_arena_per_tenant;
+    Raii restore([&] { FLAGS_arena_per_tenant = arenaCount; });
+    FLAGS_arena_per_tenant = 1;
+    auto *allocator = memory::Allocator::Instance();
+    constexpr uint64_t capacity = 64ULL * 1024 * 1024;
+    DS_ASSERT_OK(allocator->Init(capacity, false, true, 5000, 100, 100, std::nullopt, true));
+    const memory::ArenaGroupKey key{ DEFAULT_TENANT_ID, memory::CacheType::MEMORY };
+    ShmUnit lease;
+    DS_ASSERT_OK(AllocateMemory(lease, 1));
+    std::vector<std::pair<void *, uint64_t>> initial, current;
+    DS_ASSERT_OK(allocator->GetArenaInfo(key, initial));
+    ASSERT_EQ(initial.size(), 1u);
+    EXPECT_EQ(initial.front().second, capacity);
+    EXPECT_EQ(initial.front().second, lease.GetMmapSize());
+    ShmUnit unit;
+    DS_ASSERT_OK(AllocateMemory(unit, 1024));
+    DS_ASSERT_OK(FreeMemory(unit));
+    DS_ASSERT_OK(allocator->DestroyArenaGroup(key));  // Idle reclamation must not invalidate registration.
+    DS_ASSERT_OK(allocator->GetArenaInfo(key, current));
+    EXPECT_EQ(initial, current);
+    DS_ASSERT_OK(FreeMemory(lease));
+    DS_ASSERT_OK(allocator->DestroyArenaGroup(key));
+    EXPECT_TRUE(allocator->GetArenaInfo(key, current).IsError());
+}
+
+TEST_F(AllocatorTest, HixlFlagsDoNotRestrictOrdinaryTenantArenaCreation)
+{
+    const auto devices = FLAGS_ascend_device_ids;
+    const auto mode = FLAGS_ascend_transfer_type;
+    Raii restore([&] {
+        FLAGS_ascend_device_ids = devices;
+        FLAGS_ascend_transfer_type = mode;
+    });
+    FLAGS_ascend_device_ids = "0";
+    DS_ASSERT_OK(Init(64 * 1024 * 1024));
+    std::shared_ptr<ArenaGroup> group;
+    for (const char *type : { "ROCE", "HccsFabricMem", "HccsBufferPool" }) {
+        FLAGS_ascend_transfer_type = type;
+        SCOPED_TRACE(type);
+        DS_ASSERT_OK(CreateArenaGroup(MaxSize(), group, std::string(type) + "-explicit"));
+        ShmUnit named;
+        DS_ASSERT_OK(AllocateMemory(named, 32, std::string(type) + "-lazy"));
+    }
+    DS_ASSERT_OK(CreateArenaGroup(MaxSize(), group, DEFAULT_TENANT_ID));
+    FLAGS_ascend_device_ids.clear();
+    DS_ASSERT_OK(CreateArenaGroup(MaxSize(), group, "named"));
+}
+
 static bool IsGoodAllocate(const std::pair<void *, uint64_t> &addr1, const std::pair<void *, uint64_t> &addr2)
 {
     auto pHead1 = reinterpret_cast<uintptr_t>(addr1.first);
