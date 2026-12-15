@@ -3,7 +3,7 @@ yr.datasystem.hetero_client.HeteroClient
 
 .. py:class:: yr.datasystem.hetero_client.HeteroClient(host="", port=0, connect_timeout_ms=9000, token="", client_public_key="", client_private_key="", server_public_key="", access_key="", secret_key="", tenant_id="", req_timeout_ms=0, *, enable_local_cache=True, data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE, service_discovery=None)
 
-    异构对象客户端。Ascend 传输类型由 ``DS_ASCEND_TRANSFER_TYPE`` 指定，初始化不要求已绑定 NPU。
+    异构对象客户端。注册时从绑定的 Worker 获取 Ascend 传输类型和对应的 HIXL 配置，初始化不要求已绑定 NPU。
 
     参数：
         - **host** (str) - 数据系统 Worker 的主机 IP 地址。传入 ``service_discovery`` 时可省略，默认为 ``""`` 。
@@ -54,7 +54,7 @@ yr.datasystem.hetero_client.HeteroClient
        * - :doc:`mget_h2d_from_multi_buffers <yr.datasystem.hetero_client.HeteroClient.mget_h2d_from_multi_buffers>`
          - 通过二维地址和大小列表将 host 对象直接写入多个 device buffer。
        * - :doc:`pre_register_device_memory <yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory>`
-         - 为 HCCS 传输预注册设备内存，包括写入源内存和读回目标内存。
+         - 为 HccsBufferPool 预注册显存，其他有效传输模式跳过注册。
        * - :doc:`mset_d2h <yr.datasystem.hetero_client.HeteroClient.mset_d2h>`
          - 将 device 的数据写入到 host 中。
        * - :doc:`mset_d2h_from_multi_buffers <yr.datasystem.hetero_client.HeteroClient.mset_d2h_from_multi_buffers>`

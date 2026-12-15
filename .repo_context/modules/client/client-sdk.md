@@ -688,9 +688,12 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   a bound SHM channel establishes locality for either same-node policy, including FabricMem (still HiXL I/O).
   HCCS writes retain membership and connection filters but ignore UB port isolation. MultiPublish keeps original
   request indexes through NX skips and retries so each key retains its own blob sizes.
-  Asynchronous writes use the bound Worker. SDK constructors have no device-transfer enable switch. SDK init parses `DS_ASCEND_TRANSFER_TYPE`
-  without binding an NPU; device I/O checks the requested type against the bound Worker's effective type
-  from registration, including after reconnect. An unspecified type can use RoCE on an NPU when advertised.
+  Asynchronous writes use the bound Worker. HeteroClient builds its Ascend options from the first bound Worker
+  registration before heartbeat startup, without binding an NPU. Missing HCCS mode parameters fail initialization.
+  Re-registration compares the effective type, active mode parameter and HIXL CS setting against that snapshot and publishes
+  `INVALID` for device I/O while they differ. Non-NPU clients ignore advertised RoCE. Host clients do not initialize HIXL.
+  `PreRegisterDeviceMemory` validates ranges, connection and effective mode before accessing ACL. Only BufferPool
+  registers memory; local copy, RoCE and FabricMem log the skip and succeed without binding a device.
   `GetWithTransport` dispatches both HCCS read APIs in `hixl_device_client.cpp`. For `PREFERRED_META_OWNER`,
   `RouteGetWithHixlTransport` groups keys using one ring snapshot and issues one concurrent Get per group.
   Both same-node policies use `BondGetWithHixlTransport`, which sends the whole batch to the bound Worker without

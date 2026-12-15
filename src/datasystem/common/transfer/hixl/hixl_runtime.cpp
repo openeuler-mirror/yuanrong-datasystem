@@ -89,42 +89,42 @@ Status ClientPhysicalDevice(int32_t logicalDevice, int32_t &physicalDevice)
 #endif
 }
 
-Status ResolveDeviceTransfer(AscendTransferType requested, AscendTransferType workerType, bool usesNpu,
-                             int32_t device, AscendTransferType &active)
+Status ResolveDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device, AscendTransferType &active)
 {
     active = AscendTransferType::NONE;
-    if (requested == AscendTransferType::NONE && (workerType == AscendTransferType::NONE
-                                                  || (!usesNpu && workerType == AscendTransferType::ROCE))) {
+    if (workerType == AscendTransferType::NONE || (!usesNpu && workerType == AscendTransferType::ROCE)) {
         return Status::OK();
     }
-    const auto type = requested == AscendTransferType::NONE ? AscendTransferType::ROCE : requested;
-    CHECK_FAIL_RETURN_STATUS(type != AscendTransferType::INVALID && type == workerType, K_NOT_SUPPORTED,
-                             FormatString("Ascend transfer type mismatch: client=%s, worker=%s",
-                                          AscendTransferName(type), AscendTransferName(workerType)));
+    CHECK_FAIL_RETURN_STATUS(workerType != AscendTransferType::INVALID, K_NOT_SUPPORTED,
+                             "Bound worker Ascend configuration changed; reinitialize the client");
     CHECK_FAIL_RETURN_STATUS(usesNpu, K_NOT_SUPPORTED, "Configured Ascend transfer requires an available NPU backend");
     CHECK_FAIL_RETURN_STATUS(device >= 0, K_INVALID, "Ascend device operation requires a valid logical NPU ID");
-    active = type;
+    active = workerType;
     return Status::OK();
 }
 
-Status ReadClientAscendConfig(AscendTransferType &requested, std::optional<HixlOptions> &options)
+Status BuildClientHixlOptions(const AscendTransferConfig &config, std::optional<HixlOptions> &options)
 {
     options.reset();
-    const auto *env = std::getenv("DS_ASCEND_TRANSFER_TYPE");
-    requested = env == nullptr ? AscendTransferType::NONE : ParseAscendTransferType(env);
-    CHECK_FAIL_RETURN_STATUS(requested != AscendTransferType::INVALID, K_INVALID,
-                             "DS_ASCEND_TRANSFER_TYPE must be ROCE, HccsFabricMem or HccsBufferPool");
-    if (!UsesHixl(requested)) {
+    CHECK_FAIL_RETURN_STATUS(config.type != AscendTransferType::INVALID, K_NOT_SUPPORTED,
+                             "Worker advertised an unknown Ascend transfer type");
+    if (!UsesHixl(config.type)) {
         return Status::OK();
     }
-    HixlOptions value{ MemoryMode(requested), true, {}, std::string(Env("DS_HIXL_D2RH_LOCAL_IP")), {} };
+    HixlOptions value{ MemoryMode(config.type), true, {}, std::string(Env("DS_HIXL_D2RH_LOCAL_IP")), {} };
     if (value.mode == HixlMode::BufferPool) {
-        value.bufferPool = Env("DS_ASCEND_HCCS_BUFFER_POOL");
-        RETURN_IF_NOT_OK(ValidateAscendBufferPool(value.bufferPool));
+        CHECK_FAIL_RETURN_STATUS(!config.bufferPool.empty(), K_NOT_SUPPORTED,
+                                 "Worker did not advertise ascend_hccs_buffer_pool; upgrade the worker");
+        RETURN_IF_NOT_OK(ValidateAscendBufferPool(config.bufferPool));
+        value.bufferPool = config.bufferPool;
     } else {
-        value.aicpuUnfold = GetBoolFromEnv("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD", value.aicpuUnfold);
+        CHECK_FAIL_RETURN_STATUS(config.aicpuUnfold.has_value(), K_NOT_SUPPORTED,
+                                 "Worker did not advertise hixl_fabric_mem_enable_aicpu_unfold; upgrade the worker");
+        value.aicpuUnfold = *config.aicpuUnfold;
     }
-    value.csEnable = GetBoolFromEnv("DS_HIXL_CS_ENABLE", false);
+    CHECK_FAIL_RETURN_STATUS(config.csEnable.has_value(), K_NOT_SUPPORTED,
+                             "Worker did not advertise hixl_cs_enable; upgrade the worker");
+    value.csEnable = *config.csEnable;
     value.threads = std::clamp(GetInt32FromEnv("DS_HIXL_TRANSFER_THREAD_NUM", DEFAULT_THREADS), 1, MAX_THREADS);
     options = std::move(value);
     return Status::OK();
@@ -135,10 +135,8 @@ Status AcquireClientHixl(HixlOptions options, int32_t device, std::shared_ptr<Hi
     std::lock_guard<std::mutex> lock(initMutex);
     if (client) {
         CHECK_FAIL_RETURN_STATUS(!client->transport.IsQuarantined(), K_NOT_READY, "HIXL SDK requires process restart");
-        CHECK_FAIL_RETURN_STATUS(client->options.devices.front() == device && client->options.localIp == options.localIp
-                                     && client->options.mode == options.mode
-                                     && client->options.bufferPool == options.bufferPool,
-                                 K_INVALID, "A HIXL client process must use one memory mode, local IP and device");
+        CHECK_FAIL_RETURN_STATUS(client->CanReuseForClient(options, device), K_INVALID,
+                                 "HIXL clients in one process must share mode, pool, AICPU, CS, IP and device");
         session = client;
         return Status::OK();
     }

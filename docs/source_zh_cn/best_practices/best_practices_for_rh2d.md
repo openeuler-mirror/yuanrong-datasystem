@@ -10,18 +10,18 @@ openYuanrong datasystem 支持 RH2D over P2P-Transfer RoCE（RDMA over Converged
 | --- | --- | --- |
 | 适用环境 | 配置并打通 RoCE 网络的 Ascend 节点 | HIXL 可用且 HCCS 或 RoCE 可达的 Atlas A2/A3 环境 |
 | Worker 传输类型 | `--ascend_transfer_type ROCE`，默认值 | `--ascend_transfer_type HccsFabricMem` 或 `HccsBufferPool` |
-| Client 传输类型 | `DS_ASCEND_TRANSFER_TYPE=ROCE` | `DS_ASCEND_TRANSFER_TYPE=HccsFabricMem` 或 `HccsBufferPool` |
+| Client 传输类型 | 从绑定 Worker 获取，使用 NPU 时启用 | 从绑定 Worker 获取传输类型和对应的 HIXL 参数 |
 | Worker Host内存 | 注册到 NPU，需要锁页 | BufferPool 不注册业务 Host 内存；FabricMem 预分配 Host arena，默认共享注册，也可只向分配设备的 engine 注册 |
 | 传输后端及依赖 | P2P-Transfer及RoCE运行环境 | HIXL及HCCS/RoCE运行环境；需要CANN HIXL头文件、`libcann_hixl.so`、`libmetadef.so` |
 
 使用时需满足以下约束：
 
-1. 两端的传输类型区分大小写，必须匹配。只有 `HccsBufferPool` 读取池规格。`HCCL_INTRA_ROCE_ENABLE` 只影响 HIXL 自身的网络协议。
-2. 启动 Worker、初始化 SDK 前设置类型。SDK 可在绑定 NPU 前初始化，首次设备操作才使用设备 ID。类型不匹配或所需设备、依赖不可用时返回错误，不自动改用其他传输后端。
+1. 传输类型区分大小写。参与同一组 HCCS 读写的 Worker 必须配置相同的传输类型和对应参数。`HCCL_INTRA_ROCE_ENABLE` 只影响 HIXL 自身的网络协议。
+2. 在 Worker 启动时设置类型。SDK 注册时获取配置，可在绑定 NPU 前初始化，首次设备操作才使用设备 ID。所需设备、依赖不可用时返回错误，不自动改用其他传输后端。
 3. Client 进程仅使用一个 NPU device id。Worker 可配置多个 device id，每个 device 初始化一个 HIXL engine。
 4. HCCS 场景要求构建产物包含 HIXL 支持，且使用的 `cann_hixl` 需支持 `comm_resource_config.listen_port`。构建时未发现 HIXL 头文件、`libcann_hixl.so` 或 `libmetadef.so`，将无法使用 `HCCS` 链路。
 5. HCCS 下，HeteroClient 同步 `MSetD2H` 按 `data_placement_policy` 为每个 key 选 Worker，同一次调用可以同时写入本机和异机。默认策略优先本机；选择 `PREFERRED_META_OWNER` 可让数据与元数据优先同址，使后续读取少一次 Worker 间回源。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
-6. `HccsBufferPool`：在 Worker 的 `--ascend_hccs_buffer_pool` 与 Client 的 `DS_ASCEND_HCCS_BUFFER_POOL` 设置匹配的正数规格（如 `4:8`）。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HIXL；走 HIXL 写的源显存需预注册，读的目标显存可临时注册。
+6. `HccsBufferPool`：仅在 Worker 设置 `--ascend_hccs_buffer_pool`，例如 `4:8`。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HIXL；走 HIXL 写的源显存需预注册，读的目标显存可临时注册。
 7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 只注册到分配它的 engine，也可配置为注册到所有 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
 8. 需要 HIXL 搬运的对象（FabricMem 全部对象、BufferPool 不走共享内存的对象）按目标 **engine endpoint** 合批，各调用一次 `TransferSync`。一次读可同时包含同机与跨机数据。`DS_HIXL_TRANSFER_THREAD_NUM` 控制 HIXL 并发线程数（默认 16，范围 1–64）。写入确认后才发布；设备完成状态不确定时停止请求、保留内存并重启 SDK，不能直接重写。
 9. 两种 HIXL 模式都要求 Worker 配置非空、无重复的 NPU 设备列表。设备或插件不可用时 Worker 不会报告就绪。
@@ -201,17 +201,16 @@ dscli start \
     --hixl_cs_enable false
 ```
 
-使用两卡 FabricMem 时，Worker 和 Client 分别配置：
+使用两卡 FabricMem 时，配置 Worker：
 
 ```bash
 dscli start -w --worker_address "${node_address}" --coordinator_address "${coordinator_address}" \
     --ascend_device_ids "0,1" --ascend_transfer_type HccsFabricMem --shared_memory_size_mb 2048
-export DS_ASCEND_TRANSFER_TYPE=HccsFabricMem
 ```
 
 默认按归属卡注册：一次批量读写可以使用同一 Worker 的两个 engine，每个对象走分配其内存的 engine。Client 无需配置注册策略。
 升级时先暂停 HIXL 写入，配套升级 SDK 和 Worker 后再恢复。若要保留所有 engine 共享注册的行为，启动 Worker 时显式设置 `--ascend_fabric_mem_register_owner_only=false`。
-FabricMem 的 AICPU unfold 也默认启用。若此前通过环境变量在 Worker 关闭它，升级时改用 `--hixl_fabric_mem_enable_aicpu_unfold=false`；Client 仍使用环境变量。
+FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 `--hixl_fabric_mem_enable_aicpu_unfold=false`，Client 同步采用该值。
 
 Worker 参数说明：
 
@@ -224,9 +223,9 @@ Worker 参数说明：
 | `ascend_device_ids` | 空 | 多个逻辑设备 ID 使用逗号分隔，例如 `0,1,2,3,4,5,6,7`。空列表不启用 ROCE；两种 HCCS 模式均要求非空 |
 | `ascend_transfer_type` | `ROCE` | 支持 `ROCE`、`HccsFabricMem`、`HccsBufferPool`，区分大小写 |
 | `ascend_fabric_mem_register_owner_only` | `true` | 仅 `HccsFabricMem` 生效。`true` 只向每块 arena 的归属设备注册；`false` 注册到所有 engine |
-| `hixl_fabric_mem_enable_aicpu_unfold` | `true` | 仅 `HccsFabricMem` 生效。设为 `false` 关闭 Worker engine 的 AICPU unfold；不受客户端环境变量影响 |
+| `hixl_fabric_mem_enable_aicpu_unfold` | `true` | 仅 `HccsFabricMem` 生效。设为 `false` 关闭 Worker 和 Client engine 的 AICPU unfold |
 | `ascend_hccs_buffer_pool` | `0:0` | `0:0` 与空均表示未配置池。仅 `HccsBufferPool` 必填：两个正整数 `<count>:<size>`，例如 `4:8` |
-| `hixl_cs_enable` | `False` | 是否由 Worker 通过 HIXL `LocalCommRes` version 1.3 启用 HIXL CS；仅 HCCS 链路使用。启用后支持同节点跨进程、同 NPU 卡建链，并利用 CS 针对小数据传输的专项优化降低通信时延 |
+| `hixl_cs_enable` | `false` | 在 `HccsBufferPool` 和 `HccsFabricMem` 模式下，Worker 和 Client 是否通过 HIXL `LocalCommRes` version 1.3 启用 HIXL CS。Client 注册时自动获取该设置。 |
 
 
 :::
@@ -236,27 +235,18 @@ Worker 参数说明：
 ### Client配置
 
 Client 无需在 Python 或 C++ 构造函数中传启用参数。设备读写使用本次 `DeviceBlobList` 的 NPU ID，预注册使用当前绑定的 NPU。Worker 在注册响应中声明实际启用的类型；请配套升级 SDK 和 Worker。C++ 应用须使用新头文件重新编译；Python 的 `enable_local_cache` 和 `data_placement_policy` 按关键字传入。
-升级前请停流并保存旧清单：移除 `enable_remote_h2d` / `enableRemoteH2D` 和 `DS_ENABLE_REMOTE_H2D`。Worker 将 `remote_h2d_device_ids`、`remote_h2d_link_type` 换成 `ascend_device_ids`、`ascend_transfer_type`；Client 将 `DS_RH2D_LINK_TYPE` 换成 `DS_ASCEND_TRANSFER_TYPE`。
-旧 HCCS 正数池改用 `HccsBufferPool` 和两端的新池参数，不要混用新旧配置。回滚时一并恢复旧应用、SDK、Worker 和清单后再放流。
+升级前请停流并保存旧清单：移除 `enable_remote_h2d` / `enableRemoteH2D` 和 `DS_ENABLE_REMOTE_H2D`。Worker 将 `remote_h2d_device_ids`、`remote_h2d_link_type` 换成 `ascend_device_ids`、`ascend_transfer_type`。旧 HCCS 正数池改用 `HccsBufferPool` 和 Worker 的 `ascend_hccs_buffer_pool`。
 
-Client 未指定类型时，在实际使用 NPU 且 Worker 已启用 RoCE 时自动使用 RoCE；没有配置设备的 Worker 保留普通拷贝路径。使用 HIXL 中转池时在启动进程前设置：
+先升级 Worker，再升级 SDK。旧 SDK 仍需原配置；新版 HeteroClient 不再读取 `DS_ASCEND_TRANSFER_TYPE`、`DS_ASCEND_HCCS_BUFFER_POOL`、`DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD`、`DS_HIXL_CS_ENABLE`。旧 Worker 如果声明 HCCS 类型但未下发对应模式的参数或 CS 开关，新版 HeteroClient 初始化会失败。回滚时一并恢复旧应用、SDK、Worker 和清单后再放流。
 
-```bash
-export DS_ASCEND_TRANSFER_TYPE=HccsBufferPool
-export DS_ASCEND_HCCS_BUFFER_POOL=4:8
-export DS_HIXL_CS_ENABLE=0
-```
+Worker 未配置设备时保留普通拷贝；启用 RoCE 时，Client 使用 NPU 才启用 RoCE。重连后若传输类型、HIXL CS 开关、池规格或 FabricMem 的 AICPU 设置与首次注册不一致，设备传输会报错。请恢复原配置，或停止传输并重建 Client。同进程共享 HIXL 引擎的 Client 必须采用一致的配置。
 
 如果使用 HIXL RoCE，请在两端进程启动前设置 `HCCL_INTRA_ROCE_ENABLE=1`，并确保 RoCE 网络可达。该变量不改变选定的 FabricMem 或 BufferPool 内存模式。
 
-如果使用 HIXL CS RoCE，请在 Worker 设置 `--hixl_cs_enable=true`，并在 Client 设置 `DS_HIXL_CS_ENABLE=1`，同时保持两端 `HCCL_INTRA_ROCE_ENABLE=1`。HIXL 会根据各进程本地配置选择通信 Engine，因此 Worker 和 Client 的 CS 配置必须一致。CS RoCE 除了支持普通同节点通信无法覆盖的“跨进程、同 NPU 卡”场景，还针对小数据传输进行了专项优化，可降低通信时延。
+如果使用 HIXL CS RoCE，请在 Worker 设置 `--hixl_cs_enable=true`，Client 自动采用该设置。两端仍需设置 `HCCL_INTRA_ROCE_ENABLE=1`。CS RoCE 支持同节点跨进程、同 NPU 卡建链，还针对小数据传输进行了专项优化，可降低通信时延。
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
-| `DS_ASCEND_TRANSFER_TYPE` | 未设置 | 可指定 `ROCE`、`HccsFabricMem`、`HccsBufferPool`；指定时必须与 Worker 的有效类型一致 |
-| `DS_ASCEND_HCCS_BUFFER_POOL` | 空 | 与 `0:0` 等价，表示未配置池。仅 `HccsBufferPool` 必填，如 `4:8`；与 Worker 配置保持一致 |
-| `DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD` | `true` | 仅 `HccsFabricMem` 生效。控制 Client engine 的 AICPU unfold，设为 `false` 可关闭 |
-| `DS_HIXL_CS_ENABLE` | `0` | 是否通过 HIXL `LocalCommRes` version 1.3 启用 HIXL CS，必须与 Worker 的 `hixl_cs_enable` 一致 |
 | `HCCL_INTRA_ROCE_ENABLE` | 未设置 | HIXL 链路协议开关。未设置时 A2 默认使用 RoCE、A3 默认使用 HCCS，设置为 `1` 时使用 RoCE；数据系统不感知该协议选择，也不会据此改写 buffer-pool 配置，Worker 和 Client 必须一致 |
 
 ## 快速验证
@@ -435,8 +425,8 @@ RH2D over HIXL HCCS 支持在 Client 侧预注册后续 MGetH2D 会写入的 dev
 
 使用该接口时需满足以下约束：
 
-1. 仅 HIXL 支持此接口。`HccsBufferPool` 可预注册显存，`HccsFabricMem` 无需预注册；不适用于 RoCE 或 GPU。
-2. 调用前需完成 ACL 初始化、设置当前 device，并完成 `HeteroClient.init()`；当前 device 应与后续 MGetH2D 的 `DeviceBlobList` 中的 device id 一致。
+1. 应用可在 `HeteroClient.init()` 成功后统一调用此接口，无需自行判断传输模式。只有 `HccsBufferPool` 实际注册显存。普通本地拷贝、`ROCE` 和 `HccsFabricMem` 会记录跳过原因并返回成功；参数、连接或配置异常及实际注册失败仍会报错。
+2. `HccsBufferPool` 模式下，调用前需完成 ACL 初始化、设置当前 device；当前 device 应与后续传输的 `DeviceBlobList` 中的 device id 一致。
 3. 预注册句柄由 Client 管理，并在 `HeteroClient` shutdown 或析构时释放；用户无需在每次 MGetH2D 后手动释放。
 4. 推荐预注册一块或少量大连续 HBM 目标池，再把后续 MGetH2D 的目标 Blob 切分到这些范围内。避免把大量离散小块逐个预注册，以免占满 HIXL MEM_DEVICE 注册预算。
 5. 预注册范围之外的目标 Blob 仍会走临时注册 fallback；长期预注册和临时注册共享同一 HIXL 注册预算，因此混用时应预留足够空间。
@@ -468,8 +458,7 @@ client.mget_h2d(["key"], out_data_blob_list, 60000)
 要单独比较元数据请求时延，可在编译系统测试后运行：
 
 ```bash
-DS_ASCEND_TRANSFER_TYPE=HccsBufferPool DS_ASCEND_HCCS_BUFFER_POOL=4:8 \
-  ./build/tests/st/ds_device_llt --gtest_also_run_disabled_tests \
+./build/tests/st/ds_device_llt --gtest_also_run_disabled_tests \
   --gtest_filter=BoundShmCopyTest.DISABLED_CompareHixlGetMetadataIngress
 ```
 
@@ -554,8 +543,6 @@ vllm-ascend样例命令（调整自`[PATCH] Implement yuanrong backend`内容）
 ```bash
 export PYTHONHASHSEED=0
 export DS_WORKER_ADDR="${WORKER_IP}:31501"
-# 与部署的 Worker 传输类型一致
-export DS_ASCEND_TRANSFER_TYPE=ROCE
 
 python3 -m vllm.entrypoints.openai.api_server \
     --model /xxxxx/Qwen2.5-7B-Instruct \

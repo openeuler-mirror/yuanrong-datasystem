@@ -936,7 +936,7 @@ CMake 与 Bazel 均建立独立插件共享目标，核心目标只能依赖 ABI
 
 ## 5. 对外参数与接口汇总
 
-插件加载不需要额外的开关。Worker 使用 `ascend_transfer_type`，SDK 使用 `DS_ASCEND_TRANSFER_TYPE`；
+插件加载不需要额外的开关。Worker 使用 `ascend_transfer_type`，SDK 在注册时获取生效的传输类型；
 配置和部署示例见 RH2D 最佳实践。
 
 ### 5.1 SDK 初始化参数

@@ -133,6 +133,15 @@ message RegisterClientRspPb {
     string ascend_transfer_type = 34;
     // Token authentication can override the tenant supplied by the client for placement.
     string token_tenant_id = 35;
+    // Only the selected HIXL mode has a parameter. Explicit false differs from an older worker's absent field.
+    oneof hixl_config {
+        string ascend_hccs_buffer_pool = 36;
+        bool hixl_fabric_mem_enable_aicpu_unfold = 37;
+    }
+    // Both HIXL modes require matching CS settings, including an explicit false.
+    oneof hixl_cs_config {
+        bool hixl_cs_enable = 38;
+    }
 
     // put to the end, the previous data is used to generate AK and SK signatures.
     uint64 timestamp = 100;

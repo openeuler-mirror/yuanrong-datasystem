@@ -54,6 +54,7 @@
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/timer.h"
+#include "datasystem/hetero_client.h"
 #include "datasystem/protos/object_posix.brpc.pb.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/protos/share_memory.brpc.pb.h"
@@ -434,6 +435,9 @@ public:
         rsp.set_worker_uuid("ut-worker-uuid");
         rsp.set_lock_id(1);
         rsp.set_client_dead_timeout_s(60);
+        if (advertiseLegacyPool_.load()) {
+            rsp.set_ascend_transfer_type("HccsBufferPool");
+        }
         return Status::OK();
     }
 
@@ -441,6 +445,7 @@ public:
     {
         (void)req;
         (void)rsp;
+        ++disconnectCount_;
         return Status::OK();
     }
 
@@ -452,6 +457,8 @@ public:
     }
 
     std::atomic<uint32_t> registerCount_{ 0 };
+    std::atomic<uint32_t> disconnectCount_{ 0 };
+    std::atomic<bool> advertiseLegacyPool_{ false };
     std::string workerStartId_;
 };
 
@@ -547,6 +554,20 @@ protected:
     std::unique_ptr<RpcServer> server_;
     std::shared_ptr<object_cache::ClientWorkerRemoteApi> api_;
 };
+
+TEST_F(ClientWorkerRemoteApiReconnectTest, HeteroInitReleasesRegistrationWhenWorkerOmitsPool)
+{
+    workerService_->advertiseLegacyPool_.store(true);
+    ConnectOptions options;
+    options.host = "127.0.0.1";
+    options.port = port_;
+    options.connectTimeoutMs = kConnectTimeoutMs;
+    HeteroClient client(options);
+    const auto rc = client.Init();
+    EXPECT_EQ(rc.GetCode(), K_NOT_SUPPORTED) << rc.ToString();
+    EXPECT_NE(rc.GetMsg().find("ascend_hccs_buffer_pool"), std::string::npos);
+    EXPECT_EQ(workerService_->disconnectCount_.load(), 1u);
+}
 
 // With the worker process gone, Publish keeps the K_RPC_PEER_DEAD failure class
 // (the caller must still see peer-dead, not a budget-expiry rewrite) and stays

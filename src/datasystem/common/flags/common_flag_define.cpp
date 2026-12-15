@@ -107,7 +107,8 @@ DS_DEFINE_string(ascend_hccs_buffer_pool, "0:0",
                  "Positive <count>:<size> required for HccsBufferPool. 0:0 or empty means no pool.");
 DS_DEFINE_bool(ascend_fabric_mem_register_owner_only, true,
                "In HccsFabricMem, register each host arena only on its allocating device's HIXL engine.");
-DS_DEFINE_bool(hixl_fabric_mem_enable_aicpu_unfold, true, "Enable AICPU unfold on Worker HccsFabricMem engines.");
+DS_DEFINE_bool(hixl_fabric_mem_enable_aicpu_unfold, true,
+               "Enable AICPU unfold on Worker and client HccsFabricMem engines.");
 DS_DEFINE_bool(hixl_cs_enable, false, "Enable HIXL CS with LocalCommRes version 1.3 for Remote H2D.");
 DS_DEFINE_bool(enable_urma, false, "Option to turn on urma for OC worker to worker data transfer, default false.");
 DS_DEFINE_bool(enable_ub_fault_isolation, GetBoolFromEnv("DATASYSTEM_ENABLE_UB_FAULT_ISOLATION", true),

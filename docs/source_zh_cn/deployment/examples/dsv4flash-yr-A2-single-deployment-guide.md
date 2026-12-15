@@ -312,7 +312,6 @@ export TASK_QUEUE_ENABLE=1
 export HCCL_OP_EXPANSION_MODE="AIV"
 
 export DS_WORKER_ADDR="$local_ip:18481"
-unset DS_ASCEND_TRANSFER_TYPE
 unset GOOGLE_LOGTOSTDERR GOOGLE_ALSOLOGTOSTDERR
 timestamp=$(date "+%Y%m%d%H%M%S")
 
@@ -1228,7 +1227,6 @@ echo "Yuanrong service start finished!"
 # openYuanrong Datasystem
 
 export DS_WORKER_ADDR="${local_ip}:18481"
-export DS_ASCEND_TRANSFER_TYPE=ROCE
 unset GOOGLE_LOGTOSTDERR GOOGLE_ALSOLOGTOSTDERR
 ```
 

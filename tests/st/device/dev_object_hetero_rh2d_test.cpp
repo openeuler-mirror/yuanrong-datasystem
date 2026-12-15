@@ -96,15 +96,15 @@ std::string DevIdsFlag(std::initializer_list<int> offsets)
 std::string Rh2dWorkerFlags()
 {
     std::string flags;
-    const char *linkType = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    const char *linkType = std::getenv("DS_TEST_ASCEND_TRANSFER_TYPE");
     if (linkType && strlen(linkType) > 0) {
         flags += std::string(" -ascend_transfer_type=") + linkType + " ";
     }
-    const char *bufferPool = std::getenv("DS_ASCEND_HCCS_BUFFER_POOL");
+    const char *bufferPool = std::getenv("DS_TEST_ASCEND_HCCS_BUFFER_POOL");
     if (bufferPool && strlen(bufferPool) > 0) {
         flags += std::string(" -ascend_hccs_buffer_pool=") + bufferPool + " ";
     }
-    const char *hixlCsEnable = std::getenv("DS_HIXL_CS_ENABLE");
+    const char *hixlCsEnable = std::getenv("DS_TEST_HIXL_CS_ENABLE");
     if (hixlCsEnable && strlen(hixlCsEnable) > 0) {
         flags += std::string(" -hixl_cs_enable=") + hixlCsEnable + " ";
     }
@@ -113,7 +113,7 @@ std::string Rh2dWorkerFlags()
 
 bool IsHccsLinkType()
 {
-    const auto *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    const auto *type = std::getenv("DS_TEST_ASCEND_TRANSFER_TYPE");
     return type && transfer::UsesHixl(transfer::ParseAscendTransferType(type));
 }
 }  // namespace
@@ -274,9 +274,9 @@ class FabricOwnerRegistrationTest : public DevObjectHeteroRH2DTest {
 
 TEST_F(FabricOwnerRegistrationTest, DISABLED_MSetAndLocalOrForwardedMGetAcrossTwoArenas)
 {
-    const char *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
+    const char *type = std::getenv("DS_TEST_ASCEND_TRANSFER_TYPE");
     if (!type || transfer::ParseAscendTransferType(type) != transfer::AscendTransferType::HCCS_FABRIC_MEM) {
-        GTEST_SKIP() << "Requires DS_ASCEND_TRANSFER_TYPE=HccsFabricMem and four visible NPUs";
+        GTEST_SKIP() << "Requires DS_TEST_ASCEND_TRANSFER_TYPE=HccsFabricMem and four visible NPUs";
     }
     InitAcl(deviceId_);
     std::shared_ptr<HeteroClient> writer, peer;
@@ -522,7 +522,8 @@ class BoundShmCopyTest : public DevObjectHeteroRH2DTest {
         opts.numWorkers = 2;
         opts.workerGflagParams = " -authorization_enable=true -shared_memory_size_mb=128 -enable_fallocate=false";
         opts.workerGflagParams += std::string(" -host_id_env_name=") + hostIdEnv;
-        opts.workerGflagParams += Rh2dWorkerFlags() + DevIdsFlag({ 0 });
+        opts.workerGflagParams += " -ascend_transfer_type=HccsBufferPool -ascend_hccs_buffer_pool=4:8";
+        opts.workerGflagParams += DevIdsFlag({ 0 });
         if (ShouldUseAclMock()) {
             opts.workerGflagParams += " -inject_actions=HixlRuntime.BeforeStartWorkerEngine:return(K_OK)";
         }
@@ -725,10 +726,6 @@ protected:
 
 TEST_F(BoundShmCopyTest, DISABLED_LocalBufferPoolRoundTripWithoutRegistration)
 {
-    const char *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
-    if (!type || transfer::ParseAscendTransferType(type) != transfer::AscendTransferType::HCCS_BUFFER_POOL) {
-        GTEST_SKIP() << "Set DS_ASCEND_TRANSFER_TYPE=HccsBufferPool and DS_ASCEND_HCCS_BUFFER_POOL=count:size.";
-    }
     ConnectOptions first, second;
     InitConnectOpt(0, first);
     InitConnectOpt(1, second);
@@ -942,10 +939,6 @@ void MeasureHixlGetMetadata(client::WorkerRpcClient &bound, client::WorkerRpcCli
 
 TEST_F(BoundShmCopyTest, DISABLED_CompareHixlGetMetadataIngress)
 {
-    const auto *type = std::getenv("DS_ASCEND_TRANSFER_TYPE");
-    if (!type || transfer::ParseAscendTransferType(type) != transfer::AscendTransferType::HCCS_BUFFER_POOL) {
-        GTEST_SKIP() << "Start the worker fixture with HccsBufferPool";
-    }
     HostPort a, b;
     DS_ASSERT_OK(cluster_->GetWorkerAddr(0, a));
     DS_ASSERT_OK(cluster_->GetWorkerAddr(1, b));
@@ -985,35 +978,20 @@ TEST_F(BoundShmCopyTest, DISABLED_CompareHixlGetMetadataIngress)
     MeasureHixlGetMetadata(bound, owner, req);
 }
 
-TEST_F(BoundShmCopyTest, DISABLED_AscendMismatchRejectsReadAndWriteBeforeDataAccess)
+TEST_F(BoundShmCopyTest, DISABLED_RegistrationAdvertisesWorkerBufferPool)
 {
-    const auto *env = std::getenv("DS_ASCEND_TRANSFER_TYPE");
-    if (!env || transfer::ParseAscendTransferType(env) != transfer::AscendTransferType::HCCS_BUFFER_POOL) {
-        GTEST_SKIP() << "Start the worker fixture with HccsBufferPool";
-    }
-    const std::string saved = env;
-    Raii restore([&] { setenv("DS_ASCEND_TRANSFER_TYPE", saved.c_str(), 1); });
-    const auto key = GetStringUuid();
-    InitAcl(deviceId_);
-    std::vector<DeviceBlobList> sources, destinations;
-    PrePareDevData(1, 1, 8, sources, destinations, deviceId_);
-    Raii release([&] {
-        DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(sources[0].blobs[0].pointer));
-        DS_EXPECT_OK(GetDefaultDeviceManager()->FreeDeviceMemory(destinations[0].blobs[0].pointer));
-    });
-    for (const char *type : { "ROCE", "HccsFabricMem" }) {
-        ASSERT_EQ(setenv("DS_ASCEND_TRANSFER_TYPE", type, 1), 0);
-        std::shared_ptr<HeteroClient> client;
-        InitTestHeteroClientForRemoteH2D(0, client);
-        std::vector<std::string> failed;
-        EXPECT_EQ(client->MSetD2H({ key }, sources).GetCode(), K_NOT_SUPPORTED);
-        auto rc = client->MGetH2D({ key }, destinations, failed, 0);
-        EXPECT_EQ(rc.GetCode(), K_NOT_SUPPORTED);
-        EXPECT_NE(rc.GetMsg().find("worker=HccsBufferPool"), std::string::npos);
-        std::vector<bool> exists;
-        DS_ASSERT_OK(client->Exist({ key }, exists));
-        EXPECT_EQ(exists, (std::vector<bool>{ false }));
-    }
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    auto signature = std::make_shared<Signature>(options.accessKey, options.secretKey);
+    object_cache::ClientWorkerRemoteApi api(HostPort(options.host, options.port), HeartbeatType::RPC_HEARTBEAT,
+                                            options.token, signature, options.tenantId);
+    DS_ASSERT_OK(api.Init(30'000, 30'000));
+    Raii disconnect([&] { (void)api.Disconnect(true); });
+    ASSERT_TRUE(api.InitialAscendConfig());
+    EXPECT_EQ(api.InitialAscendConfig()->type, transfer::AscendTransferType::HCCS_BUFFER_POOL);
+    EXPECT_EQ(api.InitialAscendConfig()->bufferPool, "4:8");
+    EXPECT_FALSE(api.InitialAscendConfig()->aicpuUnfold.has_value());
+    EXPECT_EQ(api.InitialAscendConfig()->csEnable, false);
 }
 
 TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DPreRegisterDeviceMemory)
@@ -1177,7 +1155,7 @@ TEST_F(DevObjectHeteroRH2DMultiDevTest, DISABLED_RemoteH2DTestMultiProcess3)
 
 TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection1)
 {
-    if (std::getenv("DS_ASCEND_TRANSFER_TYPE")) {
+    if (IsHccsLinkType()) {
         GTEST_SKIP() << "Tests automatic RoCE selection with a worker without Ascend devices";
     }
     InitAcl(deviceId_);
@@ -1195,7 +1173,7 @@ TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection1)
 
 TEST_F(DevObjectHeteroRH2DMismatchTest, DISABLED_RemoteH2DTestDirection2)
 {
-    if (std::getenv("DS_ASCEND_TRANSFER_TYPE")) {
+    if (IsHccsLinkType()) {
         GTEST_SKIP() << "Tests automatic RoCE selection with a worker without Ascend devices";
     }
     InitAcl(deviceId_);
@@ -1294,9 +1272,6 @@ TEST_F(DevObjectHeteroRH2DDistributedTest, DISABLED_MSetD2HNxReturnsOnlyLocallyP
 
 TEST_F(DevObjectHeteroRH2DNoNpuTest, DISABLED_RemoteH2DTestNoNpu)
 {
-    if (std::getenv("DS_ASCEND_TRANSFER_TYPE")) {
-        GTEST_SKIP() << "Tests ordinary copies without an explicit Ascend transfer type";
-    }
     InitAcl(deviceId_);
 
     std::vector<size_t> numObjChoices = { 1, 5, 20u, 50u };

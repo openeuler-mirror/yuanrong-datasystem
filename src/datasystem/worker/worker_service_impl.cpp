@@ -28,8 +28,8 @@
 
 #include <utility>
 
-#include "datasystem/common/flags/flags.h"
 #include "datasystem/common/flags/ascend_transfer_config.h"
+#include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/log.h"
@@ -61,7 +61,6 @@
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/authenticate.h"
 #include "datasystem/worker/client_manager/client_manager.h"
-DS_DECLARE_string(unix_domain_socket_dir);
 DS_DECLARE_uint32(page_size);
 DS_DEFINE_bool(authorization_enable, false, "Indicates whether to enable the tenant authentication, default is false.");
 DS_DECLARE_bool(ipc_through_shared_memory);
@@ -70,8 +69,6 @@ DS_DEFINE_validator(shared_memory_worker_port, &Validator::ValidatePort);
 DS_DEFINE_uint32(max_client_num, 200,
                  "Maximum number of clients that can be connected to a worker. Value range: [1, 10000]");
 DS_DEFINE_validator(max_client_num, &Validator::ValidateClientNum);
-DS_DECLARE_uint32(node_timeout_s);
-DS_DECLARE_string(cluster_name);
 DS_DECLARE_uint64(client_dead_timeout_s);
 DS_DECLARE_bool(enable_huge_tlb);
 DS_DECLARE_uint32(memory_alignment);
@@ -386,6 +383,14 @@ void WorkerServiceImpl::PopulateRegisterClientResponse(
     const auto ascendType = transfer::WorkerAscendType();
     if (ascendType != transfer::AscendTransferType::NONE) {
         rsp.set_ascend_transfer_type(transfer::AscendTransferName(ascendType));
+    }
+    if (transfer::UsesHixl(ascendType)) {
+        rsp.set_hixl_cs_enable(FLAGS_hixl_cs_enable);
+    }
+    if (ascendType == transfer::AscendTransferType::HCCS_BUFFER_POOL) {
+        rsp.set_ascend_hccs_buffer_pool(FLAGS_ascend_hccs_buffer_pool);
+    } else if (ascendType == transfer::AscendTransferType::HCCS_FABRIC_MEM) {
+        rsp.set_hixl_fabric_mem_enable_aicpu_unfold(FLAGS_hixl_fabric_mem_enable_aicpu_unfold);
     }
     rsp.set_client_reconnect_wait_s(FLAGS_client_reconnect_wait_s);
     rsp.set_support_multi_shm_ref_count(supportMultiShmRefCount);

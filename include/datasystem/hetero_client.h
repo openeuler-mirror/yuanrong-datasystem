@@ -79,7 +79,7 @@ public:
     /// \brief Pre-register device memory regions for RemoteH2D/HCCS transfers.
     ///     BufferPool writes over HIXL require registered sources; HIXL reads can reuse registered destinations.
     ///     Copies through the bound worker's shared-memory channel need no HIXL registration.
-    ///     FabricMem does not require device registration.
+    ///     Local copy, ROCE and FabricMem skip registration and return success after validation.
     ///     Datasystem keeps the device memory registrations until the client shuts down.
     /// \param[in] devPtrs Starting addresses of the device memory regions.
     /// \param[in] sizes Sizes of the device memory regions in bytes.

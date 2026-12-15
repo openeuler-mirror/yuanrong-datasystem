@@ -31,47 +31,46 @@ private:
     std::optional<std::string> saved_;
 };
 
-TEST(HixlConfigurationTest, ClientReadsOnlyTheSelectedModesParameters)
+TEST(HixlConfigurationTest, ClientUsesWorkerModeAndPoolInsteadOfEnvironment)
 {
     ScopedVariable selection("DS_ASCEND_TRANSFER_TYPE"), pool("DS_ASCEND_HCCS_BUFFER_POOL"), ip("DS_HIXL_D2RH_LOCAL_IP");
-    AscendTransferType type;
+    AscendTransferConfig config;
     std::optional<HixlOptions> options;
-    selection.Set(nullptr);
+    selection.Set("invalid");
     pool.Set("invalid");
-    EXPECT_TRUE(ReadClientAscendConfig(type, options).IsOk());
+    EXPECT_TRUE(BuildClientHixlOptions(config, options).IsOk());
     EXPECT_FALSE(options);
-    selection.Set("ROCE");
-    EXPECT_TRUE(ReadClientAscendConfig(type, options).IsOk());
-    EXPECT_EQ(type, AscendTransferType::ROCE);
+    config.type = AscendTransferType::ROCE;
+    EXPECT_TRUE(BuildClientHixlOptions(config, options).IsOk());
     EXPECT_FALSE(options);
-    selection.Set("HccsFabricMem");
-    ip.Set(nullptr);
-    ASSERT_TRUE(ReadClientAscendConfig(type, options).IsOk());
-    ASSERT_TRUE(options);
-    EXPECT_EQ(options->mode, HixlMode::FabricMem);
-    EXPECT_TRUE(options->bufferPool.empty());
-    EXPECT_TRUE(options->localIp.empty());
     ip.Set("192.0.2.7");
-    selection.Set("HccsBufferPool");
-    for (const char *invalid : { static_cast<const char *>(nullptr), "", "0:0", "0:8", "4:0", "-1:8", "4:8:1",
-                                 " 4:8", "4:18446744073709551616" }) {
-        pool.Set(invalid);
-        EXPECT_EQ(ReadClientAscendConfig(type, options).GetCode(), K_INVALID);
+    config.type = AscendTransferType::HCCS_BUFFER_POOL;
+    EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_NOT_SUPPORTED);
+    for (const char *invalid : { "0:0", "0:8", "4:0", "-1:8", "4:8:1", " 4:8", "4:18446744073709551616" }) {
+        config.bufferPool = invalid;
+        EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_INVALID);
     }
-    pool.Set("4:8");
-    ASSERT_TRUE(ReadClientAscendConfig(type, options).IsOk());
+    config.bufferPool = "4:8";
+    EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_NOT_SUPPORTED);
+    config.csEnable = false;
+    ASSERT_TRUE(BuildClientHixlOptions(config, options).IsOk());
     ASSERT_TRUE(options);
     EXPECT_EQ(options->mode, HixlMode::BufferPool);
     EXPECT_EQ(options->bufferPool, "4:8");
     EXPECT_EQ(options->localIp, "192.0.2.7");
-    selection.Set("hccs");
-    EXPECT_EQ(ReadClientAscendConfig(type, options).GetCode(), K_INVALID);
+    config.type = AscendTransferType::INVALID;
+    EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_FALSE(options);
 }
 
-TEST(HixlConfigurationTest, FabricMemClientEnvironmentIsIndependentOfWorkerFlags)
+TEST(HixlConfigurationTest, FabricMemRequiresWorkerUnfoldButNotWorkerRegistrationPolicy)
 {
-    ScopedVariable selection("DS_ASCEND_TRANSFER_TYPE"), unfold("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD");
-    selection.Set("HccsFabricMem");
+    ScopedVariable unfold("DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD");
+    AscendTransferConfig config;
+    config.type = AscendTransferType::HCCS_FABRIC_MEM;
+    config.csEnable = false;
+    std::optional<HixlOptions> client;
+    EXPECT_EQ(BuildClientHixlOptions(config, client).GetCode(), K_NOT_SUPPORTED);
     const auto devices = FLAGS_ascend_device_ids;
     const bool ownerOnly = FLAGS_ascend_fabric_mem_register_owner_only;
     const bool workerUnfold = FLAGS_hixl_fabric_mem_enable_aicpu_unfold;
@@ -81,24 +80,41 @@ TEST(HixlConfigurationTest, FabricMemClientEnvironmentIsIndependentOfWorkerFlags
         FLAGS_hixl_fabric_mem_enable_aicpu_unfold = workerUnfold;
     });
     FLAGS_ascend_device_ids = "0";
-    auto check = [&](const char *value, bool expectClientUnfold, bool expectWorkerUnfold, bool expectOwnerOnly) {
-        unfold.Set(value);
-        AscendTransferType type;
-        std::optional<HixlOptions> client;
-        ASSERT_TRUE(ReadClientAscendConfig(type, client).IsOk());
-        ASSERT_TRUE(client);
-        EXPECT_EQ(client->aicpuUnfold, expectClientUnfold);
-        EXPECT_FALSE(client->registerOwnerOnly);
+    for (bool enabled : { true, false }) {
+        unfold.Set(enabled ? "false" : "true");
+        FLAGS_hixl_fabric_mem_enable_aicpu_unfold = enabled;
+        FLAGS_ascend_fabric_mem_register_owner_only = enabled;
         HixlOptions worker{};
-        ASSERT_TRUE(ReadWorkerHixlConfig(type, "127.0.0.1", FABRIC_ARENA_ALIGNMENT_MIB, worker).IsOk());
-        EXPECT_EQ(worker.aicpuUnfold, expectWorkerUnfold);
-        EXPECT_EQ(worker.registerOwnerOnly, expectOwnerOnly);
-    };
-    check(nullptr, true, true, true);
-    FLAGS_ascend_fabric_mem_register_owner_only = false;
-    check("false", false, true, false);
-    FLAGS_hixl_fabric_mem_enable_aicpu_unfold = false;
-    check("true", true, false, false);
+        ASSERT_TRUE(ReadWorkerHixlConfig(config.type, "127.0.0.1", FABRIC_ARENA_ALIGNMENT_MIB, worker).IsOk());
+        EXPECT_EQ(worker.registerOwnerOnly, enabled);
+        config.aicpuUnfold = worker.aicpuUnfold;
+        ASSERT_TRUE(BuildClientHixlOptions(config, client).IsOk());
+        ASSERT_TRUE(client);
+        EXPECT_EQ(client->mode, HixlMode::FabricMem);
+        EXPECT_EQ(client->aicpuUnfold, enabled);
+        EXPECT_FALSE(client->registerOwnerOnly);
+        EXPECT_TRUE(client->bufferPool.empty());
+    }
+}
+
+TEST(HixlConfigurationTest, BothHixlModesUseWorkerCsInsteadOfEnvironment)
+{
+    ScopedVariable cs("DS_HIXL_CS_ENABLE");
+    for (auto type : { AscendTransferType::HCCS_BUFFER_POOL, AscendTransferType::HCCS_FABRIC_MEM }) {
+        AscendTransferConfig config;
+        config.type = type;
+        config.bufferPool = "4:8";
+        config.aicpuUnfold = true;
+        std::optional<HixlOptions> options;
+        EXPECT_EQ(BuildClientHixlOptions(config, options).GetCode(), K_NOT_SUPPORTED);
+        for (bool enabled : { true, false }) {
+            cs.Set(enabled ? "0" : "1");
+            config.csEnable = enabled;
+            ASSERT_TRUE(BuildClientHixlOptions(config, options).IsOk());
+            ASSERT_TRUE(options);
+            EXPECT_EQ(options->csEnable, enabled);
+        }
+    }
 }
 
 TEST(HixlConfigurationTest, WorkerValidatesRawCapacityBeforeStartingEngines)
@@ -147,24 +163,22 @@ TEST(HixlConfigurationTest, WorkerValidatesRawCapacityBeforeStartingEngines)
     EXPECT_EQ(WorkerAscendType(), AscendTransferType::NONE);
 }
 
-TEST(HixlConfigurationTest, DeviceOperationsRequireMatchingWorkerAndNpu)
+TEST(HixlConfigurationTest, DeviceOperationsUseWorkerModeAndLocalBackend)
 {
     using T = AscendTransferType;
     T active;
-    for (auto local : { T::ROCE, T::HCCS_FABRIC_MEM, T::HCCS_BUFFER_POOL }) {
-        for (auto peer : { T::NONE, T::ROCE, T::HCCS_FABRIC_MEM, T::HCCS_BUFFER_POOL, T::INVALID }) {
-            EXPECT_EQ(ResolveDeviceTransfer(local, peer, true, 0, active).IsOk(), local == peer);
-        }
-        EXPECT_EQ(ResolveDeviceTransfer(local, local, false, 0, active).GetCode(), K_NOT_SUPPORTED);
-        EXPECT_EQ(ResolveDeviceTransfer(local, local, true, -1, active).GetCode(), K_INVALID);
+    for (auto type : { T::ROCE, T::HCCS_FABRIC_MEM, T::HCCS_BUFFER_POOL }) {
+        EXPECT_TRUE(ResolveDeviceTransfer(type, true, 0, active).IsOk());
+        EXPECT_EQ(active, type);
+        EXPECT_EQ(ResolveDeviceTransfer(type, true, -1, active).GetCode(), K_INVALID);
     }
-    EXPECT_TRUE(ResolveDeviceTransfer(T::NONE, T::NONE, true, 0, active).IsOk());
+    EXPECT_TRUE(ResolveDeviceTransfer(T::NONE, true, 0, active).IsOk());
     EXPECT_EQ(active, T::NONE);
-    EXPECT_TRUE(ResolveDeviceTransfer(T::NONE, T::ROCE, true, 0, active).IsOk());
-    EXPECT_EQ(active, T::ROCE);
-    EXPECT_TRUE(ResolveDeviceTransfer(T::NONE, T::ROCE, false, 0, active).IsOk());
+    EXPECT_TRUE(ResolveDeviceTransfer(T::ROCE, false, 0, active).IsOk());
     EXPECT_EQ(active, T::NONE);
-    EXPECT_EQ(ResolveDeviceTransfer(T::NONE, T::HCCS_FABRIC_MEM, false, 0, active).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ResolveDeviceTransfer(T::HCCS_FABRIC_MEM, false, 0, active).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ResolveDeviceTransfer(T::HCCS_BUFFER_POOL, false, 0, active).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ResolveDeviceTransfer(T::INVALID, true, 0, active).GetCode(), K_NOT_SUPPORTED);
 }
 
 #ifndef USE_NPU
@@ -332,6 +346,26 @@ protected:
     static inline int registrations, releases, failAt;
     DsHixlApi api{};
 };
+
+TEST_F(HixlEndpointBatchTest, ClientSessionRequiresMatchingWorkerOptions)
+{
+    for (auto mode : { HixlMode::FabricMem, HixlMode::BufferPool }) {
+        HixlOptions options{ mode, true, { 0 }, "127.0.0.1", mode == HixlMode::BufferPool ? "4:8" : "" };
+        HixlSession session{ options, HixlTransport(options, api, {}) };
+        options.devices.clear();
+        EXPECT_TRUE(session.CanReuseForClient(options, 0));
+        EXPECT_FALSE(session.CanReuseForClient(options, 1));
+        options.csEnable = true;
+        EXPECT_FALSE(session.CanReuseForClient(options, 0));
+        options.csEnable = false;
+        if (mode == HixlMode::FabricMem) {
+            options.aicpuUnfold = false;
+        } else {
+            options.bufferPool = "8:16";
+        }
+        EXPECT_FALSE(session.CanReuseForClient(options, 0));
+    }
+}
 
 TEST_F(HixlEndpointBatchTest, FailedAclDeviceBindIsNotCalledAgainForErrorReporting)
 {

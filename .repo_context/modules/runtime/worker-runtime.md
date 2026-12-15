@@ -207,6 +207,9 @@
 
 - Startup:
   - parse and validate worker/bind addresses; the local metadata endpoint is the advertised `worker_address`
+  - `WorkerServiceImpl::PopulateRegisterClientResponse` advertises the effective Ascend type. Both HIXL modes
+    include `hixl_cs_enable` alongside `RegisterClientRspPb.hixl_config` (BufferPool specification or FabricMem
+    AICPU unfold). Workers without configured Ascend devices advertise none of these fields.
   - for HCCS device access, parse Worker startup flags before creating the allocator. FabricMem initializes an engine
     per configured device and pre-registers default arenas before serving objects. Bound and routed HiXL writes pin each target before
     returning its address. MultiPublish claims the pending allocation IDs and releases the pins after publication.

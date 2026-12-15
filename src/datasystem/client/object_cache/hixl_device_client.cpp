@@ -250,6 +250,8 @@ Status ObjectClientImpl::CheckHccsDevice(const std::shared_ptr<transfer::HixlSes
 
 Status ObjectClientImpl::InitClientHixl(int32_t device)
 {
+    CHECK_FAIL_RETURN_STATUS(transfer::UsesHixl(workerApi_->ascendTransferType_.load()), K_NOT_SUPPORTED,
+                             "Bound worker Ascend configuration changed before HIXL transfer");
     auto existing = std::atomic_load(&hixl_);
     if (!existing) {
         auto options = *hixlOptions_;
@@ -288,8 +290,6 @@ Status ObjectClientImpl::BondSetWithHixlTransport(const std::vector<std::string>
     }
     HostPort worker;
     RETURN_IF_NOT_OK(GetCurrentWorkerHostPort(worker));
-    CHECK_FAIL_RETURN_STATUS(workerApi_->ascendTransferType_.load() == requestedAscendType_, K_NOT_SUPPORTED,
-                             "Bound worker Ascend transfer type changed before device write");
     if (UseShmForHccsTransfer(worker)) {
         RETURN_IF_NOT_OK(CheckHccsDevice(std::atomic_load(&hixl_), blobs.front().deviceIdx));
         RETURN_IF_NOT_OK(CheckDeviceValid({ static_cast<uint32_t>(blobs.front().deviceIdx) }));
@@ -455,8 +455,8 @@ Status ObjectClientImpl::HixlReadBatch::Prepare()
     }
     boundStatus = client.GetAvailableWorkerApi(api, invocation);
     RETURN_RUNTIME_ERROR_IF_NULL(api);
-    CHECK_FAIL_RETURN_STATUS(api->ascendTransferType_.load() == client.requestedAscendType_, K_NOT_SUPPORTED,
-                             "Bound worker Ascend transfer type changed before device read");
+    CHECK_FAIL_RETURN_STATUS(transfer::UsesHixl(api->ascendTransferType_.load()), K_NOT_SUPPORTED,
+                             "Bound worker Ascend configuration changed before device read");
     auto session = std::atomic_load(&client.hixl_);
     RETURN_IF_NOT_OK(client.CheckHccsDevice(session, blobs.front().deviceIdx));
     if (session) {

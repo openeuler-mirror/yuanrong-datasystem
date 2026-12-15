@@ -9280,6 +9280,41 @@ TEST(HccsBoundClientTest, WriteCleanupUsesTheAllocationIdentityAndDmaOutcome)
     }
 }
 
+TEST(HccsBoundClientTest, PreRegistrationSkipsOnlyValidNonPoolModesWithoutBindingDevice)
+{
+    using Type = transfer::AscendTransferType;
+    ConnectOptions options;
+    const auto worker = MakeAddress(41);
+    options.host = worker.Host();
+    options.port = worker.Port();
+    auto client = std::make_shared<object_cache::ObjectClientImpl>(options);
+    uint8_t byte = 0;
+    EXPECT_TRUE(client->PreRegisterDeviceMemory({ &byte }, { 1 }).IsError());
+    auto api = std::make_shared<object_cache::ClientWorkerRemoteApi>(worker);
+    client->workerApi_ = api;
+    client->listenWorker_ = std::make_shared<ListenWorker>(api, HeartbeatType::NO_HEARTBEAT);
+    bool transition = false;
+    ASSERT_TRUE(client->clientStateManager_->ProcessInit(transition).IsOk());
+    client->clientStateManager_->CompleteHandler(false, transition);
+    for (auto type : { Type::NONE, Type::ROCE, Type::HCCS_FABRIC_MEM }) {
+        api->ascendTransferType_.store(type);
+        EXPECT_TRUE(client->PreRegisterDeviceMemory({ &byte }, { 1 }).IsOk());
+        EXPECT_EQ(client->hixl_, nullptr);
+        EXPECT_TRUE(client->preRegisteredDeviceMemoryAddrs_.empty());
+        EXPECT_EQ(client->PreRegisterDeviceMemory({}, {}).GetCode(), K_INVALID);
+        EXPECT_EQ(client->PreRegisterDeviceMemory({ &byte }, {}).GetCode(), K_INVALID);
+        EXPECT_EQ(client->PreRegisterDeviceMemory({ nullptr }, { 1 }).GetCode(), K_INVALID);
+        EXPECT_EQ(client->PreRegisterDeviceMemory({ &byte }, { 0 }).GetCode(), K_INVALID);
+    }
+    client->listenWorker_->SetWorkerAvailable(false);
+    EXPECT_EQ(client->PreRegisterDeviceMemory({ &byte }, { 1 }).GetCode(), K_RPC_UNAVAILABLE);
+    client->listenWorker_->SetWorkerAvailable(true);
+    for (auto type : { Type::INVALID, Type::HCCS_BUFFER_POOL }) {
+        api->ascendTransferType_.store(type);
+        EXPECT_EQ(client->PreRegisterDeviceMemory({ &byte }, { 1 }).GetCode(), K_NOT_SUPPORTED);
+    }
+}
+
 TEST(HccsBoundClientTest, OnlyBufferPoolWithTheBoundShmChannelUsesLocalCopy)
 {
     const HostPort local = MakeAddress(41), otherLocal("192.0.2.3", 1), remote("192.0.2.2", 1);
@@ -9350,10 +9385,9 @@ TEST_P(HixlReadPlacementTest, OnlyConfiguredMetadataOwnerRequiresTheRouter)
     const std::vector<std::string> keys{ "a", "b", "a" };
     const std::vector<DeviceBlobList> blobs(keys.size(), DeviceBlobList{ {}, 0 });
     for (auto mode : { transfer::HixlMode::FabricMem, transfer::HixlMode::BufferPool }) {
-        client->requestedAscendType_ = mode == transfer::HixlMode::FabricMem
-                                           ? transfer::AscendTransferType::HCCS_FABRIC_MEM
-                                           : transfer::AscendTransferType::HCCS_BUFFER_POOL;
-        api->ascendTransferType_.store(client->requestedAscendType_);
+        api->ascendTransferType_.store(mode == transfer::HixlMode::FabricMem
+                                          ? transfer::AscendTransferType::HCCS_FABRIC_MEM
+                                          : transfer::AscendTransferType::HCCS_BUFFER_POOL);
         client->hixlOptions_ = transfer::HixlOptions{ mode, true, { 0 }, {}, {} };
         const auto &config = *client->hixlOptions_;
         constexpr int32_t physicalDevice = 3;
@@ -9414,8 +9448,7 @@ TEST(HccsBoundClientTest, SameHostTopologyCannotSubstituteForBoundShmRegistratio
     const auto &hixl = *client->hixlOptions_;
     client->hixl_ = std::shared_ptr<transfer::HixlSession>(
         new transfer::HixlSession{ hixl, transfer::HixlTransport(hixl, plugin, {}), physicalDevice });
-    client->requestedAscendType_ = transfer::AscendTransferType::HCCS_BUFFER_POOL;
-    client->workerApi_->ascendTransferType_.store(client->requestedAscendType_);
+    client->workerApi_->ascendTransferType_.store(transfer::AscendTransferType::HCCS_BUFFER_POOL);
     std::shared_ptr<WorkerRpcClient> rpc;
     ASSERT_TRUE(manager->GetOrCreateRpcClient(bound, rpc).IsOk());
     auto worker = manager->lastRpcClient;

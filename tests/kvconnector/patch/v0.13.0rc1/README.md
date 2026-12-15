@@ -110,8 +110,6 @@ dscli stop --worker_address "${WORKER_IP}:31501"
 ```bash
 export PYTHONHASHSEED=0
 export DS_WORKER_ADDR="${WORKER_IP}:31501"
-# 若 Worker 配置了 RoCE 设备，可在 vLLM 进程显式选择匹配的传输类型：
-# export DS_ASCEND_TRANSFER_TYPE=ROCE
 ```
 
 ### 5. 启动 vLLM（指定 YuanRong backend）

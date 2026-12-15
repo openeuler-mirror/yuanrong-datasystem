@@ -5,7 +5,7 @@ yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory
 
     为 HccsBufferPool 的 HIXL 传输预注册显存。写入的源显存必须预注册；读取的目标显存可选择预注册。即使与绑定 Worker 同机，未建立共享内存通道时也遵循此规则。
 
-    该接口仅支持启用 RH2D 且链路类型为 HCCS 的场景。调用前需完成 ACL 初始化并设置当前 device，且当前 device 应与后续 MGetH2D 的 :class:`yr.datasystem.hetero_client.DeviceBlobList` 中的 device id 一致。
+    传输类型由绑定 Worker 下发。普通本地拷贝、``ROCE`` 和 ``HccsFabricMem`` 在校验参数、连接和配置后记录跳过原因并返回 ``None``，无需绑定设备。仅 ``HccsBufferPool`` 要求调用前完成 ACL 初始化并设置当前 device，且当前 device 应与后续传输的 :class:`yr.datasystem.hetero_client.DeviceBlobList` 中的 device id 一致。
 
     预注册的内存句柄由 HeteroClient 管理，并在 client shutdown 或析构时释放。推荐预注册一块或少量大连续 HBM 目标池，再将后续 MGetH2D 的目标 Blob 分配到这些范围内，避免把大量离散小块逐个预注册。
 
@@ -18,7 +18,7 @@ yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory
 
     异常：
         - **TypeError** - 输入参数类型非法。
-        - **RuntimeError** - 输入为空、长度不匹配，或当前场景不支持预注册。
+        - **RuntimeError** - 输入为空、长度不匹配、连接或配置异常，或显存注册失败。
 
     示例：
 
