@@ -314,7 +314,8 @@ class HeteroClient:
     def pre_register_device_memory(self, dev_ptrs: list, sizes: list) -> None:
         """
         Pre-register BufferPool write sources or frequently used read destinations for transfers over HIXL.
-        Copies through the bound worker's shared-memory channel and FabricMem transfers need no device registration.
+        Only HccsBufferPool registers memory. Local copy, ROCE and HccsFabricMem validate the arguments
+        and worker connection, then return without binding a device or registering memory.
 
         Args:
             dev_ptrs(list): The start addresses of the device memory ranges.

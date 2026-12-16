@@ -866,7 +866,7 @@ RoCE 客户端使用 `InitClientRoce`，Worker 启用 RoCE 设备时使用 `Init
 
 | 变量变化 | 默认值 | 说明 |
 |---|---|---|
-| 插件加载无独立开关 | — | SDK 用 `DS_ASCEND_TRANSFER_TYPE` 选择类型；`DS_HIXL_CS_ENABLE` 仅配置 HIXL 通信资源 |
+| 插件加载无独立开关 | — | SDK 注册时从 Worker 获取传输类型及 HIXL 配置；`hixl_cs_enable` 仅控制 HIXL 通信资源 |
 
 ### 5.4 发布产物约定
 

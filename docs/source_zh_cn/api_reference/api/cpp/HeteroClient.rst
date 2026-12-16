@@ -83,16 +83,16 @@ HeteroClient
 
     .. cpp:function:: Status PreRegisterDeviceMemory(const std::vector<void *> &devPtrs, const std::vector<uint64_t> &sizes)
 
-        为 RH2D over HIXL HCCS 预注册后续 MGetH2D 使用的异构设备目标内存范围。
+        按绑定 Worker 下发的传输类型决定是否注册显存。仅 ``HccsBufferPool`` 实际注册：通过 HIXL 写入的源显存必须预注册，读回的目标显存可选。普通本地拷贝、``ROCE`` 和 ``HccsFabricMem`` 在校验参数、连接和配置后记录跳过原因并返回成功，无需绑定设备。
 
-        该接口仅支持启用 RH2D 且链路类型为 HCCS 的场景。调用前需设置当前 device，且当前 device 应与后续 MGetH2D 的 ``DeviceBlobList`` 中的 device id 一致。预注册的内存句柄由 HeteroClient 管理，并在 client shutdown 或析构时释放。推荐预注册一块或少量大连续 HBM 目标池，避免把大量离散小块逐个预注册。
+        ``HccsBufferPool`` 模式下，调用前需设置当前 device，且当前 device 应与后续传输的 ``DeviceBlobList`` 中的 device id 一致。预注册的内存句柄由 HeteroClient 管理，并在 client shutdown 或析构时释放。推荐预注册一块或少量大连续 HBM 目标池，避免把大量离散小块逐个预注册。
 
         参数：
             - **devPtrs** - device 内存范围的起始地址列表。
             - **sizes** - device 内存范围大小列表，单位为字节，长度需与 ``devPtrs`` 一致。
 
         返回：
-            返回值状态码为 ``StatusCode::K_OK`` 时表示预注册成功，否则返回其他错误码。
+            注册成功或无需注册时返回 ``StatusCode::K_OK``；参数非法、连接或配置异常、实际注册失败时返回错误码。
 
     .. cpp:function:: std::shared_future<AsyncResult> AsyncMSetD2H(const std::vector<std::string> &keys, const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam = {})
 

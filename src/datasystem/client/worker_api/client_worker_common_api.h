@@ -243,6 +243,11 @@ struct ClientWorkerCommonApiAttribute {
 
     void SetUbHealthSummaryCallback(UbHealthSummaryApplyHook callback);
 
+    const std::optional<transfer::AscendTransferConfig> &InitialAscendConfig() const
+    {
+        return initialAscendConfig_;
+    }
+
     std::atomic<int32_t> socketFd_{ -1 };
     std::shared_ptr<const std::string> tokenTenantId_;
     std::atomic<transfer::AscendTransferType> ascendTransferType_{ transfer::AscendTransferType::NONE };
@@ -284,6 +289,7 @@ struct ClientWorkerCommonApiAttribute {
     bool newFlowShm_;
 
 protected:
+    void ApplyAscendRegistrationConfig(const RegisterClientRspPb &rsp);
     void UpdateMemoryAlignment(const RegisterClientRspPb &rsp);
 
     void SetHeartbeatProperties(int32_t timeoutMs, const RegisterClientRspPb &rsp);
@@ -296,6 +302,8 @@ protected:
     UbHealthSummaryApplyHook ubHealthSummaryCallback_;
 
 private:
+    // Set before the first heartbeat. Re-registration only publishes compatibility via ascendTransferType_.
+    std::optional<transfer::AscendTransferConfig> initialAscendConfig_;
     std::atomic<uint32_t> memoryAlignment_{ 64 };
     std::atomic<uint64_t> invokeCount_{ 0 };
     std::mutex invokeCountZeroMutex_;

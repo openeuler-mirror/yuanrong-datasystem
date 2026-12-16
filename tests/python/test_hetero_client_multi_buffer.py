@@ -104,14 +104,12 @@ class TestHeteroClientMultiBuffer(unittest.TestCase):
             HeteroClient(service_discovery=discovery)
             self.assertIs(native.call_args.kwargs["serviceDiscovery"], discovery.native_discovery)
 
-    def test_invalid_type_and_missing_pool_fail_before_connecting(self):
-        for env, message in [({"DS_ASCEND_TRANSFER_TYPE": "HCCS"}, "DS_ASCEND_TRANSFER_TYPE"),
-                             ({"DS_ASCEND_TRANSFER_TYPE": "HccsBufferPool"}, "empty and 0:0 mean no pool"),
-                             ({"DS_ASCEND_TRANSFER_TYPE": "HccsBufferPool", "DS_ASCEND_HCCS_BUFFER_POOL": "0:0"},
-                              "empty and 0:0 mean no pool")]:
-            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
-                with self.assertRaisesRegex(RuntimeError, message):
-                    HeteroClient("127.0.0.1", 31501).init()
+    def test_legacy_ascend_environment_does_not_preempt_worker_address_validation(self):
+        env = {"DS_ASCEND_TRANSFER_TYPE": "invalid", "DS_ASCEND_HCCS_BUFFER_POOL": "0:0",
+               "DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD": "invalid"}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "Invalid IP address/port"):
+                HeteroClient("invalid-address", 0).init()
 
     def test_mget_preserves_failed_keys(self):
         self.native_client.get_result = (_Status(), ["key1"])

@@ -81,7 +81,7 @@ Tensor接口
    * - :doc:`yr.datasystem.hetero_client.HeteroClient.mget_h2d_from_multi_buffers <yr.datasystem.hetero_client.HeteroClient.mget_h2d_from_multi_buffers>`
      - 通过二维地址和大小列表将 host 对象直接写入多个 device buffer。
    * - :doc:`yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory <yr.datasystem.hetero_client.HeteroClient.pre_register_device_memory>`
-     - 为 RH2D over HIXL HCCS 预注册后续 MGetH2D 使用的 device 目标内存。
+     - 为 HccsBufferPool 预注册显存，其他有效传输模式跳过注册。
    * - :doc:`yr.datasystem.hetero_client.HeteroClient.mset_d2h <yr.datasystem.hetero_client.HeteroClient.mset_d2h>`
      - 将 device 的数据写入到 host 中。
    * - :doc:`yr.datasystem.hetero_client.HeteroClient.mset_d2h_from_multi_buffers <yr.datasystem.hetero_client.HeteroClient.mset_d2h_from_multi_buffers>`

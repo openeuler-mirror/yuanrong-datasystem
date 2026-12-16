@@ -545,7 +545,11 @@
     },
     "hixl_fabric_mem_enable_aicpu_unfold": {
         "value": "true",
-        "description": "Enable AICPU unfold on Worker HccsFabricMem engines. Ignored by other types."
+        "description": "Enable AICPU unfold on Worker and client HccsFabricMem engines. Ignored by other types."
+    },
+    "hixl_cs_enable": {
+        "value": "false",
+        "description": "Enable HIXL CS on Worker and client engines for HccsBufferPool and HccsFabricMem."
     },
     "ascend_hccs_buffer_pool": {
         "value": "0:0",

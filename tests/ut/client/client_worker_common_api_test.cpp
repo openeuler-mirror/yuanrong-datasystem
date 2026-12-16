@@ -207,6 +207,62 @@ TEST(ClientWorkerCommonApiTest, UsesWorkerMemoryAlignmentAndFallsBackForOldWorke
     EXPECT_EQ(api.GetMemoryAlignment(), 4096u);
 }
 
+TEST(ClientWorkerCommonApiTest, ReconnectMustMatchOriginalAscendModeAndPool)
+{
+    using Type = transfer::AscendTransferType;
+    TestClientWorkerRemoteCommonApi api(HostPort("127.0.0.1", 1));
+    RegisterClientRspPb rsp;
+    rsp.set_ascend_transfer_type("HccsBufferPool");
+    rsp.set_ascend_hccs_buffer_pool("4:8");
+    rsp.set_hixl_cs_enable(true);
+    api.RunPostRegisterClient(rsp);
+    ASSERT_TRUE(api.InitialAscendConfig());
+    EXPECT_EQ(api.InitialAscendConfig()->bufferPool, "4:8");
+    EXPECT_EQ(api.InitialAscendConfig()->csEnable, true);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::HCCS_BUFFER_POOL);
+    rsp.set_ascend_hccs_buffer_pool("8:16");
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::INVALID);
+    EXPECT_EQ(api.InitialAscendConfig()->bufferPool, "4:8");
+    rsp.set_ascend_hccs_buffer_pool("4:8");
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::HCCS_BUFFER_POOL);
+    rsp.set_hixl_cs_enable(false);
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::INVALID);
+    rsp.set_hixl_cs_enable(true);
+    rsp.set_ascend_transfer_type("ROCE");
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::INVALID);
+}
+
+TEST(ClientWorkerCommonApiTest, FabricMemPreservesExplicitFalseAcrossRegistration)
+{
+    using Type = transfer::AscendTransferType;
+    TestClientWorkerRemoteCommonApi api(HostPort("127.0.0.1", 1));
+    RegisterClientRspPb rsp;
+    rsp.set_ascend_transfer_type("HccsFabricMem");
+    rsp.set_hixl_fabric_mem_enable_aicpu_unfold(false);
+    rsp.set_hixl_cs_enable(false);
+    RegisterClientRspPb decoded;
+    ASSERT_TRUE(decoded.ParseFromString(rsp.SerializeAsString()));
+    api.RunPostRegisterClient(decoded);
+    ASSERT_TRUE(api.InitialAscendConfig());
+    EXPECT_EQ(api.InitialAscendConfig()->aicpuUnfold, false);
+    EXPECT_EQ(api.InitialAscendConfig()->csEnable, false);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::HCCS_FABRIC_MEM);
+    rsp.clear_hixl_cs_enable();
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::INVALID);
+    rsp.set_hixl_cs_enable(false);
+    rsp.clear_hixl_config();
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::INVALID);
+    rsp.set_hixl_fabric_mem_enable_aicpu_unfold(true);
+    api.RunPostRegisterClient(rsp);
+    EXPECT_EQ(api.ascendTransferType_.load(), Type::INVALID);
+}
+
 TEST(ClientWorkerCommonApiTest, RequestTenantOverridesConnectionTenant)
 {
     TestClientWorkerRemoteCommonApi api(HostPort("127.0.0.1", 1), "connection-tenant");

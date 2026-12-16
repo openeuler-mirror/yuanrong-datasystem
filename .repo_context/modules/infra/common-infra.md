@@ -365,10 +365,10 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     Selecting HCCS without a usable plugin fails RemoteH2D initialization; it does not fall back to ROCE. Worker startup
     propagates this failure before allocator initialization, and client configuration preserves it for the first HCCS
     operation. The plugin boundary does not apply to `transfer_engine`.
-  - `ascend_transfer_type` and `DS_ASCEND_TRANSFER_TYPE` use the same case-sensitive parser (`ROCE`,
+  - Worker startup and SDK registration use the same case-sensitive `ascend_transfer_type` parser (`ROCE`,
     `HccsFabricMem`, `HccsBufferPool`). The two HIXL modes delegate network protocol selection to HIXL: without
     `HCCL_INTRA_ROCE_ENABLE`, Atlas A2 defaults to RoCE and Atlas A3 defaults to HCCS; setting the variable to `1`
-    forces RoCE. Only BufferPool consumes `ascend_hccs_buffer_pool` / `DS_ASCEND_HCCS_BUFFER_POOL`
+    forces RoCE. Only BufferPool consumes the Worker-provided `ascend_hccs_buffer_pool`
     (positive `<count>:<size>` required; empty and `0:0` both mean unconfigured). Before starting any FabricMem
     engine, validate the original `shared_memory_size_mb` against the distinct `ascend_device_ids` count times 1024 MiB.
   - `common/transfer/hixl/` owns the explicit FabricMem and BufferPool paths independently of the legacy RH2D manager.
@@ -376,8 +376,9 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     Only HIXL transfers use the engine's configured internal relay pool. Each Worker FabricMem
     arena registers only on its allocating device by default; standalone and aggregated `ShmUnit`s carry that logical
     device ID. Set `ascend_fabric_mem_register_owner_only=false` to register on all configured engines instead.
-    FabricMem engines enable AICPU unfold by default: clients read `DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD`,
-    while workers use the `hixl_fabric_mem_enable_aicpu_unfold` startup flag.
+    FabricMem engines on both sides use the Worker's `hixl_fabric_mem_enable_aicpu_unfold` startup flag (default true).
+    Both modes take `hixl_cs_enable` from Worker registration, including explicit false. The shared SDK session
+    requires matching device, local IP, memory mode, pool, AICPU and CS settings.
     The client groups HIXL object descriptors by the endpoint returned by the data Worker, not the Worker address.
     A client pool runs one synchronous plugin call per
     target engine group. Owner-only FabricMem uses the arena owner, while shared registration and BufferPool

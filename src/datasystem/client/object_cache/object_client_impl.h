@@ -1462,7 +1462,7 @@ private:
     std::vector<void *> preRegisteredDeviceMemoryAddrs_;
     std::optional<transfer::HixlOptions> hixlOptions_;
     std::shared_ptr<transfer::HixlSession> hixl_;
-    transfer::AscendTransferType requestedAscendType_ = transfer::AscendTransferType::NONE;
+    ClientKind clientKind_ = ClientKind::HOST;
     bool enableClientDirectPipelineH2D_ = false;
     int32_t clientDirectPipelineH2DThreadNum_ = 64;
     // Worker registration metadata from ConnectOptions, not the device selected by a blob operation.

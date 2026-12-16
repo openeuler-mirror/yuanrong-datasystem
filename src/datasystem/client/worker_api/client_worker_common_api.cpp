@@ -982,12 +982,36 @@ void ClientWorkerRemoteCommonApi::ApplyClientUbRegistrationConfig(const Register
     }
 }
 
+void ClientWorkerCommonApiAttribute::ApplyAscendRegistrationConfig(const RegisterClientRspPb &rsp)
+{
+    using Type = transfer::AscendTransferType;
+    transfer::AscendTransferConfig config;
+    if (!rsp.ascend_transfer_type().empty()) {
+        config.type = transfer::ParseAscendTransferType(rsp.ascend_transfer_type());
+    }
+    if (transfer::UsesHixl(config.type) && rsp.has_hixl_cs_enable()) {
+        config.csEnable = rsp.hixl_cs_enable();
+    }
+    if (config.type == Type::HCCS_BUFFER_POOL) {
+        config.bufferPool = rsp.ascend_hccs_buffer_pool();
+    } else if (config.type == Type::HCCS_FABRIC_MEM && rsp.has_hixl_fabric_mem_enable_aicpu_unfold()) {
+        config.aicpuUnfold = rsp.hixl_fabric_mem_enable_aicpu_unfold();
+    }
+    if (!initialAscendConfig_) {
+        initialAscendConfig_ = std::move(config);
+    } else if (!(config == *initialAscendConfig_)) {
+        ascendTransferType_.store(Type::INVALID);
+        LOG(WARNING) << "Worker Ascend configuration changed on reconnect to " << hostPort_.ToString()
+                     << "; device transfers require the original configuration or client reinitialization";
+        return;
+    }
+    ascendTransferType_.store(initialAscendConfig_->type);
+}
+
 void ClientWorkerRemoteCommonApi::PostRegisterClient(int32_t timeoutMs, const RegisterClientRspPb &rsp)
 {
     enableHugeTlb_ = rsp.enable_huge_tlb();
-    const auto &type = rsp.ascend_transfer_type();
-    const auto parsedType = type.empty() ? transfer::AscendTransferType::NONE : transfer::ParseAscendTransferType(type);
-    ascendTransferType_.store(parsedType);
+    ApplyAscendRegistrationConfig(rsp);
     std::shared_ptr<const std::string> tokenTenant;
     if (!rsp.token_tenant_id().empty()) {
         tokenTenant = std::make_shared<const std::string>(rsp.token_tenant_id());

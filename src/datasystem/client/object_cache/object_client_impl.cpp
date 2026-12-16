@@ -810,6 +810,19 @@ Status ObjectClientImpl::InitClientWorkerConnectAt(const HostPort &address, bool
     int32_t initAttemptTimeoutMs = connectTimeoutMs == connectTimeoutMs_ ? -1 : connectTimeoutMs;
     RETURN_IF_NOT_OK(
         workerApi_->Init(requestTimeoutMs_, connectTimeoutMs_, fastTransportMemSize_, initAttemptTimeoutMs));
+    if (clientKind_ == ClientKind::HETERO) {
+        const auto &config = workerApi_->InitialAscendConfig();
+        CHECK_FAIL_RETURN_STATUS(config.has_value(), K_NOT_READY, "Missing worker registration");
+        auto rc = transfer::BuildClientHixlOptions(*config, hixlOptions_);
+        if (rc.IsError()) {
+            LOG_IF_ERROR(workerApi_->Disconnect(false), "Disconnect after invalid worker Ascend configuration");
+            workerApi_.reset();
+            return rc;
+        }
+        if (hixlOptions_) {
+            LOG_IF_ERROR(metrics::InitKvMetrics(), "Initialize HiXL metrics");
+        }
+    }
     failover_->ConfigureUbHealthCallback(workerApi_);
     return Status::OK();
 }
@@ -983,12 +996,7 @@ Status ObjectClientImpl::Init(bool &needRollbackState, bool enableHeartbeat, con
         return rc;
     }
 
-    if (kind == ClientKind::HETERO) {
-        RETURN_IF_NOT_OK(transfer::ReadClientAscendConfig(requestedAscendType_, hixlOptions_));
-        if (hixlOptions_) {
-            LOG_IF_ERROR(metrics::InitKvMetrics(), "Initialize HiXL metrics");
-        }
-    }
+    clientKind_ = kind;
     if (serviceDiscovery_ != nullptr) {
         rc = InitWithServiceDiscovery(enableHeartbeat);
     } else {
@@ -1639,15 +1647,8 @@ Status ObjectClientImpl::MGetH2DImpl(const std::vector<std::string> &objectKeys,
     return rc;
 }
 
-Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data, const std::vector<uint64_t> &dataSize)
+static Status ValidateDeviceMemoryRanges(const std::vector<void *> &data, const std::vector<uint64_t> &dataSize)
 {
-#ifndef USE_NPU
-    (void)data;
-    (void)dataSize;
-    return Status(K_NOT_SUPPORTED, "RemoteH2D device memory pre-registration is only supported in NPU builds.");
-#else
-    std::shared_lock<std::shared_timed_mutex> shutdownLock(shutdownMux_);
-    RETURN_IF_NOT_OK(IsClientReady());
     CHECK_FAIL_RETURN_STATUS(!data.empty(), K_INVALID, "Device memory address list cannot be empty.");
     CHECK_FAIL_RETURN_STATUS(data.size() == dataSize.size(), K_INVALID,
                              FormatString("Device memory address count %zu does not match size count %zu.",
@@ -1658,22 +1659,38 @@ Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data
         CHECK_FAIL_RETURN_STATUS(dataSize[i] > 0, K_INVALID,
                                  FormatString("Device memory size must be greater than 0, index: %zu.", i));
     }
+    return Status::OK();
+}
 
+Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data, const std::vector<uint64_t> &dataSize)
+{
+    std::shared_lock<std::shared_timed_mutex> shutdownLock(shutdownMux_);
+    RETURN_IF_NOT_OK(IsClientReady());
+    RETURN_IF_NOT_OK(ValidateDeviceMemoryRanges(data, dataSize));
+    RETURN_IF_NOT_OK(CheckConnection());
+    const auto type = workerApi_->ascendTransferType_.load();
+    CHECK_FAIL_RETURN_STATUS(type != transfer::AscendTransferType::INVALID, K_NOT_SUPPORTED,
+                             "Bound worker Ascend configuration changed; reinitialize the client");
+    if (type != transfer::AscendTransferType::HCCS_BUFFER_POOL) {
+        LOG(INFO) << "[PreRegisterDeviceMemory] Skipped for "
+                  << (type == transfer::AscendTransferType::NONE ? "local copy" : transfer::AscendTransferName(type))
+                  << ": only HccsBufferPool requires device memory registration";
+        return Status::OK();
+    }
+    CHECK_FAIL_RETURN_STATUS(hixlOptions_ && hixlOptions_->mode == transfer::HixlMode::BufferPool, K_NOT_SUPPORTED,
+                             "Missing HccsBufferPool client configuration");
+#ifndef USE_NPU
+    return Status(K_NOT_SUPPORTED, "HccsBufferPool device memory registration requires an NPU build.");
+#else
     int32_t deviceId = -1;
     RETURN_IF_NOT_OK(acl::AclDeviceManager::Instance()->GetDeviceIdx(deviceId));
     CHECK_FAIL_RETURN_STATUS(deviceId >= 0, K_INVALID,
                              "Device id is not initialized. Set current device before pre-registering device memory.");
-    transfer::AscendTransferType type;
-    RETURN_IF_NOT_OK(transfer::ResolveDeviceTransfer(requestedAscendType_, workerApi_->ascendTransferType_.load(),
-        DeviceManagerFactory::ProbeBackend() == DeviceBackend::NPU, deviceId, type));
-    CHECK_FAIL_RETURN_STATUS(transfer::UsesHixl(type), K_NOT_SUPPORTED,
-                             "Pre-registration requires a HIXL transfer type");
+    CHECK_FAIL_RETURN_STATUS(DeviceManagerFactory::ProbeBackend() == DeviceBackend::NPU, K_NOT_SUPPORTED,
+                             "HccsBufferPool device memory registration requires an available NPU");
     RETURN_IF_NOT_OK(InitClientHixl(deviceId));
     auto session = std::atomic_load(&hixl_);
     RETURN_RUNTIME_ERROR_IF_NULL(session);
-    if (session->options.mode == transfer::HixlMode::FabricMem) {
-        return Status::OK();
-    }
     std::lock_guard<std::mutex> lock(preRegisteredDeviceMemoryMutex_);
     preRegisteredDeviceMemoryAddrs_.reserve(preRegisteredDeviceMemoryAddrs_.size() + data.size());
     for (size_t i = 0; i < data.size(); ++i) {
@@ -5041,8 +5058,10 @@ Status ObjectClientImpl::PrepareDeviceTransfer(int32_t device, transfer::AscendT
     const auto backend = DeviceManagerFactory::ProbeBackend();
     CHECK_FAIL_RETURN_STATUS(backend != DeviceBackend::UNKNOWN, K_NOT_SUPPORTED,
                              "No NPU or GPU backend is available for device I/O");
-    RETURN_IF_NOT_OK(transfer::ResolveDeviceTransfer(requestedAscendType_, workerApi_->ascendTransferType_.load(),
+    RETURN_IF_NOT_OK(transfer::ResolveDeviceTransfer(workerApi_->ascendTransferType_.load(),
                                                      backend == DeviceBackend::NPU, device, type));
+    CHECK_FAIL_RETURN_STATUS(!transfer::UsesHixl(type) || hixlOptions_, K_NOT_SUPPORTED,
+                             "HIXL transfers require a HeteroClient");
     return direction == MemcpyKind::HOST_TO_DEVICE && type == transfer::AscendTransferType::ROCE
                ? InitClientRoce(device) : Status::OK();
 }

@@ -17,13 +17,20 @@ struct HixlSession {
     HixlOptions options;
     HixlTransport transport;
     int32_t physicalDevice = -1;
+
+    bool CanReuseForClient(const HixlOptions &requested, int32_t device) const
+    {
+        return options.client && !options.devices.empty() && options.devices.front() == device
+               && options.localIp == requested.localIp && options.mode == requested.mode
+               && options.bufferPool == requested.bufferPool && options.aicpuUnfold == requested.aicpuUnfold
+               && options.csEnable == requested.csEnable;
+    }
 };
 
 inline bool WorkerHixlRequested() { return UsesHixl(WorkerAscendType()); }
-Status ReadClientAscendConfig(AscendTransferType &requested, std::optional<HixlOptions> &options);
+Status BuildClientHixlOptions(const AscendTransferConfig &config, std::optional<HixlOptions> &options);
 Status ReadWorkerHixlConfig(AscendTransferType type, const std::string &ip, uint64_t capacityMiB, HixlOptions &out);
-Status ResolveDeviceTransfer(AscendTransferType requested, AscendTransferType workerType, bool usesNpu,
-                             int32_t device, AscendTransferType &active);
+Status ResolveDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device, AscendTransferType &active);
 Status ClientPhysicalDevice(int32_t logicalDevice, int32_t &physicalDevice);
 Status AcquireClientHixl(HixlOptions options, int32_t device, std::shared_ptr<HixlSession> &session);
 void ReleaseClientHixl(std::shared_ptr<HixlSession> session);

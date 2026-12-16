@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -15,8 +17,21 @@
 
 namespace datasystem {
 namespace transfer {
-// NONE means no Worker capability or no explicit SDK selection. It is not a configuration spelling.
+// NONE means no Worker capability. It is not a configuration spelling.
 enum class AscendTransferType { NONE, ROCE, HCCS_FABRIC_MEM, HCCS_BUFFER_POOL, INVALID };
+
+struct AscendTransferConfig {
+    AscendTransferType type = AscendTransferType::NONE;
+    std::string bufferPool;
+    std::optional<bool> aicpuUnfold;
+    std::optional<bool> csEnable;
+
+    bool operator==(const AscendTransferConfig &other) const
+    {
+        return type == other.type && bufferPool == other.bufferPool && aicpuUnfold == other.aicpuUnfold
+               && csEnable == other.csEnable;
+    }
+};
 
 inline constexpr const char *AscendTransferName(AscendTransferType type)
 {
