@@ -1304,7 +1304,9 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
             lastRc = CheckAndResetStatus(status, bypassCodeRemoteGet);
         }
         for (const auto &id : failedIds) {
-            LOG_IF_ERROR(request->MarkFailed(id, lastRc), "MarkFailed failed");
+            if (subTimeout != 0 || request->NeedsObject(id)) {
+                LOG_IF_ERROR(request->MarkFailed(id, lastRc), "MarkFailed failed");
+            }
         }
     }
     return Status::OK();
@@ -1622,8 +1624,12 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
                         FormatString("[Get] Master query done, targets: %d, hits: %d, cost: %.3fms",
                                      objectsNeedGetRemote.size(), queryMetas.size(), queryMetaMs));
     auto getRet = GetObjectsFromAnywhere(queryMetas, request, payloads, lockedEntries, failedIds, needRetryIds);
-    CollectFailedRemoteGetVersions(queryMetas, failedIds, failedKeyVersions);
     lastRc = getRet.IsError() ? getRet : lastRc;
+    if (request && subTimeout == 0 && !skipAddLocation && lastRc.GetCode() != K_OUT_OF_MEMORY) {
+        // Compare against the previous attempt before recording this round's versions for UNACK rollback.
+        FinishGetsWithMissingSource(queryMetas, failedKeyVersions, needRetryIds, *request);
+    }
+    CollectFailedRemoteGetVersions(queryMetas, failedIds, failedKeyVersions);
     point.Record();
     const uint64_t us = static_cast<uint64_t>(postQueryMetaPhase.ElapsedMicroSecond());
     metrics::GetHistogram(static_cast<uint16_t>(metrics::KvMetricId::WORKER_GET_POST_QUERY_META_PHASE_LATENCY))
@@ -1631,6 +1637,47 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
 
     VLOG(1) << "Get object data from remote node finish, lastRc:" << lastRc.ToString();
     return lastRc;
+}
+
+bool WorkerOcServiceGetImpl::IsSoleSourceAbsent(const master::QueryMetaInfoPb &queryMeta) const
+{
+    const auto &meta = queryMeta.meta();
+    const auto &address = queryMeta.address();
+    if (!queryMeta.single_copy() || IsL2BackedWriteMode(WriteMode(meta.config().write_mode()))) {
+        return false;
+    }
+    if (endpointPolicy_ == nullptr || address.empty() || address != meta.primary_address()) {
+        return false;
+    }
+    HostPort primary;
+    return primary.ParseString(address).IsOk()
+           && endpointPolicy_->CheckEndpoint(primary, false).GetCode() == K_NOT_FOUND;
+}
+
+void WorkerOcServiceGetImpl::FinishGetsWithMissingSource(
+    const std::vector<master::QueryMetaInfoPb> &queryMetas,
+    const std::unordered_map<std::string, uint64_t> &failedKeyVersions, std::set<ReadKey> &needRetryIds,
+    GetRequest &request) const
+{
+    if (needRetryIds.empty() || failedKeyVersions.empty()) {
+        return;
+    }
+    const bool updateLastRc = request.GetObjects().size() == 1;
+    for (const auto &queryMeta : queryMetas) {
+        const auto &meta = queryMeta.meta();
+        const auto retry = needRetryIds.find(ReadKey(meta.object_key()));
+        if (retry == needRetryIds.end()) {
+            continue;
+        }
+        const auto previous = failedKeyVersions.find(meta.object_key());
+        const bool sameVersion = previous != failedKeyVersions.end() && previous->second == meta.version();
+        if (!sameVersion || !IsSoleSourceAbsent(queryMeta)) {
+            continue;
+        }
+        needRetryIds.erase(retry);
+        const Status missing(K_NOT_FOUND, "Primary worker absent from local topology");
+        LOG_IF_ERROR(request.MarkFailed(meta.object_key(), missing, updateLastRc), "MarkFailed failed");
+    }
 }
 
 Status WorkerOcServiceGetImpl::MarkReferencedAbsentObjectsFailed(

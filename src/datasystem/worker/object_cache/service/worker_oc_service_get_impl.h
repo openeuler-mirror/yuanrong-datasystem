@@ -429,6 +429,24 @@ private:
                                   std::set<ReadKey> remoteObjectKeys);
 
     /**
+     * @brief Check whether the selected primary is the only source for an object and is absent from local membership.
+     * @param[in] queryMeta Object metadata and the location selected by the Master.
+     * @return True only for a single copy without L2 backing when the endpoint check returns K_NOT_FOUND.
+     */
+    bool IsSoleSourceAbsent(const master::QueryMetaInfoPb &queryMeta) const;
+
+    /**
+     * @brief Stop retrying a key when the same version fails again and its only source is absent.
+     * @param[in] queryMetas Metadata returned for the current attempt.
+     * @param[in] failedKeyVersions Last failed version per key, before recording the current attempt.
+     * @param[in,out] needRetryIds Keys pending retry. Completed keys are removed.
+     * @param[in,out] request Non-subscribing Get request that records K_NOT_FOUND for each completed key.
+     */
+    void FinishGetsWithMissingSource(const std::vector<master::QueryMetaInfoPb> &queryMetas,
+                                     const std::unordered_map<std::string, uint64_t> &failedKeyVersions,
+                                     std::set<ReadKey> &needRetryIds, GetRequest &request) const;
+
+    /**
      * @brief Delete failed objects not ack meta info.
      * @param[in] failedKeyVersions The failed object id with version list.
      */
