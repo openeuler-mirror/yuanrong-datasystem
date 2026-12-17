@@ -385,9 +385,10 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     select by the client's physical device ID. MultiCreate, Worker batch Get and bound SDK Get index ranges into
     per-response engine tables; MultiPublish follows confirmation from all write groups.
     Worker injects the host arena backing and its alignment into the generic allocator; POSIX mappings have no
-    dependency on a transfer session. `ArenaManager::SetReleaseableTenant` skips idle reclamation only for the
-    externally backed default tenant `MEMORY` group. FabricMem reuses this startup pool after the last object is
-    freed; allocator shutdown still destroys it. Preallocated bytes are reported separately from the six shared-memory fields.
+    dependency on a transfer session. With whole-arena URMA registration, the Worker creates the default tenant
+    `MEMORY` group after transport initialization and before the first handshake, including when SHM IPC is disabled.
+    Both URMA whole-arena and FabricMem default pools skip idle reclamation and are destroyed at allocator shutdown.
+    FabricMem preallocated bytes are reported separately from the six shared-memory fields.
     Allocations and reads use the ordinary shared-memory reference table and DecreaseReference on the owning worker.
     Unknown device completion quarantines the transport and its memory. The tail of the plugin
     ABI exposes optional ADXL host allocation/free; BufferPool does not require those functions. The engine grouping

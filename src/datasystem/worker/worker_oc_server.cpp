@@ -2201,6 +2201,13 @@ Status WorkerOCServer::InitClusterRuntimeAndServices()
 {
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(InitializeFastTransportManager(hostPort_),
                                      "Fast transport (URMA/RDMA) init failed");
+    // The first handshake must advertise the data segment even when shared-memory IPC is disabled.
+    if (IsUrmaEnabled() && IsRegisterWholeArenaEnabled()) {
+        auto *allocator = memory::Allocator::Instance();
+        std::shared_ptr<memory::ArenaGroup> arenas;
+        RETURN_IF_NOT_OK(allocator->GetArenaManager()->GetOrCreateArenaGroup(
+            { DEFAULT_TENANT_ID, memory::CacheType::MEMORY }, allocator->GetMaxMemoryLimit(), arenas));
+    }
     if (IsSupportL2Storage(GetCurrentStorageType())) {
         persistenceApi_ = PersistenceApi::CreateShared();
         RETURN_IF_NOT_OK(persistenceApi_->Init());
