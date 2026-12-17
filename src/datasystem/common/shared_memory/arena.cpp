@@ -690,6 +690,11 @@ Status ArenaManager::DestroyAllArenaGroup()
 
 void ArenaManager::SetReleaseableTenant(const ArenaGroupKey &key)
 {
+    // The worker preallocates the default external host pool for reuse until shutdown.
+    if (backing_ && key.type == CacheType::MEMORY && key.tenantId == DEFAULT_TENANT_ID) {
+        return;
+    }
+
     auto releaseHandler = [key]() {
         LOG(INFO) << FormatString("[TENANT RELEASER]Destroy arena group for %s", key.tenantId);
         LOG_IF_ERROR(datasystem::memory::Allocator::Instance()->DestroyArenaGroup(key),

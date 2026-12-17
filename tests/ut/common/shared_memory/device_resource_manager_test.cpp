@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <sys/mman.h>
 #include <thread>
 #include <utility>
@@ -28,6 +29,7 @@ namespace datasystem {
 namespace ut {
 namespace {
 constexpr char ALLOCATE_INJECT[] = "worker.Allocator.AllocateMemory";
+constexpr char EXPIRE_INJECT[] = "PreReleaseTenantResourceInfo.IsExpired";
 constexpr uint64_t MB = 1024 * 1024;
 
 bool WaitForAtomic(const std::atomic<bool> &flag, uint32_t timeoutMs = 5000)
@@ -56,10 +58,11 @@ protected:
     void TearDown() override
     {
         (void)inject::Clear(ALLOCATE_INJECT);
+        (void)inject::Clear(EXPIRE_INJECT);
         Allocator::Instance()->ResetForTest();
     }
 
-    Status InitPool(AllocateType type, uint64_t size)
+    AllocatorFuncRegister MmapCallbacks()
     {
         AllocatorFuncRegister reg;
         reg.createFunc = [](void **pointer, size_t length) -> Status {
@@ -73,9 +76,13 @@ protected:
         reg.destroyFunc = [](void *pointer, size_t length) -> Status {
             return munmap(pointer, length) == 0 ? Status::OK() : Status(K_RUNTIME_ERROR, "test munmap failed");
         };
-        return Allocator::Instance()->InitWithFlexibleRegister(type, size, reg);
+        return reg;
     }
 
+    Status InitPool(AllocateType type, uint64_t size)
+    {
+        return Allocator::Instance()->InitWithFlexibleRegister(type, size, MmapCallbacks());
+    }
 };
 
 TEST_F(MemMgrBaseTest, ExternalHostBackingSplitsCapacityAndReleasesEachAllocationOnce)
@@ -124,6 +131,58 @@ TEST_F(MemMgrBaseTest, ExternalHostBackingSplitsCapacityAndReleasesEachAllocatio
     DS_ASSERT_OK(group->DestroyAll());
     DS_ASSERT_OK(group->DestroyAll());
     EXPECT_EQ(*releases, 2u);
+}
+
+TEST_F(MemMgrBaseTest, OnlyDefaultExternalHostPoolSkipsIdleRelease)
+{
+    auto callbacks = MmapCallbacks();
+    auto releases = std::make_shared<unsigned>(0);
+    memory::SharedArenaBacking backing{ { 0 }, MB, {}, {} };
+    backing.createFunc = [create = callbacks.createFunc](int32_t, void **ptr, size_t size) {
+        return create(ptr, size);
+    };
+    backing.destroyFunc = [destroy = callbacks.destroyFunc, releases](void *ptr, size_t size) {
+        ++*releases;
+        return destroy(ptr, size);
+    };
+    auto *allocator = Allocator::Instance();
+    constexpr uint64_t poolSize = 16 * MB;
+    DS_ASSERT_OK(allocator->Init(poolSize, false, true, 5000, 100, 100, backing));
+    std::shared_ptr<memory::ArenaGroup> group;
+    DS_ASSERT_OK(allocator->GetArenaManager()->GetOrCreateArenaGroup(
+        { DEFAULT_TENANT_ID, memory::CacheType::MEMORY }, poolSize, group));
+    const auto fds = group->GetAllFds();
+    ASSERT_EQ(fds.size(), 1u);
+    DS_ASSERT_OK(inject::Set(EXPIRE_INJECT, "return(0)"));
+    for (int i = 0; i < 2; ++i) {
+        ShmUnit unit;
+        DS_ASSERT_OK(unit.AllocateMemory(DEFAULT_TENANT_ID, 1, false));
+        EXPECT_EQ(unit.GetFd(), fds.front());
+        DS_ASSERT_OK(unit.FreeMemory());
+        EXPECT_EQ(allocator->GetMemoryUsage(), 0u);
+        EXPECT_TRUE(allocator->GetAllExpiredFds().empty());
+    }
+
+    ShmUnit other;
+    DS_ASSERT_OK(other.AllocateMemory("tenant", 1, false));
+    const int otherFd = other.GetFd();
+    DS_ASSERT_OK(other.FreeMemory());
+    EXPECT_EQ(allocator->GetAllExpiredFds(), std::set<int>{ otherFd });
+    EXPECT_EQ(*releases, 0u);
+    allocator->Shutdown();
+    EXPECT_EQ(*releases, 2u);
+}
+
+TEST_F(MemMgrBaseTest, DefaultPosixHostPoolStillExpiresWhenIdle)
+{
+    auto *allocator = Allocator::Instance();
+    DS_ASSERT_OK(allocator->Init(16 * MB));
+    DS_ASSERT_OK(inject::Set(EXPIRE_INJECT, "return(0)"));
+    ShmUnit unit;
+    DS_ASSERT_OK(unit.AllocateMemory(DEFAULT_TENANT_ID, 1, false));
+    const int fd = unit.GetFd();
+    DS_ASSERT_OK(unit.FreeMemory());
+    EXPECT_EQ(allocator->GetAllExpiredFds().count(fd), 1u);
 }
 
 TEST_F(MemMgrBaseTest, AllocationAndRetryRules)
