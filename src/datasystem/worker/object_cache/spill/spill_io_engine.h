@@ -41,9 +41,12 @@ namespace object_cache {
 bool IsValidSpillAlignment(size_t alignment);
 Status AllocateAlignedSpillMemory(size_t alignment, size_t size, void *&data);
 
+enum class SpillReadAdmission { WAIT, TRY };
+
 class SpillReadBufferPool {
 public:
-    Status Allocate(uint64_t size, size_t alignment, uint64_t limit, std::shared_ptr<uint8_t> &buffer);
+    Status Allocate(uint64_t size, size_t alignment, uint64_t limit, std::shared_ptr<uint8_t> &buffer,
+                    SpillReadAdmission admission = SpillReadAdmission::WAIT);
     void Stop();
     uint64_t Used() const;
 
@@ -126,7 +129,8 @@ public:
     Status Read(int fd, void *buffer, uint64_t size, uint64_t offset, std::shared_ptr<uint8_t> owned = nullptr,
                 std::shared_ptr<const void> file = nullptr, std::shared_ptr<SpillRecordState> record = nullptr);
     // Accepted requests retain their own kernel-facing memory even after reporting a terminal error to callers.
-    Status EnqueueRead(int fd, SpillIoBuffer buffer, uint64_t size, uint64_t offset, CompletionCallback callback);
+    Status EnqueueRead(int fd, SpillIoBuffer buffer, uint64_t size, uint64_t offset, CompletionCallback callback,
+                       SpillReadAdmission admission = SpillReadAdmission::WAIT);
     Status AllocateBounceBuffer(uint64_t size, std::shared_ptr<uint8_t> &buffer);
     void ShutdownAndDrain();
     SpillIoEngineSnapshot GetSnapshot() const;
@@ -178,7 +182,7 @@ private:
     {
         return static_cast<uint64_t>(readInflight_) + writeInflight_;
     }
-    Status Enqueue(std::shared_ptr<Request> request);
+    Status Enqueue(std::shared_ptr<Request> request, SpillReadAdmission admission);
     void NotifyPendingRequestLocked();
     void InitRequestSlots();
     void EventLoop();

@@ -177,6 +177,7 @@ message QueryMetaInfoPb {
   repeated uint32 payload_indexs = 3;
   uint64 topology_version = 4;
   bool single_copy = 5;
+  bool requester_location_acked = 6;
 }
 
 message QueryMetaRspPb {

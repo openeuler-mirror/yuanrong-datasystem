@@ -196,6 +196,14 @@ private:
     std::shared_ptr<HixlReadLocationPb> hixlLocation_;
 };
 
+struct PreparedSpillRead {
+    std::shared_ptr<ShmUnit> allocatedShmUnit;
+    void *buffer = nullptr;
+    size_t size = 0;
+    size_t offset = 0;
+    bool needsRead = false;
+};
+
 /**
  * @brief Copy and split buffer into multiple rpc message which size small than 2G.
  * @param[in] tenantId The tenant of the data
@@ -272,9 +280,23 @@ Status AllocateNewShmUnit(const std::string &objectKey, uint64_t dataSize, uint6
  * @brief Read object from disk to memory, AllocateMemory will be occurs.
  * @param[in] objectKV The object entry and its corresponding objectKey.
  * @param[in] evictionManager Eviction manager.
+ * @param[in] retryOnOOM Allow the allocator to back off and retry on OOM.
  * @return Status of the call.
  */
-Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager);
+Status LoadSpilledObjectToMemory(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                                 bool retryOnOOM = true);
+
+/**
+ * @brief Allocate the destination SHM and expose an immutable disk-read description.
+ */
+Status PrepareSpilledObjectRead(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                                PreparedSpillRead &read, bool retryOnOOM = true);
+
+/**
+ * @brief Publish or clean up a prepared spill read after its disk operation finishes.
+ */
+Status FinishSpilledObjectRead(ReadObjectKV &objectKV, std::shared_ptr<WorkerOcEvictionManager> evictionManager,
+                               PreparedSpillRead &read, const Status &readStatus);
 
 /**
  * @brief Save the payload data to memory.

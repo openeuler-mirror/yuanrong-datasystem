@@ -16,6 +16,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -55,6 +56,10 @@
 #include "datasystem/common/object_cache/hixl_source_table.h"
 #include "datasystem/common/object_cache/hixl_object_info.h"
 #include "datasystem/common/object_cache/urma_fallback_tcp_limiter.h"
+#ifdef BUILD_PIPLN_H2D
+#include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
+#include "datasystem/common/util/queue/queue.h"
+#endif
 #include "datasystem/common/parallel/parallel_for.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
 #include "datasystem/common/rpc/api_deadline.h"
@@ -83,6 +88,7 @@
 #include "datasystem/worker/object_cache/device/worker_device_oc_manager.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
+#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/worker_health_check.h"
 #include "datasystem/worker/worker_liveness_check.h"
@@ -108,6 +114,11 @@ DS_DECLARE_string(health_check_path);
 DS_DECLARE_bool(enable_reconciliation);
 DS_DECLARE_bool(enable_transport_fallback);
 DS_DECLARE_uint32(arena_per_tenant);
+
+#ifdef BUILD_PIPLN_H2D
+DS_DECLARE_string(spill_directory);
+DS_DECLARE_string(spill_io_mode);
+#endif
 
 namespace datasystem {
 namespace ut {
@@ -1251,6 +1262,97 @@ private:
     memory::Allocator *allocator_{ nullptr };
     uint32_t savedArenaPerTenant_{ 0 };
 };
+
+#ifdef BUILD_PIPLN_H2D
+TEST_F(WorkerOcServiceImplWithAllocatorTest, Rh2dFullQueueLeavesBothRefilledObjectsUnlocked)
+{
+    constexpr size_t coldCount = 2;
+    constexpr size_t bytes = SpillFileManager::LARGE_OBJ_SIZE_THRESHOLD;
+    auto *spill = WorkerOcSpill::Instance();
+    spill->ResetForTest();
+    const auto oldDirectory = std::exchange(FLAGS_spill_directory, GetTestCaseDataDir());
+    const auto oldMode = std::exchange(FLAGS_spill_io_mode, "buffered");
+    const auto pipelineEnabled = ClientPipelineRH2DEnabled().exchange(true);
+    Raii restore([&] {
+        spill->ResetForTest();
+        FLAGS_spill_directory = oldDirectory;
+        FLAGS_spill_io_mode = oldMode;
+        ClientPipelineRH2DEnabled().store(pipelineEnabled);
+    });
+    DS_ASSERT_OK(spill->Init());
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    auto &objects = request->GetObjects();
+    for (const auto *key : { "a", "b", "c", "d" }) {
+        objects.try_emplace(key);
+    }
+    // Assign roles in Get traversal order: both refills, the hot enqueue, then an ordinary remote miss.
+    std::vector<std::string> keys;
+    for (const auto &object : objects) {
+        keys.push_back(object.first);
+    }
+    auto &chunks = request->GetH2DChunkManager();
+    auto producer = std::make_shared<OsXprtPipln::PipelineRH2DQueueProducer>();
+    chunks.RegisterPipelineProducer(producer, 0);
+    std::array<std::shared_ptr<SafeObjType>, coldCount> cold;
+    for (size_t i = 0; i <= coldCount; ++i) {
+        OsXprtPipln::DevShmInfo device{ .devType = OsXprtPipln::TargetDeviceType::MOCK, .devId = 0,
+                                       .ptr = nullptr, .size = bytes };
+        DS_ASSERT_OK(chunks.AddKey(keys[i], i + 1, device));
+        chunks.AddReqIdMap(i + 1, i + 1);
+        if (i == coldCount) {
+            AddTransferableObject(keys[i], bytes);
+            break;
+        }
+        const std::string value(bytes, static_cast<char>('a' + i));
+        DS_ASSERT_OK(spill->Spill(keys[i], value.data(), value.size()));
+        ASSERT_TRUE(FileExist(spill->GetObjectLocation(keys[i])));
+        AddObject(keys[i], 1, bytes);
+        DS_ASSERT_OK(objectTable_->Get(keys[i], cold[i]));
+        (*cold[i])->stateInfo.SetSpillState(true);
+    }
+    Queue<uint64_t> queue(coldCount);
+    std::promise<void> full;
+    BINEXPECT_CALL(&OsXprtPipln::PipelineRH2DQueueProducer::ProduceOne, (_, _, _)).Times(3).WillRepeatedly(
+        Invoke([&](uint32_t, const OsXprtPipln::PipelineRH2DMsg &msg, uint32_t) {
+            const uint64_t id = msg.chunkTag.reqId;
+            auto rc = queue.Add(id);
+            if (rc.GetCode() == K_TRY_AGAIN) {
+                EXPECT_EQ(id, coldCount + 1);
+                full.set_value();
+                return queue.Offer(id, 3000);
+            }
+            return rc;
+        }));
+    constexpr char lookup[] = "worker.SpillReadBatch.lookup";
+    DS_ASSERT_OK(inject::Set(lookup, "call()"));
+    Raii clear([&] { (void)inject::Clear(lookup); });
+    auto get = std::async(std::launch::async, [&] {
+        ScopedRequestContext context;
+        GetRequestContext()->reqTimeoutDuration.Init(5000);
+        std::set<ReadKey> misses;
+        return impl_->getProc_->TryGetObjectFromLocal(request, misses);
+    });
+    ASSERT_EQ(full.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    for (size_t i = 0; i < coldCount; ++i) {
+        DS_ASSERT_OK(cold[i]->TryWLock());
+        Raii unlock([&] { cold[i]->WUnlock(); });
+        ASSERT_TRUE((*cold[i])->IsShmUnitExistsAndComplete());
+        const auto *data = static_cast<const char *>((*cold[i])->GetShmUnit()->GetPointer())
+                           + (*cold[i])->GetMetadataSize();
+        EXPECT_TRUE(std::all_of(data, data + bytes, [i](char c) { return c == static_cast<char>('a' + i); }));
+    }
+    EXPECT_EQ(get.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    uint64_t consumed = 0;
+    DS_ASSERT_OK(queue.Poll(&consumed, 1000));
+    EXPECT_EQ(consumed, 1u);
+    DS_ASSERT_OK(get.get());
+    EXPECT_EQ(inject::GetExecuteCount(lookup), 0u);
+    EXPECT_NE(objects.at(keys[coldCount]).params, nullptr);
+}
+#endif
 
 TEST_F(WorkerOcServiceImplTest, DeprecatedHashRpcReturnsInvalid)
 {
@@ -4070,6 +4172,668 @@ TEST_F(WorkerOcServiceImplTest, QueryMetaDataFromMasterReportsMetadataRpcFailure
     EXPECT_EQ(rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
     EXPECT_EQ(api->QueryMetaCallCount(), 1);
     EXPECT_THAT(observations, ElementsAre(Pair(masterAddress.ToString(), K_RPC_DEADLINE_EXCEEDED)));
+}
+
+TEST_F(WorkerOcServiceImplTest, SpillReadBatchDrainsBeforePreparingNextLargeRecord)
+{
+    constexpr size_t mib = 1024 * 1024;
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    const std::vector<std::pair<std::string, size_t>> records{ { "large-a", 20 * mib }, { "large-b", 20 * mib },
+                                                                { "oversize", 32 * mib } };
+    for (const auto &[key, size] : records) {
+        AddReadableObject(key, 1, size);
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->stateInfo.SetIncompleted(true);
+        (*entry)->stateInfo.SetSpillState(true);
+        request->GetObjects()[key].offsetInfo = OffsetInfo(0, size);
+    }
+    constexpr char waitPoint[] = "worker.SpillReadBatch.beforeCompletionWait";
+    DS_ASSERT_OK(inject::Set(waitPoint, "call()"));
+    Raii clearWait([&] { (void)inject::Clear(waitPoint); });
+    std::vector<std::future<void>> completions;
+    std::atomic<size_t> pendingBytes{ 0 };
+    size_t peakBytes = 0;
+    std::string previous;
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _))
+        .WillRepeatedly(Invoke([&](ReadObjectKV &object, std::shared_ptr<WorkerOcEvictionManager>,
+                                   PreparedSpillRead &read, bool) {
+            EXPECT_EQ(pendingBytes.load(), 0u);
+            if (!previous.empty()) {
+                std::shared_ptr<SafeObjType> entry;
+                RETURN_IF_NOT_OK(objectTable_->Get(previous, entry));
+                RETURN_IF_NOT_OK(entry->TryWLock());
+                entry->WUnlock();
+            }
+            read.needsRead = true;
+            read.size = object.GetReadSize();
+            return Status::OK();
+        }));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _))
+        .Times(records.size())
+        .WillRepeatedly(Invoke([&](const std::string &key, void *, size_t size, size_t,
+                                   std::function<void(Status)> onReady) {
+            peakBytes = std::max(peakBytes, pendingBytes.fetch_add(size) + size);
+            previous = key;
+            const auto index = completions.size() + 1;
+            completions.emplace_back(std::async(std::launch::async, [&, size, index, onReady] {
+                EXPECT_TRUE(WaitForInjectPointExecuteCount(waitPoint, index, std::chrono::seconds(2)));
+                pendingBytes -= size;
+                onReady(Status(K_IO_ERROR, "controlled spill completion"));
+            }));
+        }));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    std::set<ReadKey> misses;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, misses));
+    EXPECT_EQ(peakBytes, 32 * mib);
+    EXPECT_EQ(pendingBytes.load(), 0u);
+    EXPECT_EQ(misses.size(), records.size());
+}
+
+TEST_F(WorkerOcServiceImplTest, BatchGetSkipsSecondLocalLookupForDefiniteMisses)
+{
+    constexpr char lookup[] = "worker.SpillReadBatch.lookup";
+    constexpr char retry[] = "worker.PreProcessGetObject.begin";
+    AddReadableObject("hit");
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    for (bool includeHit : { false, true }) {
+        DS_ASSERT_OK(inject::Set(lookup, "call()"));
+        DS_ASSERT_OK(inject::Set(retry, "call()"));
+        Raii clear([&] {
+            (void)inject::Clear(lookup);
+            (void)inject::Clear(retry);
+        });
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        request->GetObjects().try_emplace("remote-a");
+        request->GetObjects().try_emplace("remote-b");
+        if (includeHit) {
+            request->GetObjects().try_emplace("hit");
+        }
+        std::set<ReadKey> remote;
+        DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+        EXPECT_EQ(inject::GetExecuteCount(lookup), includeHit ? 3u : 2u);
+        EXPECT_EQ(inject::GetExecuteCount(retry), 0u);
+        EXPECT_EQ(remote.size(), 2u);
+        if (includeHit) {
+            EXPECT_NE(request->GetObjects().at("hit").params, nullptr);
+        }
+    }
+}
+
+TEST_F(WorkerOcServiceImplTest, PerReaderGetBypassesSpillBatch)
+{
+    const auto savedDevices = FLAGS_ascend_device_ids;
+    const auto savedType = FLAGS_ascend_transfer_type;
+    Raii restore([&] {
+        FLAGS_ascend_device_ids = savedDevices;
+        FLAGS_ascend_transfer_type = savedType;
+    });
+    FLAGS_ascend_device_ids = "0";
+    FLAGS_ascend_transfer_type = "HccsBufferPool";
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    GetReqPb req;
+    req.set_client_id("per-reader");
+    req.set_physical_device_id(0);
+    req.add_object_keys("remote-a");
+    req.add_object_keys("remote-b");
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    DS_ASSERT_OK(request->Init("", req, nullptr, nullptr, nullptr, ClientKey::Intern(req.client_id())));
+    ASSERT_TRUE(request->RequiresPerReaderFetch());
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).Times(0);
+    std::set<ReadKey> remote;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_EQ(remote.size(), request->GetObjects().size());
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, FailedSpillReadHardFreesNewShm)
+{
+    const std::string key = "failed-new-shm";
+    AddObject(key);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(key, entry));
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&entry] { entry->WUnlock(); });
+    (*entry)->stateInfo.SetSpillState(true);
+    ReadKey readKey(key);
+    ReadObjectKV object(readKey, *entry);
+    PreparedSpillRead read;
+    DS_ASSERT_OK(PrepareSpilledObjectRead(object, evictionManager_, read, false));
+    ASSERT_TRUE(read.needsRead);
+    ASSERT_NE(read.allocatedShmUnit, nullptr);
+    ASSERT_EQ((*entry)->GetShmUnit(), read.allocatedShmUnit);
+    std::weak_ptr<ShmUnit> allocated = read.allocatedShmUnit;
+    BINEXPECT_CALL(&ShmUnit::SetHardFreeMemory, ()).Times(1);
+    EXPECT_EQ(FinishSpilledObjectRead(object, evictionManager_, read, Status(K_IO_ERROR, "short read")).GetCode(),
+              K_IO_ERROR);
+    EXPECT_EQ((*entry)->GetShmUnit(), nullptr);
+    EXPECT_TRUE((*entry)->stateInfo.IsIncomplete());
+    read.allocatedShmUnit.reset();
+    EXPECT_TRUE(allocated.expired());
+}
+
+TEST_F(WorkerOcServiceImplTest, SpillOomStopsSiblingSizeRetry)
+{
+    const std::string first = "oom";
+    const std::string second = "resized";
+    std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
+    std::unordered_set<std::string> failed;
+    auto &get = *impl_->getProc_;
+    DS_ASSERT_OK(get.BatchLockForGet({ ReadKey(first), ReadKey(second) }, locked, failed));
+    Raii unlock([&] { get.BatchUnlockForGet(failed, locked); });
+    std::vector<master::QueryMetaInfoPb> metas(locked.size());
+    std::list<WorkerOcServiceGetImpl::GetObjectInfo> infos;
+    std::list<WorkerOcServiceGetImpl::GetObjectInfo> failedInfos;
+    BatchGetObjectRemoteRspPb rsp;
+    for (auto &[key, entry] : locked) {
+        auto &meta = metas[infos.size()];
+        meta.mutable_meta()->set_object_key(key.objectKey);
+        infos.push_back({ &key, &entry, &meta });
+        auto *response = rsp.add_responses();
+        response->set_data_size(16);
+        response->mutable_error()->set_error_code(key.objectKey == first ? K_OUT_OF_MEMORY
+                                                                         : K_OC_REMOTE_GET_NOT_ENOUGH);
+    }
+    std::vector<RpcMessage> payloads;
+    std::vector<std::string> success;
+    std::vector<ReadKey> retries;
+    bool resize = false;
+    Status checkConnectStatus;
+    auto rc = get.ProcessBatchResponse(localAddress_.ToString(), checkConnectStatus, infos, nullptr, Status::OK(),
+                                       rsp, payloads, success, retries, failed, failedInfos, resize);
+    EXPECT_EQ(rc.GetCode(), K_OUT_OF_MEMORY);
+    EXPECT_FALSE(resize);
+    EXPECT_TRUE(infos.empty());
+    EXPECT_TRUE(success.empty());
+    EXPECT_TRUE(retries.empty());
+    EXPECT_EQ(failed.size(), locked.size());
+    EXPECT_EQ(failedInfos.size(), locked.size());
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, SpillOomInlineBatchRegistersOnlyNewCopy)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(3000);
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    const std::string cold = "inline-spill";
+    const std::string fresh = "inline-new";
+    const std::string value = "refill";
+    AddObject(cold, 1, value.size());
+    ReadKey refill(cold);
+    refill.spillOomVersion = 1;
+    std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
+    std::unordered_set<std::string> failed;
+    std::set<ReadKey> retries;
+    DS_ASSERT_OK(getImpl.BatchLockForGet({ refill, ReadKey(fresh) }, locked, failed));
+    Raii unlock([&] { getImpl.BatchUnlockForGet(failed, locked); });
+    auto &entry = locked.at(refill).safeObj;
+    auto *original = entry->Get();
+    original->stateInfo.SetSpillState(true);
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    std::vector<master::QueryMetaInfoPb> metas;
+    std::vector<RpcMessage> payloads;
+    for (const auto &key : { cold, fresh }) {
+        request->GetObjects().try_emplace(key);
+        auto &query = metas.emplace_back();
+        query.set_requester_location_acked(key == cold);
+        query.add_payload_indexs(payloads.size());
+        auto *meta = query.mutable_meta();
+        meta->set_object_key(key);
+        meta->set_version(1);
+        meta->set_data_size(value.size());
+        meta->mutable_config()->set_data_format(static_cast<uint32_t>(DataFormat::BINARY));
+        DS_ASSERT_OK(payloads.emplace_back().CopyString(value));
+    }
+    std::mutex registrationMutex;
+    std::vector<UpdateLocationParam> registered;
+    getImpl.asyncUpdateLocationManager_ = std::make_unique<AsyncUpdateLocationManager>();
+    DS_ASSERT_OK(getImpl.asyncUpdateLocationManager_->Init([&](UpdateLocationTask &&task) {
+        std::lock_guard<std::mutex> guard(registrationMutex);
+        registered.insert(registered.end(), task.GetParams().begin(), task.GetParams().end());
+    }));
+    auto rc = getImpl.GetObjectsFromAnywhereSerially(metas, request, payloads, locked, failed, retries);
+    getImpl.asyncUpdateLocationManager_->Stop();
+    DS_ASSERT_OK(rc);
+    ASSERT_EQ(registered.size(), 1u);
+    EXPECT_EQ(registered.front().objectKey, fresh);
+    EXPECT_FALSE(registered.front().refillShm.has_value());
+    EXPECT_EQ(request->GetNotReadyCount(), 0u);
+    EXPECT_EQ(entry->Get(), original);
+    EXPECT_TRUE(original->IsSpilled());
+    EXPECT_TRUE(original->stateInfo.IsPrimaryCopy());
+    ASSERT_TRUE(original->IsShmUnitExistsAndComplete());
+    EXPECT_EQ(std::string(static_cast<char *>(original->GetShmUnit()->GetPointer()), value.size()), value);
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchSpillOomSharesBudgetWithDeferredReads)
+{
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    constexpr char retry[] = "worker.AllocateMemory.afterOOM";
+    constexpr char fallback[] = "worker.PreProcessGetObject.begin";
+    constexpr char wait[] = "worker.SpillReadAdmission.beforeWait";
+    BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).Times(1).WillOnce(Return(Status::OK()));
+    for (int timeoutMs : { 3000, 30 }) {
+        SCOPED_TRACE(timeoutMs);
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        auto &objects = request->GetObjects();
+        for (int i = 0; i < 4; ++i) {
+            objects.try_emplace(std::to_string(timeoutMs) + "-" + std::to_string(i));
+        }
+        // Assign roles in traversal order so the short deadline exercises an already available hot result.
+        auto iter = objects.begin();
+        const auto missingKey = (iter++)->first;
+        const auto hotKey = (iter++)->first;
+        AddReadableObject(hotKey);
+        for (auto cold = iter; cold != objects.end(); ++cold) {
+            AddObject(cold->first);
+            std::shared_ptr<SafeObjType> entry;
+            DS_ASSERT_OK(objectTable_->Get(cold->first, entry));
+            (*entry)->stateInfo.SetSpillState(true);
+        }
+        DS_ASSERT_OK(inject::Set(allocate, "return(K_OUT_OF_MEMORY)"));
+        DS_ASSERT_OK(inject::Set(retry, "call()"));
+        DS_ASSERT_OK(inject::Set(fallback, "call()"));
+        DS_ASSERT_OK(inject::Set(wait, "call()"));
+        Raii clear([&] {
+            for (const char *point : { allocate, retry, fallback, wait }) {
+                (void)inject::Clear(point);
+            }
+        });
+        ScopedRequestContext context;
+        GetRequestContext()->reqTimeoutDuration.Init(timeoutMs);
+        std::set<ReadKey> remote;
+        Timer timer;
+        const Status rc = getImpl.TryGetObjectFromLocal(request, remote);
+        const auto elapsedMs = timer.ElapsedMilliSecond();
+        EXPECT_NE(objects.at(hotKey).params, nullptr);
+        EXPECT_GT(inject::GetExecuteCount(allocate), 0u);
+        EXPECT_EQ(inject::GetExecuteCount(retry), 0u);
+        EXPECT_GT(inject::GetExecuteCount(wait), 0u);
+        if (timeoutMs > 200) {
+            DS_ASSERT_OK(rc);
+            EXPECT_EQ(remote.count(ReadKey(missingKey)), 1u);
+            EXPECT_EQ(inject::GetExecuteCount(fallback), 2u);
+            EXPECT_LE(inject::GetExecuteCount(wait), 40u);
+            EXPECT_LT(elapsedMs, 1000);
+            EXPECT_EQ(request->GetNotReadyCount(), remote.size());
+            std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
+            std::unordered_set<std::string> failed;
+            Status lastRc;
+            DS_ASSERT_OK(getImpl.BatchLockForGet(remote, locked, failed));
+            const auto allocations = inject::GetExecuteCount(allocate);
+            getImpl.AttemptGetObjectsLocally(request, locked, failed, lastRc);
+            EXPECT_EQ(inject::GetExecuteCount(allocate), allocations);
+            EXPECT_EQ(locked.size(), remote.size());
+            auto &refilled = locked.at(ReadKey(iter->first)).safeObj;
+            (*refilled)->SetShmUnit(std::make_shared<ShmUnit>());
+            (*refilled)->stateInfo.SetIncompleted(false);
+            getImpl.AttemptGetObjectsLocally(request, locked, failed, lastRc);
+            EXPECT_NE(iter->second.params, nullptr);
+            EXPECT_EQ(locked.count(ReadKey(iter->first)), 0u);
+            getImpl.BatchUnlockForGet(failed, locked);
+            ++iter;
+            ASSERT_NE(iter, objects.end());
+            auto single = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+            single->GetObjects().try_emplace(iter->first);
+            DS_ASSERT_OK(inject::Set(retry, "return(K_OUT_OF_MEMORY)"));
+            std::set<ReadKey> singleRemote;
+            DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(single, singleRemote));
+            ASSERT_EQ(singleRemote.count(ReadKey(iter->first)), 1u);
+            EXPECT_TRUE(singleRemote.begin()->spillOomVersion.has_value());
+            DS_EXPECT_OK(single->GetObjects().at(iter->first).rc);
+            for (; iter != objects.end(); ++iter) {
+                EXPECT_EQ(remote.count(ReadKey(iter->first)), 1u);
+                EXPECT_EQ(iter->second.params, nullptr);
+                DS_EXPECT_OK(iter->second.rc);
+            }
+        } else {
+            DS_ASSERT_OK(rc);
+            EXPECT_EQ(objects.at(missingKey).rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+            EXPECT_TRUE(remote.empty());
+            EXPECT_EQ(inject::GetExecuteCount(fallback), 0u);
+            EXPECT_EQ(iter->second.rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+            EXPECT_LT(elapsedMs, 180);
+        }
+    }
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchSpillAdmissionRecoversBelowLowWaterAndSkipsOversizedWait)
+{
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    constexpr size_t victimBytes = 4 * 1024 * 1024;
+    AddTransferableObject("victim", victimBytes);
+    std::shared_ptr<SafeObjType> victim;
+    DS_ASSERT_OK(objectTable_->Get("victim", victim));
+    (*victim)->stateInfo.SetSpillState(true);
+    evictionManager_->Add("victim");
+    evictionManager_->EvictionTaskForTest(0);
+    ASSERT_NE((*victim)->GetShmUnit(), nullptr);
+
+    const auto *allocator = memory::Allocator::Instance();
+    const uint64_t recoverable = allocator->GetMemoryAvailToHighWater() + victimBytes / 2;
+    ASSERT_LT(recoverable, allocator->GetMemoryHighWater());
+    const uint64_t oversized = allocator->GetTotalMemoryLimit() + 1;
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    constexpr char wait[] = "worker.SpillReadAdmission.beforeWait";
+    for (const uint64_t size : { recoverable, oversized }) {
+        SCOPED_TRACE(size);
+        const std::string key = std::to_string(size);
+        AddObject(key, 1, size);
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->stateInfo.SetSpillState(true);
+        // Stop the recoverable case at allocation. The oversized case executes the real allocator limit check.
+        DS_ASSERT_OK(inject::Set(allocate, size == recoverable ? "return(K_INVALID)" : "call()"));
+        DS_ASSERT_OK(inject::Set(wait, "call()"));
+        Raii clear([&] {
+            (void)inject::Clear(allocate);
+            (void)inject::Clear(wait);
+        });
+        ScopedRequestContext context;
+        GetRequestContext()->reqTimeoutDuration.Init(2000);
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        request->GetObjects().try_emplace(key);
+        request->GetObjects().try_emplace("missing");
+        std::set<ReadKey> remote;
+        DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+        if (size == recoverable) {
+            EXPECT_EQ(inject::GetExecuteCount(allocate), 2u);
+            EXPECT_GT(inject::GetExecuteCount(wait), 0u);
+            EXPECT_EQ(remote.count(ReadKey(key)), 1u);
+            DS_ASSERT_OK(victim->RLock());
+            EXPECT_EQ((*victim)->GetShmUnit(), nullptr);
+            victim->RUnlock();
+        } else {
+            EXPECT_EQ(inject::GetExecuteCount(allocate), 1u);
+            EXPECT_EQ(inject::GetExecuteCount(wait), 0u);
+            EXPECT_EQ(remote.count(ReadKey(key)), 1u);
+            DS_EXPECT_OK(request->GetObjects().at(key).rc);
+        }
+    }
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchSpillExtentFailureReclaimsWithoutAdmissionWait)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(2000);
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    constexpr size_t victimBytes = 1024 * 1024;
+    AddTransferableObject("victim", victimBytes);
+    std::shared_ptr<SafeObjType> victim;
+    DS_ASSERT_OK(objectTable_->Get("victim", victim));
+    (*victim)->stateInfo.SetSpillState(true);
+    evictionManager_->Add("victim");
+    evictionManager_->EvictionTaskForTest(1024);
+    ASSERT_NE((*victim)->GetShmUnit(), nullptr);
+    AddObject("spilled");
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get("spilled", entry));
+    (*entry)->stateInfo.SetSpillState(true);
+    constexpr char waitPoint[] = "worker.SpillReadAdmission.beforeWait";
+    DS_ASSERT_OK(inject::Set(waitPoint, "call()"));
+    Raii clear([&] { (void)inject::Clear(waitPoint); });
+    bool sawBatchAllocation = false;
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillRepeatedly(Invoke(
+        [&](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &, bool retryOnOom) {
+            if (!retryOnOom) {
+                sawBatchAllocation = true;
+            }
+            return Status(K_OUT_OF_MEMORY, "reason=fresh_extent_unavailable");
+        }));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    request->GetObjects().try_emplace("spilled");
+    request->GetObjects().try_emplace("missing");
+    std::set<ReadKey> remote;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_TRUE(sawBatchAllocation);
+    EXPECT_EQ(remote.count(ReadKey("spilled")), 1u);
+    EXPECT_EQ(remote.count(ReadKey("missing")), 1u);
+    DS_EXPECT_OK(request->GetObjects().at("spilled").rc);
+    EXPECT_EQ(inject::GetExecuteCount(waitPoint), 0u);
+    DS_ASSERT_OK(entry->TryWLock());
+    entry->WUnlock();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool reclaimed = false;
+    while (!reclaimed && std::chrono::steady_clock::now() < deadline) {
+        if (victim->TryRLock().IsOk()) {
+            reclaimed = (*victim)->GetShmUnit() == nullptr;
+            victim->RUnlock();
+        }
+        if (!reclaimed) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    EXPECT_TRUE(reclaimed);
+}
+
+TEST_F(WorkerOcServiceImplTest, SpillReadDeadlineDetachesDestinationBeforeLateCompletion)
+{
+    ScopedRequestContext context;
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    constexpr size_t recordSize = 32 * 1024 * 1024;
+    for (const std::string key : { "large-a", "large-b", "large-c" }) {
+        AddReadableObject(key, 1, recordSize);
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->stateInfo.SetIncompleted(true);
+        (*entry)->stateInfo.SetSpillState(true);
+        request->GetObjects().try_emplace(key);
+    }
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).Times(1).WillOnce(Invoke(
+        [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+            read.needsRead = true;
+            return Status::OK();
+        }));
+    std::function<void(Status)> late;
+    std::shared_ptr<SafeObjType> entry;
+    std::weak_ptr<ShmUnit> original;
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).Times(1).WillOnce(Invoke(
+        [&](const std::string &key, void *, size_t, size_t, std::function<void(Status)> ready) {
+            DS_ASSERT_OK(objectTable_->Get(key, entry));
+            original = (*entry)->GetShmUnit();
+            late = std::move(ready);
+            GetRequestContext()->reqTimeoutDuration.Init(25);
+        }));
+    BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).Times(1).WillOnce(Return(Status::OK()));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    GetRequestContext()->reqTimeoutDuration.Init(2000);
+    std::set<ReadKey> remote;
+    Timer timer;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_LT(timer.ElapsedMilliSecond(), 1000);
+    EXPECT_TRUE(remote.empty());
+    for (const auto &object : request->GetObjects()) {
+        EXPECT_EQ(object.second.rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    }
+    ASSERT_TRUE(late);
+    EXPECT_FALSE(original.expired());
+    DS_ASSERT_OK(entry->TryWLock());
+    EXPECT_EQ((*entry)->GetShmUnit(), nullptr);
+    auto replacement = std::make_shared<ShmUnit>();
+    (*entry)->SetShmUnit(replacement);
+    entry->WUnlock();
+    request.reset();
+    late(Status::OK());
+    late = {};
+    EXPECT_TRUE(original.expired());
+    EXPECT_EQ((*entry)->GetShmUnit(), replacement);
+}
+
+TEST_F(WorkerOcServiceImplTest, BatchGetUnlocksLaterCompletionsWhileFirstReadIsPending)
+{
+    constexpr char waitPoint[] = "worker.SpillReadBatch.beforeCompletionWait";
+    DS_ASSERT_OK(inject::Set(waitPoint, "call()"));
+    Raii clearWait([&] { (void)inject::Clear(waitPoint); });
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    std::unordered_map<std::string, std::shared_ptr<SafeObjType>> entries;
+    for (const std::string key : { "a", "b", "c" }) {
+        AddReadableObject(key);
+        DS_ASSERT_OK(objectTable_->Get(key, entries[key]));
+        (*entries[key])->stateInfo.SetIncompleted(true);
+        (*entries[key])->stateInfo.SetSpillState(true);
+        request->GetObjects().try_emplace(key);
+    }
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillRepeatedly(Invoke(
+        [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+            read.needsRead = true;
+            return Status::OK();
+        }));
+    std::vector<std::shared_ptr<SpillCompletion>> completions;
+    std::vector<std::shared_ptr<SafeObjType>> submitted;
+    std::future<void> disk;
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).Times(3).WillRepeatedly(Invoke(
+        [&](const std::string &key, void *, size_t, size_t, std::function<void(Status)> ready) {
+            auto result = std::make_shared<SpillCompletion>(std::move(ready));
+            completions.emplace_back(std::move(result));
+            submitted.push_back(entries.at(key));
+            if (submitted.size() == entries.size()) {
+                disk = std::async(std::launch::async, [&] {
+                    EXPECT_TRUE(WaitForInjectPointExecuteCount(waitPoint, 1, std::chrono::seconds(2)));
+                    completions[1].reset();
+                    completions[2]->CompleteOnce(Status(K_IO_ERROR, "controlled disk completion"));
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    for (size_t i : { 1u, 2u }) {
+                        auto &entry = submitted[i];
+                        auto rc = entry->TryWLock();
+                        while (rc.IsError() && std::chrono::steady_clock::now() < deadline) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            rc = entry->TryWLock();
+                        }
+                        EXPECT_TRUE(rc.IsOk());
+                        if (rc.IsOk()) {
+                            entry->WUnlock();
+                        }
+                    }
+                    completions[0]->CompleteOnce(Status(K_IO_ERROR, "controlled disk completion"));
+                });
+            }
+        }));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    std::set<ReadKey> remote;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    disk.get();
+    EXPECT_EQ(remote.size(), entries.size());
+}
+
+TEST_F(WorkerOcServiceImplTest, BatchSpillPoolPressureReleasesCompletedKeyBeforeRetry)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(2000);
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    for (const std::string key : { "first", "second" }) {
+        AddReadableObject(key);
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->stateInfo.SetIncompleted(true);
+        (*entry)->stateInfo.SetSpillState(true);
+        request->GetObjects().try_emplace(key);
+    }
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).WillOnce(Return(Status::OK()));
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillRepeatedly(Invoke(
+        [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+            read.needsRead = true;
+            return Status::OK();
+        }));
+    SpillReadBufferPool pool;
+    std::shared_ptr<uint8_t> held;
+    std::function<void(Status)> first;
+    std::string firstKey;
+    int attempts = 0;
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).Times(3).WillRepeatedly(Invoke(
+        [&](const std::string &key, void *, size_t, size_t, std::function<void(Status)> ready) {
+            constexpr size_t block = 4096;
+            std::shared_ptr<uint8_t> buffer;
+            auto rc = pool.Allocate(block, block, block, buffer, SpillReadAdmission::TRY);
+            ++attempts;
+            if (attempts == 1) {
+                DS_ASSERT_OK(rc);
+                firstKey = key;
+                held = std::move(buffer);
+                first = std::move(ready);
+            } else if (held) {
+                EXPECT_EQ(rc.GetCode(), K_TRY_AGAIN);
+                ready(rc);
+                first(Status::OK());
+                held.reset();
+            } else {
+                EXPECT_NE(key, firstKey);
+                auto access = std::async(std::launch::async, [&] {
+                    std::shared_ptr<SafeObjType> entry;
+                    RETURN_IF_NOT_OK(objectTable_->Get(firstKey, entry));
+                    RETURN_IF_NOT_OK(entry->TryRLock());
+                    Raii unlock([&] { entry->RUnlock(); });
+                    EXPECT_TRUE((*entry)->IsShmUnitExistsAndComplete());
+                    return Status::OK();
+                });
+                DS_EXPECT_OK(access.get());
+                ready(rc);
+            }
+        }));
+    std::set<ReadKey> remote;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_TRUE(remote.empty());
+    EXPECT_EQ(request->GetReadyCount(), request->GetObjects().size());
+    EXPECT_EQ(pool.Used(), 0u);
+}
+
+TEST_F(WorkerOcServiceImplTest, BatchSpillCapacityRetryStopsAtDeadline)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(50);
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    const std::string key = "saturated";
+    AddReadableObject(key);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(key, entry));
+    (*entry)->stateInfo.SetIncompleted(true);
+    (*entry)->stateInfo.SetSpillState(true);
+    request->GetObjects().try_emplace(key);
+    request->GetObjects().try_emplace("missing");
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).WillOnce(Return(Status::OK()));
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillRepeatedly(Invoke(
+        [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+            read.needsRead = true;
+            return Status::OK();
+        }));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).Times(AtLeast(1)).WillRepeatedly(Invoke(
+        [](const std::string &, void *, size_t, size_t, std::function<void(Status)> ready) {
+            ready(Status(K_TRY_AGAIN, "engine full"));
+        }));
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    std::set<ReadKey> remote;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_TRUE(remote.empty());
+    EXPECT_EQ(request->GetObjects().at(key).rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    DS_ASSERT_OK(entry->TryWLock());
+    EXPECT_TRUE((*entry)->stateInfo.IsIncomplete());
+    entry->WUnlock();
 }
 
 TEST_F(WorkerOcServiceImplTest, GetLocationCleanupUsesNormalCause)

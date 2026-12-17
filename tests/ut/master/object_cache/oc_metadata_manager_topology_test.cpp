@@ -592,6 +592,20 @@ TEST_F(OCMetadataManagerTopologyTest, QueryMetaCanSkipRequesterLocationRegistrat
         ASSERT_TRUE(manager.metaShards_[manager.GetShardIndex(key)].table.find(accessor, key));
         EXPECT_EQ(accessor->second.locations.at(TARGET_ADDRESS), AckState::UNACK);
     }
+    for (const auto &meta : response.query_metas()) {
+        EXPECT_FALSE(meta.requester_location_acked());
+    }
+    {
+        TbbMetaTable::accessor accessor;
+        ASSERT_TRUE(manager.metaShards_[manager.GetShardIndex(keys.front())].table.find(accessor, keys.front()));
+        accessor->second.locations.at(TARGET_ADDRESS) = AckState::ACK;
+    }
+    response.Clear();
+    DS_ASSERT_OK(manager.QueryMetaFromMetaTable(request, keys, response, payloads, missing));
+    ASSERT_EQ(response.query_metas_size(), keys.size());
+    for (const auto &meta : response.query_metas()) {
+        EXPECT_EQ(meta.requester_location_acked(), meta.meta().object_key() == keys.front());
+    }
 }
 
 TEST_F(OCMetadataManagerTopologyTest, BatchExistsPreservesReadableLocationSemantics)

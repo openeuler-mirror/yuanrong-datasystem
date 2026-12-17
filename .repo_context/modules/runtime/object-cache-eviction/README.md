@@ -244,14 +244,24 @@
   - `eviction_reserve_mem_threshold_mb`: 参与 object/stream 高水位阈值计算，默认 10240 MB。
   - `spill_directory`: 为空时禁用本地 spill。
   - `spill_size_limit`: spill 目录容量限制，0 表示使用启动时目录空闲空间的 95%。
-  - `spill_thread_num`: `SpillThread` 和 `SpillFileManager` 并行度，默认 8。
-  - `spill_io_mode`: `buffered`（默认）保留同步写路径；`direct_io_uring` 为每个 `SpillFileManager` 创建独立 ring，
-    准备线程只提交持有 SHM lease 的异步请求。
-    ring depth 16、反压上限 64 请求/8 MiB、WRITE batch 32 请求/4 MiB/1 ms 是内部策略，不增加用户可见配置；
-    WRITE 已完成但尚未被 future 消费的请求仍计入反压。空队列允许一个超过 8 MiB 的对象进入，避免大对象永久
-    返回 `K_TRY_AGAIN`。Direct I/O 内部对齐固定为 4 KiB，不依赖全局 `memory_alignment`；地址或长度不满足
-    Direct I/O 约束的对象写入独立 buffered fallback 文件。将 `memory_alignment` 配为 4096 可提高 Direct 路径
-    覆盖率，但不是启用 `direct_io_uring` 的启动前提。direct async spill 不执行 DATASYNC，也不预分配 spill 文件。
+  - `spill_thread_num` 控制准备线程数，默认 8。配置 spill 目录后，`WorkerOcSpill::Init` 创建 4 个 `SpillFileManager`。
+  - `spill_io_mode` 默认 `buffered`。在 `direct_io_uring` 模式下，每个 manager 尝试初始化独立的 ring。
+    Worker 采用 `SpillIoEngineOptions` 的深度 48、容量 192，字节预算 24 MiB。写入布局见
+    `PrepareAsyncWriteLayout`，默认从 64 KiB 起尝试 Direct I/O，物理长度向上对齐到 4 KiB，
+    超过 64 MiB 中转池容量时回退到 buffered 文件。
+  - 多 key Get 通过 `HasAsyncReadBackend` 检查各 manager 的原子就绪标志和引擎健康状态。
+    降级和关闭会清除就绪标志。具体文件能否异步读仍由 `ActiveSpillFile` 在提交时判断。
+    `LocalSpillReadBatch` 每个请求最多跟踪 192 项、通常 24 MiB，超大对象独占窗口。
+    内存压力下先排空在途读，再按剩余时限共享 200 ms 等待预算。同步回退分配不重启 OOM 退避，
+    分配失败仍允许远端查询。请求内的 ReadKey 记录发生 OOM 的版本，元数据查询前后仍检查已回填的
+    SHM 和新版本，但不重复回填同版本的 spill。若没有其他数据来源则保留原条目并返回 OOM。
+    同版本远端拉取和内联数据通过 PrepareRemoteGetEntry 使用临时条目，只有成功且完整、版本和大小匹配的
+    SHM 才由 CommitSpillRefill 接回原条目。单 key 分配重试耗尽和异步快照分配失败也记录 OOM 版本。
+    同版本回填不进入普通新增副本清理。QueryMetaInfoPb.requester_location_acked 为真时跳过重复登记，
+    否则登记任务携带本次 SHM 的弱引用。RollbackLocationUpdates 持对象写锁核对版本和 SHM 身份，
+    仅释放仍匹配的回填内存，保留原 SSD 副本。per-reader 和 RH2D pipeline 请求保留逐 key 处理。
+    批读快照池或引擎队列满时，提交返回 K_TRY_AGAIN。批次释放未提交对象、消费在途完成，
+    再按剩余 RPC 时限让出 bthread 并重新检查对象。普通同步读取保留原容量等待语义。
   - `spill_file_max_size_mb`: 单个 spill 文件大小上限，默认 200 MB。
   - `spill_file_open_limit`: spill 文件打开 fd 上限，默认 512。
   - `spill_to_remote_worker`: 允许将本地内存压力迁移到其他 worker 内存，默认 false。
@@ -302,6 +312,8 @@
 - Fast verification commands:
   - `ctest -R EvictionManagerTest`
   - `ctest -R SpillEvictionTest`
+  - `ctest -R 'KVClientSpill(Engine|Append|Ub)Test'` 覆盖同 ring 并发回填、路由 Append 和 UB 写回。
+    UB 用例需要 `-U on` 构建，验证时应检查 direct ring 用例是否跳过。
   - `ctest -R KVCacheClientEvictTest`
   - `ctest -R EvictPrimaryRedirectScaleTest`
   - `bazel test //tests/ut/master/object_cache:resource_manager_policy_rollout_test --dynamic_mode=off`

@@ -1478,9 +1478,12 @@ Status OCMetadataManager::QueryMetaFromMetaTable(const QueryMetaReqPb &req, cons
             if (!req.skip_add_location() && !info.meta().is_append()) {
                 TryGetObjectData(objectKey, accessor, payloadSize, info, payloads);
                 // Existing ACK locations are ready, and existing UNACK locations already track an in-flight fetch.
-                if (accessor->second.locations.find(address) == accessor->second.locations.end()) {
+                const auto location = accessor->second.locations.find(address);
+                if (location == accessor->second.locations.end()) {
                     accessor->second.locations[address] = AckState::UNACK;
                     RETURN_IF_NOT_OK(objectStore_->AddObjectLocation(objectKey, address));
+                } else {
+                    info.set_requester_location_acked(location->second == AckState::ACK);
                 }
             }
         }

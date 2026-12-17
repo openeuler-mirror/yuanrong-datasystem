@@ -24,12 +24,15 @@
 #include <deque>
 #include <future>
 #include <map>
+#include <memory>
+#include <optional>
 #include <vector>
 
 #include "datasystem/common/util/thread.h"
 #include "datasystem/utils/status.h"
 
 namespace datasystem {
+class ShmUnit;
 namespace object_cache {
 const int UPDATE_LOCATION_QUEUE_NUM = 4; // The number of queues for update location task
 const int AGGREGRATE_TASK_PARAMS_THRESHOLD = 300; // The number of queues for update location task
@@ -42,6 +45,8 @@ struct UpdateLocationParam {
     // thread that eventually calls CreateCopyMeta can re-establish it for
     // correlated logging and downstream propagation.
     std::string traceID;
+    // A failed refill registration owns only this SHM, even if the same version has since been refilled again.
+    std::optional<std::weak_ptr<ShmUnit>> refillShm{};
 };
 
 class UpdateLocationTask {

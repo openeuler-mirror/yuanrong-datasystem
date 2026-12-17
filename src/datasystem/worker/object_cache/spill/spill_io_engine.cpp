@@ -124,7 +124,7 @@ Status SpillIoEngine::EnqueueWrite(int fd, SpillIoBuffer buffer, uint64_t size, 
     request->size = size;
     request->offset = offset;
     request->callback = std::move(callback);
-    return Enqueue(std::move(request));
+    return Enqueue(std::move(request), SpillReadAdmission::TRY);
 }
 
 Status SpillIoEngine::Read(int fd, void *buffer, uint64_t size, uint64_t offset, std::shared_ptr<uint8_t> owned,
@@ -151,7 +151,7 @@ Status SpillIoEngine::Read(int fd, void *buffer, uint64_t size, uint64_t offset,
 }
 
 Status SpillIoEngine::EnqueueRead(int fd, SpillIoBuffer buffer, uint64_t size, uint64_t offset,
-                                  CompletionCallback callback)
+                                  CompletionCallback callback, SpillReadAdmission admission)
 {
     auto request = std::make_shared<Request>();
     request->type = RequestType::READ;
@@ -160,7 +160,7 @@ Status SpillIoEngine::EnqueueRead(int fd, SpillIoBuffer buffer, uint64_t size, u
     request->size = size;
     request->offset = offset;
     request->callback = std::move(callback);
-    return Enqueue(std::move(request));
+    return Enqueue(std::move(request), admission);
 }
 
 bool IsValidSpillAlignment(size_t alignment)
@@ -182,7 +182,8 @@ Status AllocateAlignedSpillMemory(size_t alignment, size_t size, void *&data)
     return Status::OK();
 }
 
-Status SpillReadBufferPool::Allocate(uint64_t size, size_t alignment, uint64_t limit, std::shared_ptr<uint8_t> &buffer)
+Status SpillReadBufferPool::Allocate(uint64_t size, size_t alignment, uint64_t limit, std::shared_ptr<uint8_t> &buffer,
+                                     SpillReadAdmission admission)
 {
     CHECK_FAIL_RETURN_STATUS(size > 0 && size <= limit, K_INVALID, "Invalid spill read buffer size");
     auto state = state_;
@@ -190,6 +191,7 @@ Status SpillReadBufferPool::Allocate(uint64_t size, size_t alignment, uint64_t l
         std::unique_lock<std::mutex> lock(state->mutex);
         auto ready = [&] { return state->stopped || size <= limit - state->bytes; };
         if (!ready()) {
+            CHECK_FAIL_RETURN_STATUS(admission == SpillReadAdmission::WAIT, K_TRY_AGAIN, "Spill read buffer pool full");
             const auto remaining = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
             CHECK_FAIL_RETURN_STATUS(state->cv.wait_for(lock, std::chrono::microseconds(remaining), ready),
                                      K_RPC_DEADLINE_EXCEEDED, "Timed out waiting for a spill read buffer");
@@ -234,7 +236,7 @@ Status SpillIoEngine::AllocateBounceBuffer(uint64_t size, std::shared_ptr<uint8_
     return readBuffers_.Allocate(size, options_.directAlignment, options_.bouncePoolBytes, buffer);
 }
 
-Status SpillIoEngine::Enqueue(std::shared_ptr<Request> request)
+Status SpillIoEngine::Enqueue(std::shared_ptr<Request> request, SpillReadAdmission admission)
 {
     bool wakeIdle = false;
     CHECK_FAIL_RETURN_STATUS(request->fd >= 0 && request->buffer.data != nullptr && request->size > 0
@@ -245,11 +247,17 @@ Status SpillIoEngine::Enqueue(std::shared_ptr<Request> request)
                              K_INVALID, "Spill direct IO request is not aligned");
     {
         std::unique_lock<std::mutex> lock(queueMutex_);
-        if (request->type == RequestType::READ) {
+        if (admission == SpillReadAdmission::WAIT) {
             RETURN_IF_NOT_OK(WaitForAdmission(lock, *request));
-            INJECT_POINT_NO_RETURN("SpillIoEngine.EnqueueRead.afterAdmission");
+        } else if (request->type == RequestType::READ) {
+            CHECK_FAIL_RETURN_STATUS(accepting_ && !stopping_, K_INTERRUPTED, "Spill IO engine is stopping");
         }
         RETURN_IF_NOT_OK(CheckAdmission(request->size));
+        if (request->type == RequestType::READ) {
+            INJECT_POINT_NO_RETURN("SpillIoEngine.EnqueueRead.afterAdmission");
+            CHECK_FAIL_RETURN_STATUS(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs() > 0,
+                                     K_RPC_DEADLINE_EXCEEDED, "Spill read deadline exceeded before enqueue");
+        }
         const bool wakePending = readQueue_.empty() && writeQueue_.empty() && InflightCountLocked() != 0
                                  && InflightCountLocked() < options_.queueDepth;
         wakeIdle = readQueue_.empty() && writeQueue_.empty() && InflightCountLocked() == 0;

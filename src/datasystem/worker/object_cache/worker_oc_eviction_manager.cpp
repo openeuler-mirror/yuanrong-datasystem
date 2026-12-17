@@ -1596,6 +1596,35 @@ void WorkerOcEvictionManager::SubmitEvictionTask(uint64_t needSize, bool forceEv
     }
 }
 
+bool WorkerOcEvictionManager::SpillReadReservation::TryAcquire(uint64_t bytes)
+{
+    if (bytes == 0) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(owner_.spillReadAdmissionMutex_);
+    if (bytes_ != 0) {
+        return false;
+    }
+    auto *allocator = memory::Allocator::Instance();
+    uint64_t available = std::min(allocator->GetMemoryAvailToHighWater(), allocator->GetTotalRealMemoryFree());
+    INJECT_POINT_NO_RETURN("worker.SpillReadAdmission.available", [&available](uint64_t bytes) { available = bytes; });
+    const uint64_t reserved = owner_.spillReadReservedBytes_;
+    if (reserved > available || bytes > available - reserved) {
+        return false;
+    }
+    owner_.spillReadReservedBytes_ += bytes;
+    bytes_ = bytes;
+    return true;
+}
+
+WorkerOcEvictionManager::SpillReadReservation::~SpillReadReservation()
+{
+    if (bytes_ != 0) {
+        std::lock_guard<std::mutex> lock(owner_.spillReadAdmissionMutex_);
+        owner_.spillReadReservedBytes_ -= bytes_;
+    }
+}
+
 Status WorkerOcEvictionManager::GetAllObjectsInfo(std::vector<EvictionList::Node> &res, EvictionList::Node &oldest)
 {
     StableRouteReadGuard stableRoute(*this);

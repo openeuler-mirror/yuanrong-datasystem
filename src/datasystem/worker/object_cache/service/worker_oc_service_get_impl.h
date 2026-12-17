@@ -260,6 +260,10 @@ private:
         bool insert;
     };
 
+    Status PrepareRemoteGetEntry(const ReadKey &key, const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry,
+                                 std::shared_ptr<SafeObjType> &staged);
+    Status CommitSpillRefill(const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry, SafeObjType &staged);
+
     struct GetObjectInfo {
         const ReadKey *readKey;
         LockedEntity *entry = nullptr;
@@ -296,16 +300,12 @@ private:
     /**
      * @brief Group send create multi copy meta.
      * @param[in] paramGroupByAddress The params grouped by address.
-     * @param[in] params The update location params.
      * @param[out] retryParams The retry params.
-     * @param[out] clearMetaKeys The objectKey that need clear location meta.
-     * @param[out] retryParams The objectKey that need clear objects.
+     * @param[out] failed Registrations to roll back, including their SHM ownership.
      */
     void GroupSendCreateMultiCopyMeta(
         std::unordered_map<HostPort, std::vector<UpdateLocationParam>> &paramsGroupByAddress,
-        std::vector<UpdateLocationParam> &params, std::vector<UpdateLocationParam> &retryParams,
-        std::unordered_map<std::string, uint64_t> &clearMetaKeys,
-        std::unordered_map<std::string, uint64_t> &clearObjectKeys);
+        std::vector<UpdateLocationParam> &retryParams, std::vector<UpdateLocationParam> &failed);
 
     /**
      * @brief UpdateLocationTask redirect keys to retry.
@@ -425,9 +425,25 @@ private:
      * @param[in,out] remoteObjectKeys Misses that need a metadata lookup.
      * @param[in] allowPrimaryRefill Whether to refresh an expired local copy directly from its recorded primary.
      * @param[in] request Session information used only when the local key is Append.
+     * @param[in] retrySpillAllocation Allow the synchronous refill to back off on allocation failure.
      */
     Status PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys,
-                               bool allowPrimaryRefill, const GetRequest *request = nullptr);
+                               bool allowPrimaryRefill, const GetRequest *request = nullptr,
+                               bool retrySpillAllocation = true);
+    struct PendingLocalSpillRead;
+    struct LocalSpillReadBatch;
+    enum class LocalSpillReadResult {
+        READY, MISS, DEFERRED, WINDOW_FULL, ADMISSION_PRESSURE, ALLOCATION_FAILED, EXTENT_UNAVAILABLE
+    };
+    enum class LocalGetMode { NORMAL, PREPARED, BATCH_FALLBACK };
+    using EvictionTouch = std::pair<std::string, uint64_t>;
+    Status ProcessLocalGetObject(const std::shared_ptr<GetRequest> &request, const std::string &objectKey,
+                                 GetObjInfo &objectInfo, std::set<ReadKey> &remoteObjectKeys,
+                                 std::vector<EvictionTouch> &needEvictKeys, LocalGetMode mode);
+    LocalSpillReadResult TryPrepareLocalGet(const std::string &key, GetObjInfo &info,
+                                            std::unique_ptr<PendingLocalSpillRead> &pending, uint64_t pendingBytes,
+                                            uint64_t &allocationBytes);
+    void FinishLocalSpillRead(PendingLocalSpillRead &pending, Status rc, std::set<ReadKey> &remoteObjectKeys);
 
     /**
      * @brief Preprocess for get one object from memory, in this case, we only hold RLock instead of WLock, because the
@@ -470,13 +486,13 @@ private:
      * @brief Get object data from remote worker based on object meta.
      * @param[in] address The remote worker address.
      * @param[in] primaryAddress The remote primary worker address.
-     * @param[in] updateLocation Determines whether to update the location information of the master.
+     * @param[in] deferLocationUpdate Let the caller register the copy after batch processing or spill refill.
      * @param[in] dataSize The object data size.
      * @param[out] objectKV The reserved and locked safe object and its corresponding objectKey.
      * @return Status of the call.
      */
     Status GetObjectFromRemoteWorkerAndDump(const std::string &address, const std::string &primaryAddress,
-                                            uint64_t dataSize, ReadObjectKV &objectKV, bool isAsyncBatchGet,
+                                            uint64_t dataSize, ReadObjectKV &objectKV, bool deferLocationUpdate,
                                             ForwardedHixlRead &read);
 
     /**
@@ -484,14 +500,13 @@ private:
      * @param[out] objectKV The reserved and locked safe object and its corresponding objectKey.
      * @return Status of the call.
      */
-    Status ProcessObjectEntryAndSyncMetadata(ReadObjectKV &objectKV, bool isAsyncBatchGet);
+    Status ProcessObjectEntryAndSyncMetadata(ReadObjectKV &objectKV, bool deferLocationUpdate);
 
     /**
-     * @brief Update location to master.
-     * @param[in] clearKeyVersions Object key and version map.
-     * @return Status of the call.
+     * @brief Roll back rejected location registrations after releasing the Get locks.
+     * @param[in] failed The registrations and their rollback scope.
      */
-    void ClearObjectsByObjectKeys(const std::unordered_map<std::string, uint64_t> &clearKeyVersions);
+    void RollbackLocationUpdates(const std::vector<UpdateLocationParam> &failed);
 
     /**
      * @brief Helper function to allocate aggregated memory for objects at Batch Get.
@@ -648,7 +663,6 @@ private:
      */
     // The second field is the object version observed by the Get. Background Heat updates revalidate this version
     // under the owning object lock before reading allocator-accounted size.
-    using EvictionTouch = std::pair<std::string, uint64_t>;
     void SubmitAsyncAddEvictTask(std::vector<EvictionTouch> objects, bool isRefill = false);
     void ApplyEvictionTouch(const EvictionTouch &touch, bool isRefill);
 
@@ -723,7 +737,8 @@ private:
      * @return Status of the call.
      */
     Status GetObjectFromRemoteOnLock(const ObjectMetaPb &meta, const std::shared_ptr<GetRequest> &request,
-                                     const std::string &address, bool singleCopy, ReadObjectKV &objectKV);
+                                     const std::string &address, bool singleCopy, ReadObjectKV &objectKV,
+                                     bool deferLocationUpdate = false);
 
     /**
      * @brief Get batch of object data from remote cache (remote worker or redis) within the lock.
@@ -957,7 +972,8 @@ private:
      */
     Status GetObjectFromQueryMetaResultOnLock(const std::shared_ptr<GetRequest> &request,
                                               const master::QueryMetaInfoPb &queryMeta,
-                                              std::vector<RpcMessage> &payloads, ReadObjectKV &objectKV);
+                                              std::vector<RpcMessage> &payloads, ReadObjectKV &objectKV,
+                                              bool deferLocationUpdate = false);
 
     /**
      * @brief Check if object is near-death.
@@ -1018,7 +1034,7 @@ private:
      * @param[in] objectKV The safe object to update and its corresponding objectKey.
      * @return Status of the call.ocm
      */
-    Status KeepObjectDataInMemory(ReadObjectKV &objectKV);
+    Status KeepObjectDataInMemory(ReadObjectKV &objectKV, bool retrySpillAllocation = true);
 
     /**
      * @brief Query the metadata of the specified objects in the master.

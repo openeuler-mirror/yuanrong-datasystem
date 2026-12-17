@@ -14,12 +14,17 @@
  * limitations under the License.
  */
 
+#include <cerrno>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <chrono>
+#include <array>
+#include <cstdlib>
 #include <functional>
 #include <future>
+#include <regex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -129,6 +134,298 @@ protected:
     }
 };
 
+class KVClientBatchDiskHitTest : public KVClientHitTest {
+public:
+    void CheckMultiObjectDiskHit(const std::string &admissionAction = "");
+
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientHitTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -spill_io_mode=direct_io_uring -arena_per_tenant=1";
+    }
+};
+
+namespace {
+std::string SpillTestValue(const std::string &key, size_t size)
+{
+    std::string value = key;
+    value.push_back('\0');
+    value.reserve(size);
+    while (value.size() < size) {
+        value.append(value, 0, std::min(value.size(), size - value.size()));
+    }
+    value.resize(size);
+    return value;
+}
+
+bool MatchesSpillTestValue(const std::string &key, size_t expectedSize, std::string_view actual)
+{
+    return actual.size() == expectedSize && actual == SpillTestValue(key, expectedSize);
+}
+}  // namespace
+
+class KVClientSingleGetQdTest : public OCClientCommon {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        opts.numWorkers = 1;
+        opts.numCoordinators = 1;
+        opts.enableSpill = true;
+        opts.workerGflagParams =
+            " -shared_memory_size_mb=128 -v=0"
+            " -spill_io_mode=direct_io_uring";
+    }
+
+protected:
+    static constexpr size_t engineCount = 4;
+    static constexpr size_t objectCount = 512;
+    static constexpr size_t objectSize = 128 * 1024;
+
+    void CheckOverlappingGets(size_t concurrency);
+
+    void PrepareSpilledKeys(const std::shared_ptr<KVClient> &client, std::vector<std::string> &keys,
+                            bool singleEngine = false)
+    {
+        for (size_t i = 0; keys.size() < objectCount; ++i) {
+            const auto key = "qd_read_" + std::to_string(i);
+            // The system-role client uses an empty tenant ID, so spill hashes the raw key.
+            if (singleEngine && std::hash<std::string>{}(key) % engineCount != 0) {
+                continue;
+            }
+            DS_ASSERT_OK(client->Set(key, SpillTestValue(key, objectSize)));
+            keys.emplace_back(key);
+        }
+        constexpr size_t fillerCount = 256;
+        constexpr size_t fillerSize = 1024 * 1024;
+        for (size_t i = 0; i < fillerCount; ++i) {
+            DS_ASSERT_OK(client->Set("qd_filler_" + std::to_string(i), std::string(fillerSize, 'f')));
+        }
+        for (size_t i = 0; i < fillerCount; ++i) {
+            DS_ASSERT_OK(client->Del("qd_filler_" + std::to_string(i)));
+        }
+    }
+
+    void ReadQdSamples(std::vector<std::vector<uint64_t>> &samples, std::vector<std::vector<uint64_t>> &windows);
+
+    void CheckValues(const std::vector<std::string> &keys, std::vector<Optional<ReadOnlyBuffer>> &buffers,
+                     size_t expectedSize)
+    {
+        ASSERT_EQ(keys.size(), objectCount);
+        ASSERT_EQ(buffers.size(), keys.size());
+        for (size_t i = 0; i < keys.size(); ++i) {
+            ASSERT_TRUE(buffers[i]) << keys[i];
+            const auto *data = static_cast<const char *>(buffers[i]->ImmutableData());
+            const std::string_view actual(data, buffers[i]->GetSize());
+            ASSERT_TRUE(MatchesSpillTestValue(keys[i], expectedSize, actual)) << keys[i];
+        }
+    }
+};
+
+void KVClientSingleGetQdTest::ReadQdSamples(std::vector<std::vector<uint64_t>> &samples,
+                                           std::vector<std::vector<uint64_t>> &windows)
+{
+    std::ifstream log(cluster_->GetRootDir() + "/worker0/log/datasystem_worker.INFO.log");
+    ASSERT_TRUE(log.is_open());
+    std::regex pattern("SpillGetQdSnapshot read_ops=([0-9]+) write_ops=([0-9]+) area_ns=([0-9]+) "
+                       "observed_ns=([0-9]+) full_ns=([0-9]+) read_errors=([0-9]+) read_cqe_bytes=([0-9]+)");
+    std::array<bool, engineCount> directRings{};
+    const std::regex ringPattern(R"(\[SpillAsync\] manager=([0-9]+) backend=direct_io_uring ring_depth=48 )");
+    std::regex windowPattern("SpillReadQdWindow index=([0-9]+) area_ns=([0-9]+) observed_ns=([0-9]+) "
+                             "full_ns=([0-9]+)");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    std::string line;
+    for (;;) {
+        const auto nextLine = log.tellg();
+        if (!std::getline(log, line) || log.eof()) {
+            ASSERT_FALSE(log.bad());
+            if ((samples.size() >= 2 && windows.size() >= 2) || std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            // The worker may have flushed only part of the last line.
+            log.clear();
+            log.seekg(nextLine);
+            ASSERT_TRUE(log.good());
+            continue;
+        }
+        std::smatch match;
+        if (std::regex_search(line, match, ringPattern)) {
+            const auto index = std::stoul(match[1].str());
+            ASSERT_LT(index, directRings.size());
+            directRings[index] = true;
+        }
+        if (std::regex_search(line, match, pattern)) {
+            std::vector<uint64_t> sample;
+            for (size_t i = 1; i < match.size(); ++i) {
+                sample.emplace_back(std::stoull(match[i].str()));
+            }
+            samples.emplace_back(std::move(sample));
+        }
+        if (std::regex_search(line, match, windowPattern)) {
+            windows.push_back({ std::stoull(match[1].str()), std::stoull(match[2].str()),
+                                std::stoull(match[3].str()), std::stoull(match[4].str()) });
+        }
+    }
+    ASSERT_TRUE(std::all_of(directRings.begin(), directRings.end(), [](bool ready) { return ready; }));
+}
+
+TEST_F(KVClientSingleGetQdTest, DISABLED_SingleGet512Keys)
+{
+    constexpr double targetQd = 48;
+    std::shared_ptr<KVClient> client;
+    InitTestKVClient(0, client);
+    std::vector<std::string> keys;
+    ASSERT_NO_FATAL_FAILURE(PrepareSpilledKeys(client, keys, true));
+    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "worker.Get.spillQdSnapshot", "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "worker.Spill.readQdWindow", "call(48,464)"));
+    std::vector<Optional<ReadOnlyBuffer>> buffers;
+    DS_ASSERT_OK(client->Get(keys, buffers));
+    ASSERT_NO_FATAL_FAILURE(CheckValues(keys, buffers, objectSize));
+    std::vector<std::vector<uint64_t>> samples;
+    std::vector<std::vector<uint64_t>> windows;
+    ASSERT_NO_FATAL_FAILURE(ReadQdSamples(samples, windows));
+    ASSERT_EQ(samples.size(), 2u);
+    const auto &a = samples.front();
+    const auto &b = samples.back();
+    ASSERT_EQ(b[0] - a[0], objectCount);
+    ASSERT_EQ(b[1] - a[1], 0u);
+    ASSERT_EQ(b[5] - a[5], 0u);
+    ASSERT_EQ(b[6] - a[6], objectCount * objectSize);
+    // observed_ns sums wall time across all four rings. Only the targeted ring contributes read area.
+    const double elapsedNs = static_cast<double>(b[3] - a[3]) / engineCount;
+    ASSERT_GT(elapsedNs, 0);
+    LOG(INFO) << "SingleGet512 QD=" << (b[2] - a[2]) / elapsedNs
+              << " full_fraction=" << (b[4] - a[4]) / elapsedNs;
+    // Full-request average includes both initial fill and the final <= QD reads.
+    constexpr double minimumWholeRequestQdFraction = 0.8;
+    EXPECT_GE((b[2] - a[2]) / elapsedNs, targetQd * minimumWholeRequestQdFraction);
+    ASSERT_EQ(windows.size(), 2u);
+    EXPECT_EQ(windows[0][0], 48u);
+    EXPECT_EQ(windows[1][0], objectCount - 48u);
+    const double steadyNs = windows[1][2] - windows[0][2];
+    ASSERT_GT(steadyNs, 0);
+    const double steadyQd = (windows[1][1] - windows[0][1]) / steadyNs;
+    const double steadyFullFraction = (windows[1][3] - windows[0][3]) / steadyNs;
+    LOG(INFO) << "SingleGet512 middle_QD=" << steadyQd << " middle_full_fraction=" << steadyFullFraction;
+    constexpr double minimumSteadyFraction = 0.95;
+    EXPECT_GE(steadyQd, targetQd * minimumSteadyFraction);
+    EXPECT_GE(steadyFullFraction, minimumSteadyFraction);
+}
+
+void KVClientSingleGetQdTest::CheckOverlappingGets(size_t concurrency)
+{
+    constexpr auto timeout = std::chrono::seconds(30);
+    std::vector<std::shared_ptr<KVClient>> clients(concurrency);
+    for (auto &client : clients) {
+        InitTestKVClient(0, client);
+    }
+    std::vector<std::string> keys;
+    ASSERT_NO_FATAL_FAILURE(PrepareSpilledKeys(clients.front(), keys));
+    std::vector<std::vector<Optional<ReadOnlyBuffer>>> results(concurrency);
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    std::vector<std::future<Status>> requests;
+    requests.reserve(concurrency);
+    const std::vector<std::string> reverseKeys(keys.rbegin(), keys.rend());
+    for (size_t i = 0; i < concurrency; ++i) {
+        requests.emplace_back(std::async(std::launch::async, [&, i, ready] {
+            ready.wait();
+            return clients[i]->Get(i % 2 == 0 ? keys : reverseKeys, results[i]);
+        }));
+    }
+    start.set_value();
+    for (size_t i = 0; i < concurrency; ++i) {
+        ASSERT_EQ(requests[i].wait_for(timeout), std::future_status::ready);
+        DS_ASSERT_OK(requests[i].get());
+        ASSERT_NO_FATAL_FAILURE(CheckValues(i % 2 == 0 ? keys : reverseKeys, results[i], objectSize));
+    }
+    std::vector<Optional<ReadOnlyBuffer>> warmBuffers;
+    DS_ASSERT_OK(clients.front()->Get(keys, warmBuffers));
+    ASSERT_NO_FATAL_FAILURE(CheckValues(keys, warmBuffers, objectSize));
+}
+
+TEST_F(KVClientSingleGetQdTest, DISABLED_OverlappingGet512Keys)
+{
+    CheckOverlappingGets(2);
+}
+
+TEST_F(KVClientSingleGetQdTest, DISABLED_EightOverlappingGet512Keys)
+{
+    CheckOverlappingGets(8);
+}
+
+class KVClientIndependentGetQdTest : public KVClientSingleGetQdTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientSingleGetQdTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -shared_memory_size_mb=1024";
+    }
+
+protected:
+    static constexpr size_t concurrency = 8;
+    static constexpr size_t logicalSize = 128 * 1024 + 64;
+
+    void PrepareIndependentKeys(std::vector<std::shared_ptr<KVClient>> &clients,
+                                std::vector<std::vector<std::string>> &keys)
+    {
+        constexpr size_t fillerCount = 2048;
+        constexpr size_t fillerSize = 1024 * 1024;
+        for (size_t lane = 0; lane < concurrency; ++lane) {
+            InitTestKVClient(0, clients[lane]);
+            keys[lane].reserve(objectCount);
+            for (size_t index = 0; index < objectCount; ++index) {
+                keys[lane].emplace_back("independent_" + std::to_string(lane) + "_" + std::to_string(index));
+                DS_ASSERT_OK(clients[lane]->Set(keys[lane].back(), SpillTestValue(keys[lane].back(), logicalSize)));
+            }
+        }
+        for (size_t index = 0; index < fillerCount; ++index) {
+            DS_ASSERT_OK(clients.front()->Set("independent_filler_" + std::to_string(index),
+                                              std::string(fillerSize, 'f')));
+        }
+        for (size_t index = 0; index < fillerCount; ++index) {
+            DS_ASSERT_OK(clients.front()->Del("independent_filler_" + std::to_string(index)));
+        }
+    }
+};
+
+TEST_F(KVClientIndependentGetQdTest, DISABLED_EightIndependentGet512Keys)
+{
+    constexpr auto timeout = std::chrono::seconds(30);
+    std::vector<std::shared_ptr<KVClient>> clients(concurrency);
+    std::vector<std::vector<std::string>> keys(concurrency);
+    ASSERT_NO_FATAL_FAILURE(PrepareIndependentKeys(clients, keys));
+    std::array<size_t, engineCount> readsPerEngine{};
+    for (const auto &lane : keys) {
+        for (const auto &key : lane) {
+            ++readsPerEngine[std::hash<std::string>{}(key) % engineCount];
+        }
+    }
+    const auto minimumReads = *std::min_element(readsPerEngine.begin(), readsPerEngine.end());
+    constexpr size_t ringDepth = 48;
+    ASSERT_GT(minimumReads, 2 * ringDepth);
+    const auto window = FormatString("call(%zu,%zu)", ringDepth, minimumReads - ringDepth);
+    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "worker.Spill.readQdWindow", window));
+    DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "worker.Get.spillQdSnapshot", "call()"));
+    std::vector<std::vector<Optional<ReadOnlyBuffer>>> results(concurrency);
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    std::vector<std::future<Status>> requests;
+    requests.reserve(concurrency);
+    for (size_t lane = 0; lane < concurrency; ++lane) {
+        requests.emplace_back(std::async(std::launch::async, [&, lane, ready] {
+            ready.wait();
+            return clients[lane]->Get(keys[lane], results[lane]);
+        }));
+    }
+    start.set_value();
+    for (size_t lane = 0; lane < concurrency; ++lane) {
+        ASSERT_EQ(requests[lane].wait_for(timeout), std::future_status::ready);
+        DS_ASSERT_OK(requests[lane].get());
+        ASSERT_NO_FATAL_FAILURE(CheckValues(keys[lane], results[lane], logicalSize));
+    }
+}
+
 TEST_F(KVClientHitTest, MemHitAndMiss)
 {
     std::shared_ptr<KVClient> client0, client1;
@@ -164,8 +461,83 @@ TEST_F(KVClientHitTest, DiskHit)
     DS_ASSERT_OK(StrInResLog(0, "hit_info:0/1/0/0/0"));
 }
 
+void KVClientBatchDiskHitTest::CheckMultiObjectDiskHit(const std::string &admissionAction)
+{
+    std::shared_ptr<KVClient> client;
+    InitTestKVClient(0, client, [&](ConnectOptions &opts) { (void)opts; });
+    cluster_->SetInjectAction(ClusterNodeType::WORKER, 0, "hitinfo.prefix", "call()");
+
+    constexpr size_t objectCount = 4;
+    constexpr size_t objectSize = 128 * 1024;
+    std::vector<std::string> keys;
+    std::vector<std::string> values;
+    for (size_t i = 0; i < objectCount; ++i) {
+        keys.emplace_back("batch_disk_hit_" + std::to_string(i));
+        constexpr size_t bufferedRecordSize = 16 * 1024;
+        const size_t bytes = admissionAction.empty() && i == 0 ? bufferedRecordSize : objectSize;
+        values.emplace_back(bytes, static_cast<char>('a' + i));
+        DS_ASSERT_OK(client->Set(keys.back(), values.back(),
+                                 SetParam{ .writeMode = WriteMode::WRITE_THROUGH_L2_CACHE }));
+    }
+    constexpr size_t fillerCount = 16;
+    for (size_t i = 0; i < fillerCount; ++i) {
+        DS_ASSERT_OK(client->Set("batch_disk_hit_filler_" + std::to_string(i), std::string(objectSize, 'z'),
+                                 SetParam{ .writeMode = WriteMode::WRITE_THROUGH_L2_CACHE }));
+    }
+    for (size_t i = 0; i < fillerCount; ++i) {
+        DS_ASSERT_OK(client->Del("batch_disk_hit_filler_" + std::to_string(i)));
+    }
+
+    if (!admissionAction.empty()) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0,
+                                               "worker.SpillReadAdmission.available", admissionAction));
+        DS_ASSERT_OK(cluster_->SetInjectAction(ClusterNodeType::WORKER, 0,
+                                               "worker.SpillReadAdmission.beforeWait", "call()"));
+    }
+    std::vector<Optional<ReadOnlyBuffer>> buffers;
+    DS_ASSERT_OK(client->Get(keys, buffers));
+    ASSERT_EQ(buffers.size(), values.size());
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        ASSERT_TRUE(buffers[i]);
+        ASSERT_EQ(std::string(reinterpret_cast<const char *>(buffers[i]->ImmutableData()), buffers[i]->GetSize()),
+                  values[i]);
+    }
+    if (!admissionAction.empty()) {
+        uint64_t waits = 0;
+        DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(ClusterNodeType::WORKER, 0,
+                                                          "worker.SpillReadAdmission.beforeWait", waits));
+        if (StrInWorkerLog(0, "datasystem_worker.INFO.log", "backend=direct_io_uring ring_depth=").IsOk()) {
+            EXPECT_GT(waits, 0u);
+            EXPECT_LE(waits, 42u);  // One 200 ms budget per batch.
+        } else {
+            EXPECT_EQ(waits, 0u);
+        }
+    }
+    sleep(logInterval);
+    DS_ASSERT_OK(StrInResLog(0, "hit_info:0/4/0/0/0"));
+}
+
+TEST_F(KVClientBatchDiskHitTest, MultiObjectDiskHit)
+{
+    CheckMultiObjectDiskHit();
+}
+
+TEST_F(KVClientBatchDiskHitTest, AdmissionPressureResumesAfterDrainingPendingReads)
+{
+    CheckMultiObjectDiskHit("1*call(1048576)->2*call(0)");
+}
+
+TEST_F(KVClientBatchDiskHitTest, AdmissionExhaustionKeepsSynchronousFallback)
+{
+    CheckMultiObjectDiskHit("call(0)");
+}
+
 class KVClientSpillEngineTest : public KVClientHitTest {
 public:
+    enum class ReadMode { INDEPENDENT, SINGLE_BATCH, ROUTED_APPEND };
+    void CheckColdReadsShareOneRing(ReadMode mode);
+    void EvictColdKeys(const std::shared_ptr<KVClient> &client);
+
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
         KVClientHitTest::SetClusterSetupOptions(opts);
@@ -175,7 +547,70 @@ public:
     }
 };
 
-TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
+void KVClientSpillEngineTest::EvictColdKeys(const std::shared_ptr<KVClient> &client)
+{
+    constexpr size_t fillerCount = 64;
+    const std::string filler(1024 * 1024, 'z');
+    for (size_t i = 0; i < fillerCount; ++i) {
+        DS_ASSERT_OK(client->Set("cold_filler_" + std::to_string(i), filler));
+    }
+    for (size_t i = 0; i < fillerCount; ++i) {
+        DS_ASSERT_OK(client->Del("cold_filler_" + std::to_string(i)));
+    }
+}
+
+TEST_F(KVClientSpillEngineTest, BatchSpillOomPreservesOnlyDiskCopies)
+{
+    if (StrInWorkerLog(0, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {
+        GTEST_SKIP() << "Worker could not initialize io_uring";
+    }
+    std::shared_ptr<KVClient> client;
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, client, [](ConnectOptions &opts) {
+        opts.enableLocalCache = true;
+        // An all-OOM response is retryable until the SDK request deadline.
+        constexpr int32_t requestTimeoutMs = 1000;
+        opts.requestTimeoutMs = requestTimeoutMs;
+    }));
+    const std::vector<std::string> keys{ "only_disk_a", "only_disk_b" };
+    constexpr size_t recordSize = 128 * 1024;
+    std::vector<std::string> expected;
+    for (const auto &key : keys) {
+        expected.emplace_back(SpillTestValue(key, recordSize));
+        DS_ASSERT_OK(client->Set(key, expected.back(), SetParam{ .writeMode = WriteMode::NONE_L2_CACHE }));
+    }
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(client));
+
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    constexpr char enqueue[] = "SpillIoEngine.EnqueueRead.afterAdmission";
+    constexpr char wait[] = "worker.SpillReadAdmission.beforeWait";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, enqueue, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, wait, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, allocate, "return(K_OUT_OF_MEMORY)"));
+    std::vector<std::string> values;
+    const auto first = client->Get(keys, values);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, allocate));
+    EXPECT_EQ(first.GetCode(), K_OUT_OF_MEMORY);
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, wait, count));
+    EXPECT_GT(count, 0u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, count));
+    EXPECT_EQ(count, 0u);
+
+    constexpr char snapshot[] = "worker.Spill.AlignedAllocationError";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, snapshot, "call(" + std::to_string(ENOMEM) + ")"));
+    const auto second = client->Get(keys, values);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, snapshot));
+    EXPECT_EQ(second.GetCode(), K_OUT_OF_MEMORY);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, count));
+    EXPECT_EQ(count, 0u);
+
+    DS_ASSERT_OK(client->Get(keys, values));
+    EXPECT_EQ(values, expected);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, count));
+    EXPECT_EQ(count, keys.size());
+}
+
+void KVClientSpillEngineTest::CheckColdReadsShareOneRing(ReadMode mode)
 {
     constexpr char workerLog[] = "datasystem_worker.INFO.log";
     if (StrInWorkerLog(0, workerLog, "manager=0 io_uring unavailable").IsOk()) {
@@ -201,13 +636,20 @@ TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
         expected.emplace_back(recordSize, static_cast<char>('A' + i));
         DS_ASSERT_OK(clients[i]->Set(keys[i], expected[i]));
     }
-    constexpr size_t fillerCount = 64;
-    const std::string filler(1024 * 1024, 'z');
-    for (size_t i = 0; i < fillerCount; ++i) {
-        DS_ASSERT_OK(clients[0]->Set("cold_filler_" + std::to_string(i), filler));
-    }
-    for (size_t i = 0; i < fillerCount; ++i) {
-        DS_ASSERT_OK(clients[0]->Del("cold_filler_" + std::to_string(i)));
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(clients[0]));
+
+    constexpr char fallback[] = "worker.PreProcessGetObject.begin";
+    constexpr char inlineFailure[] = "worker.QueryAndGet.EncodeLocalHitFailure";
+    if (mode == ReadMode::ROUTED_APPEND) {
+        ASSERT_NO_FATAL_FAILURE(InitRoutedKVClient(0, clients[0]));
+        const std::string appendKey = "append_with_cold_reads";
+        DS_ASSERT_OK(clients[0]->Append(appendKey, "first", {}));
+        DS_ASSERT_OK(clients[0]->Append(appendKey, "second", {}));
+        keys.push_back(appendKey);
+        expected.emplace_back("firstsecond");
+        // Force the Append snapshot into the same routed SHM Get as the two spilled objects.
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, inlineFailure, "1*return(K_RUNTIME_ERROR)"));
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, fallback, "call()"));
     }
 
     constexpr char prepareRead[] = "worker.Spill.IoUringReadError";
@@ -215,12 +657,16 @@ TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, enqueue, "call()"));
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "worker.Spill.readQdWindow", "call(1,2)"));
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, prepareRead, "1*pause()"));
-    std::vector<std::string> values(clientsCount);
+    std::vector<std::string> values(keys.size());
     std::vector<std::future<Status>> reads;
-    for (size_t i = 0; i < clientsCount; ++i) {
-        reads.emplace_back(std::async(std::launch::async, [&, i] { return clients[i]->Get(keys[i], values[i]); }));
+    if (mode != ReadMode::INDEPENDENT) {
+        reads.emplace_back(std::async(std::launch::async, [&] { return clients[0]->Get(keys, values); }));
+    } else {
+        for (size_t i = 0; i < clientsCount; ++i) {
+            reads.emplace_back(std::async(std::launch::async, [&, i] { return clients[i]->Get(keys[i], values[i]); }));
+        }
     }
-    // Hold the ring's first read SQE until both clients have reached the queue.
+    // Hold the first SQE until both cold reads reach the same ring.
     uint64_t enqueued = 0;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     do {
@@ -239,6 +685,13 @@ TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
     }
     ASSERT_EQ(values, expected);
     DS_ASSERT_OK(StrInWorkerLog(0, workerLog, "submitted_inflight=2"));
+    if (mode == ReadMode::ROUTED_APPEND) {
+        uint64_t count = 0;
+        DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, inlineFailure, count));
+        EXPECT_EQ(count, 1u);
+        DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, fallback, count));
+        EXPECT_EQ(count, 1u);
+    }
     for (size_t i = 0; i < clientsCount; ++i) {
         DS_ASSERT_OK(clients[i]->Get(keys[i], values[i]));
     }
@@ -246,6 +699,182 @@ TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
     uint64_t totalDiskReads = 0;
     DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, totalDiskReads));
     EXPECT_EQ(totalDiskReads, enqueued);
+}
+
+TEST_F(KVClientSpillEngineTest, IndependentColdGetsShareOneRing)
+{
+    CheckColdReadsShareOneRing(ReadMode::INDEPENDENT);
+}
+
+TEST_F(KVClientSpillEngineTest, SingleBatchColdGetsShareOneRing)
+{
+    CheckColdReadsShareOneRing(ReadMode::SINGLE_BATCH);
+}
+
+class KVClientSpillRemoteTest : public KVClientSpillEngineTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientSpillEngineTest::SetClusterSetupOptions(opts);
+        opts.numWorkers = 2;
+    }
+};
+
+TEST_F(KVClientSpillRemoteTest, BatchSpillOomStillFetchesRemoteReplica)
+{
+    if (StrInWorkerLog(1, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {
+        GTEST_SKIP() << "Worker could not initialize io_uring";
+    }
+    std::shared_ptr<KVClient> owner, reader;
+    auto local = [](ConnectOptions &opts) { opts.enableLocalCache = true; };
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, owner, local));
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(1, reader, local));
+    const std::string key = "spill_replica";
+    constexpr size_t recordSize = 128 * 1024;
+    const auto value = SpillTestValue(key, recordSize);
+    DS_ASSERT_OK(owner->Set(key, value));
+    std::string cached;
+    DS_ASSERT_OK(reader->Get(key, cached));
+    ASSERT_EQ(cached, value);
+    // Force the secondary copy to spill instead of dropping it on eviction.
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "evictAction.setSpill", "call()"));
+    constexpr size_t fillers = 32;
+    const std::string filler(1024 * 1024, 'z');
+    for (size_t i = 0; i < fillers; ++i) {
+        DS_ASSERT_OK(reader->Set("pressure_" + std::to_string(i), filler));
+    }
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, "evictAction.setSpill"));
+    for (size_t i = 0; i < fillers; ++i) {
+        DS_ASSERT_OK(reader->Del("pressure_" + std::to_string(i)));
+    }
+    DS_ASSERT_OK(reader->Set("resident", "hot"));
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    constexpr char retry[] = "worker.AllocateMemory.afterOOM";
+    constexpr char pull[] = "worker.before_GetObjectFromRemoteWorkerAndDump";
+    constexpr char provider[] = "worker.BatchGetObjectRemote.afterRead";
+    constexpr char wait[] = "worker.SpillReadAdmission.beforeWait";
+    // QueryMeta can inline the primary's bytes, bypassing the remote RPC where allocation is restored.
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "ocMetaManager.noNeedGetFromLocal", "return()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "ocMetaManager.noNeedGetFromLocal", "return()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, provider, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, retry, "return(K_OUT_OF_MEMORY)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, wait, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, pull, "1*pause()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, allocate, "return(K_OUT_OF_MEMORY)"));
+    std::vector<std::string> values;
+    auto get = std::async(std::launch::async, [&] { return reader->Get({ key, "resident" }, values); });
+    uint64_t count = 0;
+    constexpr int timeoutSecs = 5;
+    const auto reached = cluster_->WaitForExpectedResult([&] {
+        RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
+        return count > 0 ? Status::OK() : Status(K_TRY_AGAIN, "Waiting for remote pull");
+    }, timeoutSecs, K_OK);
+    uint64_t failures = 0;
+    DS_EXPECT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, allocate, failures));
+    DS_EXPECT_OK(cluster_->ClearInjectAction(WORKER, 1, allocate));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, pull));
+    EXPECT_GT(failures, 1u);
+    DS_ASSERT_OK(reached);
+    DS_ASSERT_OK(get.get());
+    EXPECT_EQ(values, (std::vector<std::string>{ value, "hot" }));
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, wait, count));
+    EXPECT_GT(count, 0u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, retry, count));
+    EXPECT_EQ(count, 0u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, provider, count));
+    EXPECT_GT(count, 0u);
+}
+
+TEST_F(KVClientSpillRemoteTest, SpillRefillSurvivesLocationRollback)
+{
+    if (StrInWorkerLog(1, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {
+        GTEST_SKIP() << "Worker could not initialize io_uring";
+    }
+    std::shared_ptr<KVClient> peer, reader;
+    auto local = [](ConnectOptions &opts) { opts.enableLocalCache = true; };
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, peer, local));
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(1, reader, local));
+    constexpr size_t recordSize = 128 * 1024;
+    const std::string key = "spill_primary";
+    const std::string other = "ordinary_copy";
+    const auto value = SpillTestValue(key, recordSize);
+    DS_ASSERT_OK(reader->Set(key, value));
+    DS_ASSERT_OK(peer->Set(other, "new copy"));
+    std::string cached;
+    DS_ASSERT_OK(peer->Get(key, cached));
+    ASSERT_EQ(cached, value);
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(reader));
+    DS_ASSERT_OK(reader->Set("resident", "hot"));
+
+    constexpr char pull[] = "worker.before_GetObjectFromRemoteWorkerAndDump";
+    constexpr char registration[] = "CreateCopyMeta.skip";
+    constexpr char rollback[] = "worker.ClearObject.BeforeErase";
+    constexpr char oom[] = "LoadSpilledObjectToMemory";
+    for (uint32_t worker : { 0u, 1u }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, "ocMetaManager.noNeedGetFromLocal", "return()"));
+    }
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, pull, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, registration, "return()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, rollback, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, oom, "return()"));
+    std::vector<std::string> values;
+    DS_ASSERT_OK(reader->Get({ key, "resident" }, values));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, oom));
+    ASSERT_EQ(values, (std::vector<std::string>{ value, "hot" }));
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
+    ASSERT_GT(count, 0u);
+
+    // A real new replica still registers. Its rejected registration must leave the old spill intact.
+    DS_ASSERT_OK(reader->Get(other, cached));
+    ASSERT_EQ(cached, "new copy");
+    constexpr int timeoutSecs = 5;
+    DS_ASSERT_OK(cluster_->WaitForExpectedResult([&] {
+        RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, rollback, count));
+        return count > 0 ? Status::OK() : Status(K_TRY_AGAIN, "Waiting for copy rollback");
+    }, timeoutSecs, K_OK));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, registration, count));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, registration));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, rollback));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, pull));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, pull, "return(K_RPC_PEER_DEAD)"));
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(reader));
+    constexpr char enqueue[] = "SpillIoEngine.EnqueueRead.afterAdmission";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, enqueue, "call()"));
+    DS_ASSERT_OK(reader->Get(key, cached));
+    ASSERT_EQ(cached, value);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, enqueue, count));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
+    EXPECT_EQ(count, 0u);
+}
+
+class KVClientSpillAppendTest : public KVClientSpillEngineTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientSpillEngineTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -ipc_through_shared_memory=true -host_id_env_name=DS_SPILL_APPEND_HOST";
+    }
+
+    void SetUp() override
+    {
+        ASSERT_EQ(setenv("DS_SPILL_APPEND_HOST", "local", 1), 0);
+        KVClientSpillEngineTest::SetUp();
+    }
+
+    void TearDown() override
+    {
+        KVClientSpillEngineTest::TearDown();
+        (void)unsetenv("DS_SPILL_APPEND_HOST");
+    }
+};
+
+TEST_F(KVClientSpillAppendTest, RoutedAppendAndColdReadsShareOneBatch)
+{
+    CheckColdReadsShareOneRing(ReadMode::ROUTED_APPEND);
 }
 
 TEST_F(KVClientHitTest, L2Hit)

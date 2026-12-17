@@ -172,6 +172,19 @@ public:
      */
     void Evict(uint64_t needSize = 0, bool forceEvict = false);
 
+    class SpillReadReservation {
+    public:
+        explicit SpillReadReservation(WorkerOcEvictionManager &owner) : owner_(owner) {}
+        ~SpillReadReservation();
+        SpillReadReservation(const SpillReadReservation &) = delete;
+        SpillReadReservation &operator=(const SpillReadReservation &) = delete;
+        bool TryAcquire(uint64_t bytes);
+
+    private:
+        WorkerOcEvictionManager &owner_;
+        uint64_t bytes_ = 0;
+    };
+
     /**
      * @brief Estimates the pre-trigger margin: the average cached object size (>= 1 MiB).
      *
@@ -895,7 +908,6 @@ private:
      */
     bool IsAboveLowWaterMark(uint64_t needSize, uint64_t pendingSpillShmBytes);
 
-
     /**
      * @brief Get the next action in eviction task for an object.
      * @param[in] entry The object entry that need to get next action.
@@ -1497,6 +1509,9 @@ private:
     std::atomic<size_t> queuedSpillBytes_{ 0 };
     std::unique_ptr<ThreadPool> spillTaskThreadPool_{ nullptr };
     size_t spillPreparationQueueCapacity_{ 4096 };
+    // Reservations cover allocation only; completed allocations stay charged in Allocator::RealUsage.
+    std::mutex spillReadAdmissionMutex_;
+    uint64_t spillReadReservedBytes_ = 0;
     std::mutex cvMutex_;  // To protect the eviction task
     HostPort localAddress_;
     HostPort masterAddress_;

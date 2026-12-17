@@ -1205,6 +1205,17 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，`coordinato
 
 在 `direct_io_uring` 模式下，每个管理器成功初始化时各有一个 ring。每个引擎使用一个完成处理线程，队列深度固定为 48，排队及在途请求总数上限为 192，字节预算为 24 MiB。单个请求超过该预算时，须等其他请求全部完成后才能进入队列。有读请求时为读取预留 8 个槽位。每个引擎对应的写快照池、读快照池和临时对齐缓冲池各有 64 MiB 预算。
 
+例如，Coordinator 已启动时，可用以下命令配置 Worker 的本地 SSD。
+
+```bash
+dscli start --worker_args --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511" \
+    --spill_directory /mnt/ssd/spill --spill_io_mode direct_io_uring
+```
+
+Worker 启动日志中的 `[SpillAsync] manager=… backend=direct_io_uring` 表示该管理器的 ring 已就绪。若日志报告 `fallback backend=buffered_async_pwrite`，该管理器使用 buffered 后端。
+
+存在可用读引擎时，普通多 key Get 可并发回填 Direct 文件。每个请求最多同时处理 192 个对象，通常合计不超过 24 MiB，单个超大对象独占窗口。buffered 对象在串行路径回填，RH2D 流水线请求走逐 key 路径。每个批次共享最多 200 ms 的内存准入等待预算，实际等待同时受请求剩余时间限制。
+
 #### Memory Rebalance相关配置
 
 | 配置项 | 类型 | 默认值 | 是否支持动态修改 | 描述 |

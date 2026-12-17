@@ -26,11 +26,13 @@
 #include <future>
 #include <iterator>
 #include <list>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -1378,6 +1380,29 @@ protected:
         return queryMeta;
     }
 
+    static std::shared_ptr<SafeObjType> MakeSpilledEntry()
+    {
+        auto object = std::make_unique<ObjCacheShmUnit>();
+        object->SetLifeState(ObjectLifeState::OBJECT_PUBLISHED);
+        object->stateInfo.SetDataFormat(DataFormat::BINARY);
+        object->stateInfo.SetSpillState(true);
+        object->stateInfo.SetPrimaryCopy(true);
+        object->SetCreateTime(1);
+        object->SetDataSize(1);
+        return std::make_shared<SafeObjType>(std::move(object));
+    }
+
+    static void ExpectSpillPreserved(SafeObjType &entry, const ObjectInterface *original)
+    {
+        ASSERT_EQ(entry.Get(), original);
+        EXPECT_TRUE(entry->IsPublished());
+        EXPECT_TRUE(entry->IsSpilled());
+        EXPECT_TRUE(entry->stateInfo.IsPrimaryCopy());
+        EXPECT_FALSE(entry->stateInfo.IsCacheInvalid());
+        EXPECT_EQ(entry->GetCreateTime(), 1u);
+        EXPECT_EQ(entry->GetShmUnit(), nullptr);
+    }
+
     std::shared_ptr<SafeObjType> AddCompleteMigrationObject(const std::string &objectKey, uint64_t version = 1)
     {
         auto object = std::make_unique<ObjCacheShmUnit>();
@@ -1662,6 +1687,189 @@ TEST_F(NotifyRemoteGetMigrationTest, LocalPayloadMissReachesResolvedRemoteAndPre
         EXPECT_EQ(inject::GetExecuteCount(hook), 1U);
         EXPECT_TRUE(entry->IsWLockedByCurrentThread());
     }
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillOomSkipsSameVersionBeforeResolvedRemotePull)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(1000);
+    const std::string key = "spill-oom";
+    auto entry = MakeSpilledEntry();
+    const auto *original = entry->Get();
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&] { entry->WUnlock(); });
+    auto queryMeta = MakeQueryMeta();
+    queryMeta.mutable_meta()->set_object_key(key);
+    queryMeta.set_address(leavingWorkerAddress_.ToString());
+    ReadKey readKey(key);
+    readKey.spillOomVersion = 1;
+    constexpr char pull[] = "worker.before_GetObjectFromRemoteWorkerAndDump";
+    DS_ASSERT_OK(inject::Set(pull, "return(K_RPC_PEER_DEAD)"));
+    Raii clear([&] { (void)inject::Clear(pull); });
+    std::vector<RpcMessage> payloads;
+    EXPECT_EQ(impl_->GetObjectFromAnywhereWithLock(readKey, nullptr, entry, queryMeta, payloads).GetCode(),
+              K_RPC_PEER_DEAD);
+    EXPECT_EQ(inject::GetExecuteCount(pull), 1u);
+    ExpectSpillPreserved(*entry, original);
+
+    queryMeta.clear_address();
+    queryMeta.add_payload_indexs(0);
+    EXPECT_EQ(impl_->GetObjectFromAnywhereWithLock(readKey, nullptr, entry, queryMeta, payloads).GetCode(),
+              K_RUNTIME_ERROR);
+    ExpectSpillPreserved(*entry, original);
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillOomBatchPullFailurePreservesOriginal)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(REMOTE_GET_CLEANUP_TIMEOUT_MS);
+    const std::string key = "spill-batch-oom";
+    auto entry = MakeSpilledEntry();
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&] { entry->WUnlock(); });
+    const auto *original = entry->Get();
+    ReadKey readKey(key);
+    readKey.spillOomVersion = 1;
+    std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
+    locked.emplace(readKey, WorkerOcServiceGetImpl::LockedEntity{ entry, false });
+    std::vector<master::QueryMetaInfoPb> metas{ MakeQueryMeta() };
+    metas.front().mutable_meta()->set_object_key(key);
+    metas.front().set_address(leavingWorkerAddress_.ToString());
+    std::vector<RpcMessage> payloads;
+    std::unordered_set<std::string> failed;
+    std::set<ReadKey> retries;
+    constexpr char pull[] = "worker.before_GetObjectFromRemoteWorkerAndDump";
+    DS_ASSERT_OK(inject::Set(pull, "return(K_RPC_PEER_DEAD)"));
+    Raii clear([&] { (void)inject::Clear(pull); });
+    const auto rc = impl_->GetObjectsFromAnywhereBatched(metas, nullptr, payloads, locked, failed, retries);
+    EXPECT_EQ(rc.GetCode(), K_RPC_PEER_DEAD);
+    EXPECT_EQ(inject::GetExecuteCount(pull), 1u);
+    EXPECT_EQ(failed.count(key), 1u);
+    EXPECT_TRUE(retries.empty());
+    ExpectSpillPreserved(*entry, original);
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillOomCommitsOnlyCompleteMatchingRefill)
+{
+    auto entry = MakeSpilledEntry();
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&] { entry->WUnlock(); });
+    const auto *original = entry->Get();
+    const std::string key = "spill-refill";
+    ReadKey readKey(key);
+    readKey.spillOomVersion = 1;
+    auto meta = MakeQueryMeta();
+    meta.mutable_meta()->set_object_key(key);
+    meta.set_address(leavingWorkerAddress_.ToString());
+    std::shared_ptr<SafeObjType> staged;
+    DS_ASSERT_OK(impl_->PrepareRemoteGetEntry(readKey, meta, *entry, staged));
+    ASSERT_NE(staged, nullptr);
+    meta.set_requester_location_acked(true);
+    auto unit = std::make_shared<ShmUnit>();
+    (*staged)->SetShmUnit(unit);
+    (*staged)->stateInfo.SetIncompleted(true);
+    DS_ASSERT_OK(impl_->CommitSpillRefill(meta, *entry, *staged));
+    ExpectSpillPreserved(*entry, original);
+    (*staged)->stateInfo.SetIncompleted(false);
+    (*staged)->SetCreateTime(2);
+    DS_ASSERT_OK(impl_->CommitSpillRefill(meta, *entry, *staged));
+    ExpectSpillPreserved(*entry, original);
+    (*staged)->SetCreateTime(1);
+    DS_ASSERT_OK(impl_->CommitSpillRefill(meta, *entry, *staged));
+    EXPECT_EQ(entry->Get(), original);
+    EXPECT_EQ((*entry)->GetShmUnit(), unit);
+    EXPECT_TRUE((*entry)->IsShmUnitExistsAndComplete());
+    EXPECT_TRUE((*entry)->IsSpilled());
+    EXPECT_TRUE((*entry)->stateInfo.IsPrimaryCopy());
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillOomRollbackOwnsOnlyRegisteredShm)
+{
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(0);
+    const std::string key = "spill-registration";
+    auto entry = AddCompleteMigrationObject(key);
+    auto *original = entry->Get();
+    original->stateInfo.SetPrimaryCopy(true);
+    original->stateInfo.SetNeedToDelete(false);
+    original->stateInfo.SetSpillState(true);
+    DS_ASSERT_OK(original->FreeResources());
+    auto meta = MakeQueryMeta();
+    meta.mutable_meta()->set_object_key(key);
+    auto staged = MakeSpilledEntry();
+    auto unit = std::make_shared<ShmUnit>();
+    (*staged)->SetShmUnit(unit);
+
+    std::vector<UpdateLocationParam> failed;
+    impl_->asyncUpdateLocationManager_ = std::make_unique<AsyncUpdateLocationManager>();
+    {
+        DS_ASSERT_OK(entry->WLock());
+        Raii unlock([&] { entry->WUnlock(); });
+        EXPECT_TRUE(impl_->CommitSpillRefill(meta, *entry, *staged).IsError());
+        ExpectSpillPreserved(*entry, original);
+        DS_ASSERT_OK(impl_->asyncUpdateLocationManager_->Init(
+            [&](UpdateLocationTask &&task) { failed = task.ExtractParams(); }));
+        auto rc = impl_->CommitSpillRefill(meta, *entry, *staged);
+        impl_->asyncUpdateLocationManager_->Stop();
+        DS_ASSERT_OK(rc);
+        ASSERT_EQ(failed.size(), 1u);
+        ASSERT_TRUE(failed.front().refillShm.has_value());
+        EXPECT_EQ(failed.front().refillShm->lock(), unit);
+        EXPECT_EQ(original->GetShmUnit(), unit);
+    }
+    impl_->RollbackLocationUpdates(failed);
+    ExpectSpillPreserved(*entry, original);
+
+    auto replacement = std::make_shared<ShmUnit>();
+    original->SetShmUnit(replacement);
+    impl_->RollbackLocationUpdates(failed);
+    EXPECT_EQ(original->GetShmUnit(), replacement);
+    original->SetShmUnit(unit);
+    original->SetCreateTime(2);
+    impl_->RollbackLocationUpdates(failed);
+    EXPECT_EQ(original->GetShmUnit(), unit);
+    original->SetCreateTime(1);
+    original->SetShmUnit(replacement);
+    staged.reset();
+    unit.reset();
+    ASSERT_TRUE(failed.front().refillShm->expired());
+    impl_->RollbackLocationUpdates(failed);
+    EXPECT_EQ(original->GetShmUnit(), replacement);
+    EXPECT_TRUE(original->IsSpilled());
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillOomAbortedInlineBatchTracksUnprocessedLocations)
+{
+    const std::string key = "oom-first";
+    auto entry = MakeSpilledEntry();
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&] { entry->WUnlock(); });
+    ReadKey readKey(key);
+    readKey.spillOomVersion = 1;
+    std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
+    locked.emplace(readKey, WorkerOcServiceGetImpl::LockedEntity{ entry, false });
+    std::vector<master::QueryMetaInfoPb> metas{ MakeQueryMeta(), MakeQueryMeta() };
+    metas.front().mutable_meta()->set_object_key(key);
+    metas.front().add_payload_indexs(0);
+    metas.back().mutable_meta()->set_object_key("unprocessed");
+    metas.back().add_payload_indexs(1);
+    std::vector<RpcMessage> payloads(2);
+    DS_ASSERT_OK(payloads.front().CopyString("x"));
+    DS_ASSERT_OK(payloads.back().CopyString("y"));
+    constexpr char save[] = "SaveBinaryObjectToMemory.error";
+    DS_ASSERT_OK(inject::Set(save, "return(K_OUT_OF_MEMORY)"));
+    Raii clear([&] { (void)inject::Clear(save); });
+    const auto *original = entry->Get();
+    std::unordered_set<std::string> failed;
+    std::set<ReadKey> retries;
+    auto rc = impl_->GetObjectsFromAnywhereSerially(metas, nullptr, payloads, locked, failed, retries);
+    EXPECT_EQ(rc.GetCode(), K_OUT_OF_MEMORY);
+    EXPECT_EQ(failed.count(key), 1u);
+    EXPECT_EQ(failed.count("unprocessed"), 1u);
+    EXPECT_EQ(inject::GetExecuteCount(save), 1u);
+    ExpectSpillPreserved(*entry, original);
+    impl_->UpdateLastBatchError(Status(K_RPC_PEER_DEAD, "late failure"), rc);
+    EXPECT_EQ(rc.GetCode(), K_OUT_OF_MEMORY);
 }
 
 TEST_F(NotifyRemoteGetMigrationTest, LocalL2ReadErrorDoesNotMasqueradeAsPayloadMiss)

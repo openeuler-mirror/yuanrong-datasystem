@@ -261,6 +261,12 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
     // And also take out the ones that got their payload from QueryMeta already.
     std::unordered_map<std::string, std::list<std::pair<std::list<GetObjectInfo>, uint64_t>>> groupedQueryMetas;
     groupedQueryMetas.reserve(queryMetas.size());
+    // The original entries stay write-locked until all remote tasks have joined.
+    struct StagedRefill {
+        LockedEntity target;
+        const master::QueryMetaInfoPb *meta;
+    };
+    std::map<ReadKey, StagedRefill> stagedRefills;
     std::vector<master::QueryMetaInfoPb> payloadIndexMetas;
     payloadIndexMetas.reserve(queryMetas.size());
     for (auto &queryMeta : queryMetas) {
@@ -268,7 +274,7 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
         const auto &objectKey = meta.object_key();
         const auto dataFormat = static_cast<DataFormat>(meta.config().data_format());
         if (dataFormat != DataFormat::BINARY && dataFormat != DataFormat::HETERO) {
-            lastRc = Status(K_INVALID, "object data format not match.");
+            UpdateLastBatchError(Status(K_INVALID, "object data format not match."), lastRc);
             failedIds.emplace(meta.object_key());
             LOG(ERROR) << lastRc;
             continue;
@@ -277,23 +283,30 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
         if (iter == lockedEntries.end()) {
             LOG(ERROR) << FormatString("[ObjectKey %s] QueryMeta exist but lock entry absent, should not happen",
                                        objectKey);
-            lastRc = Status(K_UNKNOWN_ERROR, "QueryMeta exist but lock entry absent, should not happen");
+            UpdateLastBatchError(Status(K_UNKNOWN_ERROR, "QueryMeta exist but lock entry absent, should not happen"),
+                                 lastRc);
             continue;
         }
         auto &safeObj = iter->second.safeObj;
         if (queryMeta.payload_indexs_size() != 0) {
             payloadIndexMetas.emplace_back(queryMeta);
         } else {
-            Status setEntryRc = SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *safeObj);
+            std::shared_ptr<SafeObjType> staged;
+            Status setEntryRc = PrepareRemoteGetEntry(iter->first, queryMeta, *safeObj, staged);
             if (setEntryRc.IsError()) {
-                lastRc = setEntryRc;
+                UpdateLastBatchError(setEntryRc, lastRc);
                 failedIds.emplace(meta.object_key());
                 LOG(ERROR) << lastRc;
                 continue;
             }
             GetObjectInfo info;
-            info.entry = &(iter->second);
-            info.readKey = &(iter->first);
+            info.entry = &iter->second;
+            if (staged) {
+                auto refill =
+                    stagedRefills.emplace(iter->first, StagedRefill{ { std::move(staged), false }, &queryMeta });
+                info.entry = &refill.first->second.target;
+            }
+            info.readKey = &iter->first;
             info.queryMeta = &queryMeta;
             GroupQueryMeta(info, groupedQueryMetas);
         }
@@ -301,8 +314,9 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
 
     point.RecordAndReset(PerfKey::WORKER_GET_BATCH_HANDLE_DATA_IN_META);
     // For the ones that already got their payload from queried meta, fallback to existing logic.
-    lastRc =
+    auto inlineRc =
         GetObjectsFromAnywhereSerially(payloadIndexMetas, request, payloads, lockedEntries, failedIds, needRetryIds);
+    UpdateLastBatchError(inlineRc, lastRc);
     point.RecordAndReset(PerfKey::WORKER_GET_BATCH_BEFORE_RUN);
     // And then deal with the requests that can be batched.
     struct BatchRemoteGetTask {
@@ -329,7 +343,7 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
     auto mergeLastRc = [&lastRc, &lastRcMutex](const Status &rc) {
         if (rc.IsError()) {
             std::lock_guard<std::mutex> lock(lastRcMutex);
-            lastRc = rc;
+            UpdateLastBatchError(rc, lastRc);
         }
     };
     int64_t remainingUs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
@@ -389,8 +403,28 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
                    << VectorToString(successIds) << "], meta data num: " << queryMetas.size()
                    << " lastRc: " << lastRc.ToString();
     }
+    if (!stagedRefills.empty()) {
+        auto commitRefill = [&](const std::string &key) {
+            auto it = stagedRefills.find(ReadKey(key));
+            if (it == stagedRefills.end()) {
+                return false;
+            }
+            auto &refill = it->second;
+            auto &original = *lockedEntries.at(it->first).safeObj;
+            auto rc = CommitSpillRefill(*refill.meta, original, *refill.target.safeObj);
+            if (rc.IsError()) {
+                failedIds.emplace(key);
+                UpdateLastBatchError(rc, lastRc);
+            }
+            // Only new copies may enter the whole-object registration and rollback path.
+            return true;
+        };
+        successIds.erase(std::remove_if(successIds.begin(), successIds.end(), commitRefill), successIds.end());
+    }
     point.RecordAndReset(PerfKey::WORKER_GET_BATCH_UPDATE_LOCATION);
-    BatchUpdateLocationHelper(successIds, queryMetas, lockedEntries);
+    if (!successIds.empty()) {
+        BatchUpdateLocationHelper(successIds, queryMetas, lockedEntries);
+    }
     point.RecordAndReset(PerfKey::WORKER_GET_BATCH_OTHER);
     return lastRc;
 }
@@ -546,7 +580,7 @@ void WorkerOcServiceGetImpl::BatchGetObjectHandleIndividualStatus(Status &status
 
 void WorkerOcServiceGetImpl::UpdateLastBatchError(const Status &status, Status &lastError)
 {
-    if (status.IsError()) {
+    if (status.IsError() && lastError.GetCode() != K_OUT_OF_MEMORY) {
         lastError = status;
     }
 }
@@ -731,6 +765,7 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
         if (subRc.IsError() && request != nullptr && providerUbFailureDetail != nullptr) {
             request->RecordRemoteProviderUbFailure(objectKey, subRc, *providerUbFailureDetail);
         }
+        dataSizeChanged = dataSizeChanged && subRc.GetCode() == K_OC_REMOTE_GET_NOT_ENOUGH;
         const bool needFailureCleanup = !dataSizeChanged && subRc.IsError();
         point.RecordAndReset(PerfKey::WORKER_HANDLE_BATCH_SUB_FOR_STATUS);
         BatchGetObjectHandleIndividualStatus(subRc, *readKey, successIds, needRetryIds, failedIds);
@@ -752,6 +787,11 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
             isFromL2 ? CacheHitInfo::Instance().IncL2Hit(1) : CacheHitInfo::Instance().IncRemoteHit(1);
         }
         point.RecordAndReset(PerfKey::WORKER_HANDLE_BATCH_SUB_OTHER);
+    }
+    if (dataSizeChange && lastRc.GetCode() == K_OUT_OF_MEMORY) {
+        // A size retry must not allocate again or replace another key's terminal OOM.
+        failedInfos.splice(failedInfos.end(), infos);
+        dataSizeChange = false;
     }
     SubmitAsyncAddEvictTask(std::move(needEvictObjs), true);
     return lastRc;
