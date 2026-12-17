@@ -7086,19 +7086,27 @@ TEST(ObjectClientTransportTest, RoutedMSetRouteGroupsMoveQuarantinedOwnerCohortI
 
     std::vector<object_cache::MSetRouteGroup> migrated;
     ASSERT_TRUE(client.BuildMSetRouteGroups(keys, values, migrated).IsOk());
-    EXPECT_EQ(migrated.size(), baseline.size() - 1);
 
     std::unordered_map<std::string, HostPort> placement;
     for (const auto &group : migrated) {
         EXPECT_NE(group.worker.ToString(), quarantined.ToString());
+        EXPECT_FALSE(group.keys.empty());
         for (const auto &key : group.keys) {
-            placement[key] = group.worker;
+            ASSERT_TRUE(placement.emplace(key, group.worker).second) << key;
         }
     }
-    EXPECT_EQ(placement.size(), keys.size());
-    const auto &cohortOwner = placement[quarantinedKeys.front()];
-    for (const auto &key : quarantinedKeys) {
-        EXPECT_EQ(placement[key].ToString(), cohortOwner.ToString());
+    ASSERT_EQ(placement.size(), keys.size());
+    const auto &cohortOwner = placement.at(quarantinedKeys.front());
+    ASSERT_NE(std::find(workers.begin(), workers.end(), cohortOwner), workers.end());
+    // Failover can select a healthy worker that owned no keys in the original batch.
+    const bool merged = std::any_of(baseline.begin(), baseline.end(),
+                                    [&cohortOwner](const auto &group) { return group.worker == cohortOwner; });
+    EXPECT_EQ(migrated.size(), merged ? baseline.size() - 1 : baseline.size());
+    for (const auto &group : baseline) {
+        const auto &expected = group.worker == quarantined ? cohortOwner : group.worker;
+        for (const auto &key : group.keys) {
+            EXPECT_EQ(placement.at(key), expected) << key;
+        }
     }
 }
 
