@@ -388,6 +388,10 @@ tests/
     - vllm_yuanrong_cli.sh
   - patch/
     - v0.13.0rc1/
+    - v0.30.0/
+    - v0.30.0rc2/
+    - v0.32.0rc1/
+    - v0.34.0rc1/
 - kvtest/
   - config/
     - benchmark-get-local.json

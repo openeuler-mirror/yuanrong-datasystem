@@ -13,7 +13,7 @@ KV Pool 后端可以实现高效的 KV Cache 存储和请求间的复用。
 1. 环境要求确认
 2. 准备模型权重
 3. 拉取镜像与创建容器
-4. 容器内环境配置（升级依赖 + 打补丁，若vllm-ascend版本>= 0.20则跳过）
+4. 根据 vLLM Ascend 版本配置容器环境并应用补丁
 5. 安装 openYuanrong Datasystem
 6. 启动 openYuanrong Worker
 7. 启动VLLM推理服务
@@ -210,7 +210,7 @@ docker exec -it glm5-v0.18.0rc1-a2-node1 bash
 
 ### 容器内环境配置
 
-以下操作均在容器内执行，**若vllm-ascend版本>= 0.20则跳过**
+以下依赖和补丁仅适用于本节列出的 `0.18.0` 和 `0.18.0rc1` 版本。若在 A2 或 A3 上使用 vLLM Ascend `v0.30.0rc2`，请改用[多级缓存最佳实践中的容器补丁和启动配置](../../best_practices/best_practices_for_kvcache.md#容器补丁)。
 
 #### 升级 transformers 版本
 
