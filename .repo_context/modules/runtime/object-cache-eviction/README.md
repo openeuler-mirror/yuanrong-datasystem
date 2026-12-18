@@ -358,6 +358,9 @@
   - 迁移成功后的异步本地释放以 `ObjectTable` 为所有权真值：精确版本写锁校验通过后先从
     `ObjectTable` 删除，再清理派生的 eviction-list membership。派生清理失败最多留下可自愈的陈旧候选，
     不能先摘 eviction node 再依赖可能失败的反向恢复，否则会留下仍可访问但永不驱逐的活对象。
+  - 校验失败时 `InvalidateFailedRead` 按原位置失效并扣减活跃字节。缓冲区和位置索引均未命中时，
+    `DeleteFromDisk` 按已删除返回成功，扣减量为 0，允许 `ClearObject` 继续清理对象表。
+    位置仍在但租户或文件信息缺失时继续报错。回归用例为 `KVClientSpillEngineTest.DeleteAfterSpillChecksumMismatch`。
   - spill eviction 只删除 write-through、write-back 且 writeback done、或 `NONE_L2_CACHE_EVICT` 对象。
   - 对 `NONE_L2_CACHE_EVICT`，真实 `EVICTION` 表示本地数据已经消失，即使还有 migration-inflight location
     也删除整条 metadata；`NORMAL` 只删除请求中的 location，仅当最后一个 location 消失时删除整条 metadata。

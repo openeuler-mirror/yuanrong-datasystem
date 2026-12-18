@@ -301,6 +301,10 @@ TEST_F(SpillFileManagerTest, TestWriteToFile)
     uint64_t decSize;
     DS_EXPECT_OK(fileMgr_->DeleteFromDisk(objectKey, decSize));
     ASSERT_EQ(decSize, in.size());
+    DS_ASSERT_OK(fileMgr_->DeleteFromDisk(objectKey, decSize, true));
+    EXPECT_EQ(decSize, 0u);
+    EXPECT_EQ(spillIoCounters_.spillEvictCount.load(), 0u);
+    EXPECT_EQ(spillIoCounters_.spillEvictBytes.load(), 0u);
 }
 
 TEST_F(SpillFileManagerTest, SpillCompletionCompletesOnlyOnce)
@@ -1737,6 +1741,10 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
     DS_ASSERT_OK(inject::Set("worker.Spill.ChecksumResult", "1*call(4294967295)"));
     ASSERT_EQ(spill->Get("worker-checksum-mismatch", output.data(), output.size()).GetCode(), K_IO_ERROR);
     ASSERT_TRUE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
+    ASSERT_EQ(spill->GetSpilledSize(), 0u);
+    DS_ASSERT_OK(spill->Delete("worker-checksum-mismatch"));
+    DS_ASSERT_OK(spill->Delete("worker-checksum-mismatch"));
+    EXPECT_EQ(spill->GetSpilledSize(), 0u);
 
     std::promise<std::pair<Status, ObjectLocation>> rewritten;
     auto rewriteFuture = rewritten.get_future();
