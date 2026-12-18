@@ -40,6 +40,7 @@ struct ObjectLocation {
     uint64_t objectVersion = 0;
     uint32_t checksum = 0;
     bool checksumValid = false;
+    bool checksumFailed = false;
     std::shared_ptr<SpillRecordState> record;
 };
 

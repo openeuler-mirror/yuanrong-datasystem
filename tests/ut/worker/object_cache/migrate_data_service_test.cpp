@@ -73,6 +73,7 @@
 #include "tests/ut/worker/object_cache/test_placement_facade.h"
 
 DS_DECLARE_string(spill_directory);
+DS_DECLARE_string(spill_io_mode);
 DS_DECLARE_uint64(spill_size_limit);
 DS_DECLARE_uint32(arena_per_tenant);
 DS_DECLARE_uint32(data_migrate_rate_limit_mb);
@@ -1905,6 +1906,151 @@ TEST_F(NotifyRemoteGetMigrationTest, OrdinaryRemoteGetCleansRegisteredVersionAft
     EXPECT_EQ(request->GetObjects().at(objectKey).rc.GetCode(), K_RPC_PEER_DEAD);
 }
 
+TEST_F(NotifyRemoteGetMigrationTest, QueryMetaFailureRollsBackOnlyRegisteredKeys)
+{
+    ScopedRequestContext context;
+    constexpr uint64_t version = 43;
+    const std::string registered = "registered";
+    const std::string failed = "failed";
+    RouteObjectToMaster(registered, localAddress_);
+    RouteObjectToMaster(failed, leavingWorkerAddress_);
+    auto live = std::make_shared<MigrateTestWorkerMasterOCApi>(localAddress_, localAddress_);
+    auto dead = std::make_shared<MigrateTestWorkerMasterOCApi>(leavingWorkerAddress_, localAddress_);
+    live->queryMeta_ = [&](master::QueryMetaReqPb &, uint64_t, master::QueryMetaRspPb &rsp,
+                           std::vector<RpcMessage> &) {
+        auto meta = MakeQueryMeta();
+        meta.mutable_meta()->set_object_key(registered);
+        meta.mutable_meta()->set_version(version);
+        *rsp.add_query_metas() = std::move(meta);
+        return Status::OK();
+    };
+    dead->queryMeta_ = [](master::QueryMetaReqPb &, uint64_t, master::QueryMetaRspPb &, std::vector<RpcMessage> &) {
+        return Status(K_RPC_PEER_DEAD, "metadata owner unavailable");
+    };
+    size_t rollbacks = 0;
+    live->removeMeta_ = dead->removeMeta_ = [&](master::RemoveMetaReqPb &req, master::RemoveMetaRspPb &rsp) {
+        ++rollbacks;
+        EXPECT_THAT(req.ids(), ElementsAre(registered));
+        EXPECT_EQ(req.version(), version);
+        EXPECT_EQ(req.cause(), master::RemoveMetaReqPb::ROLLBACK_UNACK);
+        rsp.add_success_ids(registered);
+        return Status::OK();
+    };
+    workerMasterApiManager_->SetApi(localAddress_, live);
+    workerMasterApiManager_->SetApi(leavingWorkerAddress_, dead);
+    for (bool partial : { false, true }) {
+        GetRequestContext()->reqTimeoutDuration.Init(REMOTE_GET_CLEANUP_TIMEOUT_MS);
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        std::set<ReadKey> keys{ ReadKey(failed) };
+        if (partial) {
+            keys.emplace(registered);
+        }
+        for (const auto &key : keys) {
+            request->GetObjects().try_emplace(key.objectKey);
+        }
+        DS_ASSERT_OK(impl_->TryGetObjectFromRemote(0, request, keys));
+        EXPECT_EQ(rollbacks, partial ? 1u : 0u);
+        EXPECT_EQ(request->GetReadyCount(), keys.size());
+        for (const auto &key : keys) {
+            EXPECT_EQ(request->GetObjects().at(key.objectKey).rc.GetCode(), K_RPC_PEER_DEAD);
+            EXPECT_EQ(objectTable_->Contains(key.objectKey).GetCode(), K_NOT_FOUND);
+        }
+    }
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillIoFailureCompletesOnceAcrossRemoteRetries)
+{
+    ScopedRequestContext context;
+    constexpr char pull[] = "worker.remote_get_failed";
+    constexpr char noRetry[] = "TryGetObjectFromRemote.NoRetry";
+    BINEXPECT_CALL(&WorkerOcServiceGetImpl::GetObjectFromQueryMetaResultOnLock, (_, _, _, _, _))
+        .WillOnce(Invoke([](const std::shared_ptr<GetRequest> &request, const master::QueryMetaInfoPb &meta,
+                            std::vector<RpcMessage> &, ReadObjectKV &, bool) {
+            return request->MarkSuccess(meta.meta().object_key(), std::make_unique<GetObjEntryParams>());
+        }));
+
+    for (const auto expected : { K_OK, K_NOT_FOUND, K_RPC_PEER_DEAD }) {
+        SCOPED_TRACE(expected);
+        GetRequestContext()->reqTimeoutDuration.Init(REMOTE_GET_CLEANUP_TIMEOUT_MS);
+        const auto damaged = "damaged-" + std::to_string(expected);
+        const auto other = "other-" + std::to_string(expected);
+        DS_ASSERT_OK(objectTable_->Insert(damaged, MakeSpilledEntry()));
+        RouteObjectToMaster(damaged, leavingWorkerAddress_);
+        RouteObjectToMaster(other, leavingWorkerAddress_);
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        request->GetObjects().try_emplace(damaged);
+        request->GetObjects().try_emplace(other);
+        size_t queries = 0;
+        std::set<std::string> removed;
+        auto api = std::make_shared<MigrateTestWorkerMasterOCApi>(leavingWorkerAddress_, localAddress_);
+        api->queryMeta_ = [&](master::QueryMetaReqPb &req, uint64_t, master::QueryMetaRspPb &rsp,
+                              std::vector<RpcMessage> &payloads) {
+            if (++queries == 1) {
+                auto damagedMeta = MakeQueryMeta();
+                damagedMeta.mutable_meta()->set_object_key(damaged);
+                *rsp.add_query_metas() = std::move(damagedMeta);
+            } else {
+                EXPECT_THAT(req.ids(), ElementsAre(other));
+                EXPECT_EQ(request->GetObjects().at(damaged).rc.GetCode(), K_IO_ERROR);
+            }
+            auto meta = MakeQueryMeta();
+            meta.mutable_meta()->set_object_key(other);
+            meta.set_address(leavingWorkerAddress_.ToString());
+            if (queries > 1) {
+                meta.add_payload_indexs(0);
+                RETURN_IF_NOT_OK(payloads.emplace_back().CopyString("x"));
+            }
+            *rsp.add_query_metas() = std::move(meta);
+            return Status::OK();
+        };
+        api->removeMeta_ = [&](master::RemoveMetaReqPb &req, master::RemoveMetaRspPb &rsp) {
+            EXPECT_EQ(req.cause(), master::RemoveMetaReqPb::ROLLBACK_UNACK);
+            removed.insert(req.ids().begin(), req.ids().end());
+            *rsp.mutable_success_ids() = { req.ids().begin(), req.ids().end() };
+            return Status::OK();
+        };
+        workerMasterApiManager_->SetDefaultApi(api);
+        Raii clear([&] {
+            (void)inject::Clear(pull);
+            (void)inject::Clear(noRetry);
+        });
+        DS_ASSERT_OK(inject::Set(pull, expected == K_RPC_PEER_DEAD ? "return(K_RPC_PEER_DEAD)"
+                                                                   : "return(K_WORKER_PULL_OBJECT_NOT_FOUND)"));
+        if (expected == K_NOT_FOUND) {
+            DS_ASSERT_OK(inject::Set(noRetry, "call()"));
+        }
+        ReadKey key(damaged);
+        key.spillFailure = { 1, K_IO_ERROR };
+        DS_ASSERT_OK(impl_->TryGetObjectFromRemote(100, request, { key, ReadKey(other) }));
+        EXPECT_EQ(queries, expected == K_OK ? 2u : 1u);
+        EXPECT_EQ(request->GetReadyCount(), 2u);
+        EXPECT_EQ(request->GetNotReadyCount(), 0u);
+        EXPECT_EQ(request->GetObjects().at(damaged).rc.GetCode(), K_IO_ERROR);
+        EXPECT_EQ(request->GetObjects().at(other).rc.GetCode(), expected);
+        EXPECT_EQ(request->GetObjects().at(other).params != nullptr, expected == K_OK);
+        EXPECT_EQ(removed.count(damaged), 1u);
+        EXPECT_EQ(removed.count(other), expected == K_OK ? 0u : 1u);
+    }
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, RemoteGetAcceptsOnlyFirstCompletionPerKey)
+{
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    request->GetObjects().try_emplace("failed");
+    request->GetObjects().try_emplace("ready");
+    DS_ASSERT_OK(request->MarkFailed("failed", Status(K_IO_ERROR, "read failed")));
+    DS_ASSERT_OK(request->MarkSuccess("ready", std::make_unique<GetObjEntryParams>()));
+    DS_ASSERT_OK(request->MarkFailed("failed", Status(K_NOT_FOUND, "late timeout")));
+    DS_ASSERT_OK(request->MarkSuccess("failed", std::make_unique<GetObjEntryParams>()));
+    DS_ASSERT_OK(request->MarkFailed("ready", Status(K_NOT_FOUND, "late timeout")));
+    EXPECT_EQ(request->GetReadyCount(), 2u);
+    EXPECT_EQ(request->GetNotReadyCount(), 0u);
+    EXPECT_EQ(request->GetObjects().at("failed").rc.GetCode(), K_IO_ERROR);
+    EXPECT_EQ(request->GetObjects().at("failed").params, nullptr);
+    DS_EXPECT_OK(request->GetObjects().at("ready").rc);
+    EXPECT_NE(request->GetObjects().at("ready").params, nullptr);
+}
+
 TEST_F(NotifyRemoteGetMigrationTest, FinalRemoteGetCleanupFiltersRecoveredAttemptVersions)
 {
     constexpr uint64_t failedVersion = 51;
@@ -1972,6 +2118,139 @@ TEST_F(NotifyRemoteGetMigrationTest, LocalPayloadMissReachesResolvedRemoteAndPre
     }
 }
 
+TEST_F(NotifyRemoteGetMigrationTest, PrepareFailureRollsBackOnlyNewMigrationEntries)
+{
+    const std::string first = "a";
+    const std::string middle = "b";
+    const std::string last = "c";
+    auto existing = MakeSpilledEntry();
+    const auto *original = existing->Get();
+    DS_ASSERT_OK(objectTable_->Insert(middle, existing));
+    const std::set<ReadKey> keys{ ReadKey(first), ReadKey(middle), ReadKey(last) };
+    NotifyRemoteGetReqPb req;
+    req.set_addr(leavingWorkerAddress_.ToString());
+    req.set_is_spill(true);
+    QueryMetaMap metas;
+    for (const auto &key : keys) {
+        auto &info = metas[key.objectKey];
+        info = MakeQueryMeta();
+        info.mutable_meta()->set_object_key(key.objectKey);
+        req.add_object_keys(key.objectKey);
+        req.add_versions(info.meta().version());
+    }
+    auto *config = metas.at(middle).mutable_meta()->mutable_config();
+    config->set_data_format(static_cast<uint32_t>(DataFormat::LIST));
+    NotifyRemoteGetRspPb rsp;
+    uint64_t bytes = 0;
+    EXPECT_EQ(impl_->ProcessRemoteGetInNotification(req, keys, metas, rsp, bytes).GetCode(), K_INVALID);
+    EXPECT_EQ(bytes, 0u);
+    EXPECT_THAT(rsp.failed_object_keys(), UnorderedElementsAre(first, middle, last));
+    rsp.Clear();
+    EXPECT_EQ(objectTable_->Contains(first).GetCode(), K_NOT_FOUND);
+    EXPECT_EQ(objectTable_->Contains(last).GetCode(), K_NOT_FOUND);
+    std::shared_ptr<SafeObjType> current;
+    DS_ASSERT_OK(objectTable_->Get(middle, current));
+    ASSERT_EQ(current, existing);
+    ExpectSpillPreserved(*current, original);
+    config->set_data_format(static_cast<uint32_t>(DataFormat::BINARY));
+    using Context = WorkerOcServiceGetImpl::NotifyRemoteGetProcessContext;
+    BINEXPECT_CALL(&WorkerOcServiceGetImpl::ProcessRemoteGetInNotificationImpl, (_))
+        .WillOnce(Invoke([&](Context &ctx) {
+            EXPECT_EQ(ctx.lockedEntries.size(), 3u);
+            EXPECT_TRUE(ctx.lockedEntries.at(ReadKey(first)).insert);
+            EXPECT_FALSE(ctx.lockedEntries.at(ReadKey(middle)).insert);
+            EXPECT_TRUE(ctx.lockedEntries.at(ReadKey(last)).insert);
+            ctx.pendingObjects.clear();
+            return Status::OK();
+        }));
+    DS_ASSERT_OK(impl_->ProcessRemoteGetInNotification(req, keys, metas, rsp, bytes));
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, BufferedReplacementRetiresSynchronousRecord)
+{
+    auto *spill = WorkerOcSpill::Instance();
+    const auto oldDir = FLAGS_spill_directory;
+    const auto oldMode = FLAGS_spill_io_mode;
+    spill->ResetForTest();
+    Raii restore([&] {
+        spill->ResetForTest();
+        FLAGS_spill_directory = oldDir;
+        FLAGS_spill_io_mode = oldMode;
+    });
+    FLAGS_spill_directory = "./spill-" + GetStringUuid();
+    FLAGS_spill_io_mode = "buffered";
+    DS_ASSERT_OK(spill->Init());
+    for (const size_t size : { 4096u, 128u * 1024 }) {
+        SCOPED_TRACE(size);
+        const auto key = "replace-" + std::to_string(size);
+        const std::string v1(size, 'a');
+        const std::string v2(size, 'b');
+        DS_ASSERT_OK(spill->Spill(key, v1.data(), size));
+        ASSERT_FALSE(spill->GetObjectLocation(key).empty());
+        EXPECT_EQ(spill->GetObjectLocation(key) == SPILL_BUFFER, size == 4096);
+        auto entry = MakeSpilledEntry();
+        DS_ASSERT_OK(objectTable_->Insert(key, entry));
+        DS_ASSERT_OK(entry->WLock());
+        Raii unlock([&] { entry->WUnlock(); });
+        (*entry)->SetDataSize(size);
+        auto meta = MakeQueryMeta(size);
+        meta.mutable_meta()->set_object_key(key);
+        std::shared_ptr<SafeObjType> staged;
+        if (size == 4096) {
+            DS_ASSERT_OK(impl_->PrepareRemoteGetEntry(ReadKey(key), meta, *entry, staged));
+        }
+        meta.mutable_meta()->set_version(2);
+        DS_ASSERT_OK(impl_->PrepareRemoteGetEntry(ReadKey(key), meta, *entry, staged));
+        ASSERT_EQ(spill->GetSpilledSize(), 0u);
+        ASSERT_EQ((*entry)->GetCreateTime(), 2u);
+        DS_ASSERT_OK(spill->Spill(key, v2.data(), size));
+        auto stale = MakeSpilledEntry();
+        const auto *original = stale->Get();
+        EXPECT_EQ(impl_->PrepareRemoteGetEntry(ReadKey(key), meta, *stale, staged).GetCode(), K_TRY_AGAIN);
+        ExpectSpillPreserved(*stale, original);
+        ASSERT_EQ(spill->GetSpilledSize(), size);
+        std::string out(size, ' ');
+        DS_ASSERT_OK(spill->Get(key, out.data(), out.size()));
+        EXPECT_EQ(out, v2);
+        DS_ASSERT_OK(spill->Delete(key));
+        EXPECT_EQ(spill->GetSpilledSize(), 0u);
+    }
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillIoErrorOnlyFailsSameVersionWithoutAlternateSource)
+{
+    const std::string key = "spill-io";
+    ReadKey readKey(key);
+    readKey.spillFailure = { 1, K_IO_ERROR };
+    auto meta = MakeQueryMeta();
+    meta.mutable_meta()->set_object_key(key);
+    auto check = [&](StatusCode expected) {
+        auto entry = MakeSpilledEntry();
+        DS_ASSERT_OK(entry->WLock());
+        Raii unlock([&] { entry->WUnlock(); });
+        const auto *original = entry->Get();
+        std::shared_ptr<SafeObjType> staged;
+        ASSERT_EQ(impl_->PrepareRemoteGetEntry(readKey, meta, *entry, staged).GetCode(), expected);
+        if (meta.meta().version() == readKey.spillFailure.version) {
+            ExpectSpillPreserved(*entry, original);
+            EXPECT_EQ(staged != nullptr, expected == K_OK);
+        } else {
+            EXPECT_EQ(staged, nullptr);
+            EXPECT_EQ(entry->Get()->GetCreateTime(), meta.meta().version());
+            EXPECT_FALSE(entry->Get()->IsSpilled());
+        }
+    };
+    check(K_IO_ERROR);
+    meta.set_address(leavingWorkerAddress_.ToString());
+    check(K_OK);
+    meta.clear_address();
+    meta.add_payload_indexs(0);
+    check(K_OK);
+    meta.clear_payload_indexs();
+    meta.mutable_meta()->set_version(2);
+    check(K_OK);
+}
+
 TEST_F(NotifyRemoteGetMigrationTest, SpillOomSkipsSameVersionBeforeResolvedRemotePull)
 {
     ScopedRequestContext context;
@@ -1985,7 +2264,7 @@ TEST_F(NotifyRemoteGetMigrationTest, SpillOomSkipsSameVersionBeforeResolvedRemot
     queryMeta.mutable_meta()->set_object_key(key);
     queryMeta.set_address(leavingWorkerAddress_.ToString());
     ReadKey readKey(key);
-    readKey.spillOomVersion = 1;
+    readKey.spillFailure = { 1, K_OUT_OF_MEMORY };
     constexpr char pull[] = "worker.before_GetObjectFromRemoteWorkerAndDump";
     DS_ASSERT_OK(inject::Set(pull, "return(K_RPC_PEER_DEAD)"));
     Raii clear([&] { (void)inject::Clear(pull); });
@@ -2012,7 +2291,7 @@ TEST_F(NotifyRemoteGetMigrationTest, SpillOomBatchPullFailurePreservesOriginal)
     Raii unlock([&] { entry->WUnlock(); });
     const auto *original = entry->Get();
     ReadKey readKey(key);
-    readKey.spillOomVersion = 1;
+    readKey.spillFailure = { 1, K_OUT_OF_MEMORY };
     std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
     locked.emplace(readKey, WorkerOcServiceGetImpl::LockedEntity{ entry, false });
     std::vector<master::QueryMetaInfoPb> metas{ MakeQueryMeta() };
@@ -2040,7 +2319,7 @@ TEST_F(NotifyRemoteGetMigrationTest, SpillOomCommitsOnlyCompleteMatchingRefill)
     const auto *original = entry->Get();
     const std::string key = "spill-refill";
     ReadKey readKey(key);
-    readKey.spillOomVersion = 1;
+    readKey.spillFailure = { 1, K_OUT_OF_MEMORY };
     auto meta = MakeQueryMeta();
     meta.mutable_meta()->set_object_key(key);
     meta.set_address(leavingWorkerAddress_.ToString());
@@ -2128,7 +2407,7 @@ TEST_F(NotifyRemoteGetMigrationTest, SpillOomAbortedInlineBatchTracksUnprocessed
     DS_ASSERT_OK(entry->WLock());
     Raii unlock([&] { entry->WUnlock(); });
     ReadKey readKey(key);
-    readKey.spillOomVersion = 1;
+    readKey.spillFailure = { 1, K_OUT_OF_MEMORY };
     std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
     locked.emplace(readKey, WorkerOcServiceGetImpl::LockedEntity{ entry, false });
     std::vector<master::QueryMetaInfoPb> metas{ MakeQueryMeta(), MakeQueryMeta() };

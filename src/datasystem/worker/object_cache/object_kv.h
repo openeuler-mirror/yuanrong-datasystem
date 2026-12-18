@@ -24,7 +24,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 
 #include "datasystem/common/immutable_string/immutable_string.h"
@@ -73,8 +72,16 @@ struct ReadKey : public OffsetInfo {
     }
 
     const std::string &objectKey;
-    // Only this request's remote rechecks skip the spill version that exhausted local allocation.
-    std::optional<uint64_t> spillOomVersion;
+    // A local refill failure applies only to this request and this spill version.
+    struct SpillFailure {
+        uint64_t version = 0;
+        StatusCode code = K_OK;
+
+        bool Matches(uint64_t otherVersion) const
+        {
+            return code != K_OK && version == otherVersion;
+        }
+    } spillFailure;
 };
 
 class ReadObjectKV : public ObjectKV, protected OffsetInfo {

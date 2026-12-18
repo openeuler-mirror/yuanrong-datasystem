@@ -1696,12 +1696,21 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
     FLAGS_spill_io_mode = "direct_io_uring";
     DS_ASSERT_OK(spill->Init());
 
+    const std::string migrated(4096, 'm');
+    DS_ASSERT_OK(spill->Spill("sync-migration", migrated.data(), migrated.size()));
+    ASSERT_EQ(spill->GetObjectLocation("sync-migration"), SPILL_BUFFER);
+    DS_ASSERT_OK(spill->RetireForReplacement("sync-migration", 1));
+    EXPECT_EQ(spill->GetSpilledSize(), 0u);
+    EXPECT_TRUE(spill->GetObjectLocation("sync-migration").empty());
+
     constexpr size_t recordSize = 132 * 1024;
     std::vector<uint8_t> buffer(recordSize, 0x2f);
-    auto future = StartWrite(*spill, "worker-checksum-mismatch", buffer.data(), buffer.size());
+    constexpr uint64_t version = 42;
+    auto future = StartWrite(*spill, "worker-checksum-mismatch", buffer.data(), buffer.size(), version);
     auto result = WaitWrite(future);
     DS_EXPECT_OK(result.first);
     DS_EXPECT_OK(spill->FinishAsync("worker-checksum-mismatch", result.second, true, true));
+    DS_ASSERT_OK(spill->RetireForReplacement("worker-checksum-mismatch", version + 1));
     ASSERT_FALSE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
 
     std::vector<uint8_t> output(recordSize);
@@ -1741,6 +1750,11 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
     DS_ASSERT_OK(inject::Set("worker.Spill.ChecksumResult", "1*call(4294967295)"));
     ASSERT_EQ(spill->Get("worker-checksum-mismatch", output.data(), output.size()).GetCode(), K_IO_ERROR);
     ASSERT_TRUE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
+    EXPECT_TRUE(spill->IsCorrupt("worker-checksum-mismatch", version));
+    DS_ASSERT_OK(spill->RetireForReplacement("worker-checksum-mismatch", version + 1));
+    EXPECT_TRUE(spill->IsCorrupt("worker-checksum-mismatch", version));
+    DS_ASSERT_OK(spill->RetireForReplacement("worker-checksum-mismatch", version));
+    EXPECT_FALSE(spill->IsCorrupt("worker-checksum-mismatch", version));
     ASSERT_EQ(spill->GetSpilledSize(), 0u);
     DS_ASSERT_OK(spill->Delete("worker-checksum-mismatch"));
     DS_ASSERT_OK(spill->Delete("worker-checksum-mismatch"));
@@ -1754,6 +1768,8 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
     auto rewrite = rewriteFuture.get();
     DS_ASSERT_OK(rewrite.first);
     DS_ASSERT_OK(spill->FinishAsync("worker-checksum-mismatch", rewrite.second, true, true));
+    EXPECT_FALSE(spill->IsCorrupt("worker-checksum-mismatch", version));
+    EXPECT_EQ(spill->GetSpilledSize(), recordSize);
     DS_ASSERT_OK(inject::Set("worker.Spill.ChecksumResult", "1*call(4294967295)"));
     auto asyncRead = readAsync();
     ASSERT_EQ(asyncRead.wait_for(std::chrono::seconds(5)), std::future_status::ready);
@@ -1766,7 +1782,11 @@ TEST_F(SpillFileManagerTest, WorkerInvalidatesLocationAfterChecksumMismatch)
     EXPECT_TRUE(spill->GetObjectLocation("worker-checksum-mismatch").empty());
     auto missing = readAsync();
     ASSERT_EQ(missing.wait_for(std::chrono::seconds(5)), std::future_status::ready);
-    EXPECT_TRUE(missing.get().IsError());
+    EXPECT_EQ(missing.get().GetCode(), K_IO_ERROR);
+    EXPECT_EQ(spill->GetSpilledSize(), 0u);
+    DS_ASSERT_OK(spill->Delete("worker-checksum-mismatch"));
+    EXPECT_FALSE(spill->IsCorrupt("worker-checksum-mismatch", rewrite.second.objectVersion));
+    EXPECT_EQ(spill->GetSpilledSize(), 0u);
     spill->ShutdownAsync();
     auto stopped = readAsync();
     ASSERT_EQ(stopped.wait_for(std::chrono::seconds(0)), std::future_status::ready);

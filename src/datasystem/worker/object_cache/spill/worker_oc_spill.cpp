@@ -1896,6 +1896,7 @@ Status SpillFileManager::GetObjectFileLocation(const std::string &objectKey, Obj
     auto it = objLocations_.find(objectKey);
     if (it != objLocations_.end()) {
         loc = it->second;
+        CHECK_FAIL_RETURN_STATUS(!loc.checksumFailed, K_IO_ERROR, "Spill record failed checksum verification");
     } else {
         RETURN_STATUS_LOG_ERROR(StatusCode::K_NOT_FOUND, "Object " + objectKey + " is not found in the spilled file");
     }
@@ -1908,7 +1909,7 @@ uint64_t SpillFileManager::InvalidateObjectLocation(const std::string &objectKey
     {
         std::lock_guard<SharedMutex> lock(fileInfoMutex_);
         auto locationIter = objLocations_.find(objectKey);
-        if (locationIter == objLocations_.end()) {
+        if (locationIter == objLocations_.end() || locationIter->second.checksumFailed) {
             return 0;
         }
         location = locationIter->second;
@@ -1919,7 +1920,14 @@ uint64_t SpillFileManager::InvalidateObjectLocation(const std::string &objectKey
                 || expected->checksum != location.checksum)) {
             return 0;
         }
-        objLocations_.erase(locationIter);
+        // Keep only the version after a verified mismatch. The queued record owns physical reclamation.
+        if (expected != nullptr) {
+            locationIter->second = {};
+            locationIter->second.objectVersion = location.objectVersion;
+            locationIter->second.checksumFailed = true;
+        } else {
+            objLocations_.erase(locationIter);
+        }
         auto tenantId = TenantAuthManager::ExtractTenantId(objectKey);
         std::replace(tenantId.begin(), tenantId.end(), '/', '_');
         auto tenantIter = tenant2FileInfo_.find(tenantId);
@@ -2405,6 +2413,11 @@ Status SpillFileManager::DeleteFromDisk(const std::string &objectKey, uint64_t &
         return Status::OK();
     }
     const auto loc = location->second;
+    if (loc.checksumFailed) {
+        objLocations_.erase(location);
+        decSize = 0;
+        return Status::OK();
+    }
     const auto &filename = loc.path;
     VLOG(1) << FormatString("Id: %d, Delete object [%s], path: %s, offset: %ld, size: %ld, wait lock: %fms", id_,
                             objectKey, filename, loc.offset, loc.size, waitElapsed);
@@ -2785,6 +2798,35 @@ Status SpillFileManager::CopyObjects(const FileInfo &fileinfo, const std::string
     return Status::OK();
 }
 
+bool SpillFileManager::IsCorrupt(const std::string &objectKey, uint64_t version)
+{
+    std::shared_lock<SharedMutex> lock(fileInfoMutex_);
+    auto it = objLocations_.find(objectKey);
+    return it != objLocations_.end() && it->second.checksumFailed && it->second.objectVersion == version;
+}
+
+bool SpillFileManager::HasSynchronousRecord(const std::string &objectKey)
+{
+    std::shared_lock<SharedMutex> lock(fileInfoMutex_);
+    uint64_t size = 0;
+    if (buffer_.Exist(objectKey, size)) {
+        return true;
+    }
+    auto it = objLocations_.find(objectKey);
+    return it != objLocations_.end() && !it->second.checksumFailed && it->second.record == nullptr;
+}
+
+bool SpillFileManager::ClearCorruptLocation(const std::string &objectKey, uint64_t version)
+{
+    std::lock_guard<SharedMutex> lock(fileInfoMutex_);
+    auto it = objLocations_.find(objectKey);
+    if (it == objLocations_.end() || !it->second.checksumFailed || it->second.objectVersion != version) {
+        return false;
+    }
+    objLocations_.erase(it);
+    return true;
+}
+
 std::string SpillFileManager::GetObjectLocation(const std::string &objectKey)
 {
     std::shared_lock<SharedMutex> lock(fileInfoMutex_);
@@ -3143,6 +3185,24 @@ Status WorkerOcSpill::Get(const std::string &objectKey, std::vector<RpcMessage> 
 Status WorkerOcSpill::Delete(const std::string &objectKey, bool isEviction)
 {
     auto mutationLock = MutationShardFor(objectKey).LockKey(objectKey);
+    return DeleteLocked(objectKey, isEviction);
+}
+
+Status WorkerOcSpill::RetireForReplacement(const std::string &objectKey, uint64_t version)
+{
+    RETURN_OK_IF_TRUE(fileMgr_.empty());
+    auto mutationLock = MutationShardFor(objectKey).LockKey(objectKey);
+    auto &manager = fileMgr_[GetMgrIndex(objectKey)];
+    // Migration can write synchronously even with the async backend. Such records are keyed only by name.
+    if (manager->HasSynchronousRecord(objectKey)) {
+        return DeleteLocked(objectKey, false);
+    }
+    manager->ClearCorruptLocation(objectKey, version);
+    return Status::OK();
+}
+
+Status WorkerOcSpill::DeleteLocked(const std::string &objectKey, bool isEviction)
+{
     size_t mgrIndex = GetMgrIndex(objectKey);
     uint64_t decSize = 0;
     RETURN_IF_NOT_OK(fileMgr_[mgrIndex]->DeleteFromDisk(objectKey, decSize, isEviction));
@@ -3185,6 +3245,16 @@ void WorkerOcSpill::InvalidateFailedRead(const std::string &objectKey, size_t mg
         }
     }
     spillEvictionList_.Erase(objectKey);
+}
+
+bool WorkerOcSpill::IsCorrupt(const std::string &objectKey, uint64_t version)
+{
+    return !fileMgr_.empty() && fileMgr_[GetMgrIndex(objectKey)]->IsCorrupt(objectKey, version);
+}
+
+bool WorkerOcSpill::ClearCorruptLocation(const std::string &objectKey, uint64_t version)
+{
+    return !fileMgr_.empty() && fileMgr_[GetMgrIndex(objectKey)]->ClearCorruptLocation(objectKey, version);
 }
 
 std::string WorkerOcSpill::GetObjectLocation(const std::string &objectKey)
