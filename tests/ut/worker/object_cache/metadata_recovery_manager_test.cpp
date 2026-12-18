@@ -25,24 +25,27 @@
 #include <tuple>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "ut/common.h"
+#include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/parallel/parallel_for.h"
+#include "datasystem/common/signal/signal.h"
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/thread_local.h"
 #include "datasystem/cluster/routing/placement_facade.h"
 #define private public
+#include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/object_cache/metadata_recovery_manager.h"
 #include "datasystem/worker/object_cache/metadata_recovery_selector.h"
 #undef private
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
-#include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "tests/ut/worker/object_cache/test_placement_facade.h"
 #include "tests/ut/worker/object_cache/test_metadata_route.h"
 
@@ -204,6 +207,52 @@ private:
 };
 
 class WorkerRemoteMasterRpcDiagnosticTest : public CommonTest {};
+
+TEST_F(WorkerRemoteMasterRpcDiagnosticTest, ShutdownDuringAttemptStopsInnerRetriesAndRebuild)
+{
+    constexpr int budgetMs = 350;
+    constexpr char recovery[] = "RpcStubCacheMgr.CreateMasterRecoveryChannel";
+    const auto savedExit = g_exitFlag;
+    Raii restore([&] {
+        g_exitFlag = savedExit;
+        (void)inject::Clear(recovery);
+    });
+    DS_ASSERT_OK(inject::Set(recovery, "off"));
+    const HostPort local("127.0.0.1", 18500);
+    const HostPort remote("127.0.0.1", 18501);
+    worker::WorkerRemoteMasterOCApi api(remote, local);
+    const std::unordered_set<StatusCode> retryOn{ K_RPC_UNAVAILABLE, K_RPC_CANCELLED, K_NOT_FOUND, K_TRY_AGAIN };
+    for (auto code :
+         { K_RPC_NETWORK_BLIP, K_NOT_FOUND, K_TRY_AGAIN, K_RPC_CANCELLED, K_RPC_PEER_DEAD, K_INVALID, K_OK }) {
+        g_exitFlag = 0;
+        int attempts = 0;
+        auto rpc = [&](int32_t) {
+            ++attempts;
+            g_exitFlag = 1;
+            return code == K_OK ? Status::OK() : Status(code, "Injected RPC failure");
+        };
+        auto rc = api.RetryWithStubRebuild(budgetMs, rpc, retryOn, "ReconcileMembershipChange");
+        const auto expected = code == K_OK || code == K_INVALID ? code : K_RPC_CANCELLED;
+        EXPECT_EQ(rc.GetCode(), expected) << rc.ToString();
+        EXPECT_EQ(attempts, 1);
+        EXPECT_EQ(inject::GetExecuteCount(recovery), 0u);
+    }
+}
+
+TEST_F(WorkerRemoteMasterRpcDiagnosticTest, RpcCancellationWithoutShutdownStillRetries)
+{
+    constexpr int budgetMs = 350;
+    constexpr int expectedAttempts = 2;
+    const HostPort local("127.0.0.1", 18500);
+    const HostPort remote("127.0.0.1", 18501);
+    worker::WorkerRemoteMasterOCApi api(remote, local);
+    int attempts = 0;
+    auto rpc = [&](int32_t) {
+        return ++attempts == 1 ? Status(K_RPC_CANCELLED, "Transient cancellation") : Status::OK();
+    };
+    DS_ASSERT_OK(api.RetryWithStubRebuild(budgetMs, rpc, { K_RPC_CANCELLED }, "PushMetadataToMaster"));
+    EXPECT_EQ(attempts, expectedAttempts);
+}
 
 TEST_F(WorkerRemoteMasterRpcDiagnosticTest, CreateMetaDeadlineExhaustedFailsFast)
 {

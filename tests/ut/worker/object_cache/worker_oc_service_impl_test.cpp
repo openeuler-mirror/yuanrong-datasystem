@@ -77,6 +77,7 @@
 #include "datasystem/common/util/timer.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/client/object_cache/transport/object_read/object_read_types.h"
+#include "datasystem/master/object_cache/oc_notify_worker_manager.h"
 #include "datasystem/protos/master_object.pb.h"
 #include "datasystem/protos/master_object.brpc.pb.h"
 #include "datasystem/protos/master_object.irpc.pb.h"
@@ -3688,6 +3689,96 @@ TEST_F(WorkerOcServiceImplTest, ReconciliationReturnsNotReadyWhenRejoinCleanupHo
 
     EXPECT_EQ(rc.GetCode(), StatusCode::K_NOT_READY);
     EXPECT_LT(elapsed.count(), K_REJOIN_RECONCILIATION_LOCK_UPPER_BOUND_MS);
+}
+
+TEST_F(WorkerOcServiceImplTest, RestartReconciliationLockTimeoutIsRetryableBeforeStateChange)
+{
+    SetUnhealthy();
+    impl_->reconciliationReady_.store(false, std::memory_order_release);
+    BthreadWriteGuard busy(&impl_->reconFlag_);
+    constexpr const char *expireWait = "WorkerOCServiceImpl.Reconciliation.ExpireLockWait";
+    DS_ASSERT_OK(inject::Set(expireWait, "1*call()"));
+    Raii clearInject([&] { (void)inject::Clear(expireWait); });
+
+    PushMetaToWorkerReqPb req;
+    req.set_event_timestamp(1);
+    req.set_is_restart(true);
+    req.set_source_address(localAddress_.ToString());
+    const auto timestamp = impl_->timestamp_;
+    EXPECT_EQ(impl_->Reconciliation(req).GetCode(), K_TRY_AGAIN);
+    EXPECT_EQ(impl_->timestamp_, timestamp);
+    EXPECT_TRUE(impl_->reconciledSources_.empty());
+    EXPECT_EQ(impl_->numRecon_, 0);
+    EXPECT_FALSE(impl_->reconciliationReady_.load());
+}
+
+class RestartReconciliationReceiver final : public MasterWorkerOCServiceImpl {
+public:
+    using MasterWorkerOCServiceImpl::MasterWorkerOCServiceImpl;
+    ~RestartReconciliationReceiver() override = default;
+
+    MOCK_METHOD(Status, PushMetaToWorker, (const PushMetaToWorkerReqPb &, PushMetaToWorkerRspPb &), (override));
+};
+
+TEST_F(WorkerOcServiceImplTest, MasterRetriesRestartReconciliationAndCountsEachSourceOnce)
+{
+    SetUnhealthy();
+    const bool savedReconciliation = FLAGS_enable_reconciliation;
+    FLAGS_enable_reconciliation = true;
+    Raii restore([savedReconciliation] {
+        FLAGS_enable_reconciliation = savedReconciliation;
+        SetUnhealthy();
+    });
+    const auto peer = HostPort(K_LOCAL_TEST_HOST, K_PEER_MASTER_PORT).ToString();
+    DS_ASSERT_OK(topologyRuntime_.StartWithLocalMember(localAddress_, cluster::MemberState::ACTIVE, peer));
+    impl_->reconciliationReady_.store(false);
+    impl_->healthStateUpdatesEnabled_.store(true);
+    impl_->clientReconnectPost_.Set();
+
+    constexpr const char *expireWait = "WorkerOCServiceImpl.Reconciliation.ExpireLockWait";
+    DS_ASSERT_OK(inject::Set(expireWait, "1*call()"));
+    Raii clearInject([&] { (void)inject::Clear(expireWait); });
+    BthreadWriteGuard busy(&impl_->reconFlag_);
+    RestartReconciliationReceiver receiver(impl_);
+    master::OCNotifyWorkerManager manager(nullptr, nullptr);
+    manager.AssignLocalWorker(&receiver, localAddress_);
+    const auto source = localAddress_.ToString();
+    constexpr int64_t generation = 1;
+    constexpr int expectedAttempts = 2;
+    EXPECT_CALL(receiver, PushMetaToWorker(_, _)).Times(expectedAttempts).WillRepeatedly(
+        Invoke([&](const PushMetaToWorkerReqPb &push, PushMetaToWorkerRspPb &) {
+            EXPECT_TRUE(push.is_restart());
+            EXPECT_EQ(push.source_address(), source);
+            EXPECT_EQ(push.event_timestamp(), generation);
+            auto rc = impl_->Reconciliation(push);
+            if (busy.UnlockIfLocked()) {
+                EXPECT_EQ(rc.GetCode(), K_TRY_AGAIN);
+                EXPECT_TRUE(impl_->reconciledSources_.empty());
+                EXPECT_FALSE(impl_->reconciliationReady_.load());
+            }
+            return rc;
+        }));
+
+    PushMetaToWorkerReqPb req;
+    PushMetaToWorkerRspPb rsp;
+    req.set_is_restart(true);
+    req.set_source_address(source);
+    req.set_event_timestamp(generation);
+    DS_ASSERT_OK(manager.PushMetaToWorkerWithPeerDeadRetry(source, req, rsp));
+    EXPECT_EQ(impl_->timestamp_, generation);
+    EXPECT_THAT(impl_->reconciledSources_, ElementsAre(source));
+    DS_ASSERT_OK(impl_->Reconciliation(req));
+    EXPECT_EQ(impl_->numRecon_, 1);
+    EXPECT_FALSE(impl_->reconciliationReady_.load());
+    DS_ASSERT_OK(impl_->RefreshStartupHealth());
+    EXPECT_FALSE(impl_->startupHealthy_.load());
+
+    req.set_source_address(peer);
+    DS_ASSERT_OK(impl_->Reconciliation(req));
+    EXPECT_THAT(impl_->reconciledSources_, UnorderedElementsAre(source, peer));
+    EXPECT_TRUE(impl_->reconciliationReady_.load());
+    DS_ASSERT_OK(impl_->RefreshStartupHealth());
+    EXPECT_TRUE(impl_->startupHealthy_.load());
 }
 
 TEST_F(WorkerOcServiceImplTest, RestartReconciliationWaitsForRejoinCleanupReconFlag)

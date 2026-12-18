@@ -492,6 +492,7 @@ ds_cc_library(
     deps = [
         "//src/datasystem/common/signal",
         ":worker_master_oc_api_header",
+        "//src/datasystem/common/rpc:bthread_utils",
         "//src/datasystem/common/rpc:brpc_status_util",
         "//src/datasystem/common/ak_sk:ak_sk_manager",
         "//src/datasystem/common/eventloop:common_event_loop",

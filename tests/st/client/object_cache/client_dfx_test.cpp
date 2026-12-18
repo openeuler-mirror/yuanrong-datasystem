@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <limits>
 #include <memory>
@@ -874,6 +875,58 @@ TEST_F(WorkerDfxTest, DISABLED_TestChangePrimaryCopy)
     DS_ASSERT_OK(client1->GDecreaseRef({ objectKey }, failObjects));
     DS_ASSERT_OK(cluster_->StartNode(WORKER, 2, ""));
     DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, 2));
+}
+
+class PublishOwnerRecoveryTest : public OCClientCommon {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        constexpr size_t workerCount = 4;
+        opts.numWorkers = workerCount;
+        opts.numCoordinators = 1;
+        opts.disableRocksDB = false;
+        opts.workerGflagParams = "-ipc_through_shared_memory=true -v=1";
+    }
+};
+
+TEST_F(PublishOwnerRecoveryTest, LEVEL1_RetrySameBufferAfterOwnerRestart)
+{
+    constexpr uint32_t owner = 1;
+    constexpr size_t objectSize = 600 * 1024;
+    constexpr int requestTimeoutMs = 3000;
+    constexpr int outageSeconds = 10;
+    std::shared_ptr<ObjectClient> client;
+    InitTestClient(0, client, requestTimeoutMs, requestTimeoutMs);
+    std::string key;
+    DS_ASSERT_OK(FindKeyRoutedToWorker(owner, "publish_retry_", key));
+    std::shared_ptr<Buffer> buffer;
+    DS_ASSERT_OK(client->Create(key, objectSize, CreateParam{}, buffer));
+    const std::string data(objectSize, 'x');
+    DS_ASSERT_OK(buffer->MemoryCopy(data.data(), data.size()));
+
+    DS_ASSERT_OK(cluster_->KillWorker(owner));
+    std::this_thread::sleep_for(std::chrono::seconds(outageSeconds));
+    auto first = buffer->Publish();
+    LOG(INFO) << "Publish during owner outage: " << first.ToString();
+    ASSERT_EQ(first.GetCode(), K_METADATA_OWNER_UNAVAILABLE) << first.ToString();
+    DS_ASSERT_OK(cluster_->StartNode(WORKER, owner, ""));
+    DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, owner));
+    DS_ASSERT_OK(buffer->Publish());
+
+    std::vector<std::string> failed;
+    DS_ASSERT_OK(client->GIncreaseRef({ key }, failed));
+    ASSERT_TRUE(failed.empty());
+    std::vector<Optional<Buffer>> result;
+    DS_ASSERT_OK(client->Get({ key }, 0, result));
+    ASSERT_EQ(result.size(), 1u);
+    ASSERT_TRUE(NotExistsNone(result));
+    ASSERT_EQ(result[0]->GetSize(), static_cast<int64_t>(data.size()));
+    ASSERT_NE(result[0]->ImmutableData(), nullptr);
+    ASSERT_EQ(std::memcmp(result[0]->ImmutableData(), data.data(), data.size()), 0);
+    result.clear();
+    DS_ASSERT_OK(client->GDecreaseRef({ key }, failed));
+    ASSERT_TRUE(failed.empty());
+    DS_ASSERT_OK(WaitForObjectNotFound(*cluster_, client, key));
 }
 
 class MasterDfxTest : public OCClientCommon {
