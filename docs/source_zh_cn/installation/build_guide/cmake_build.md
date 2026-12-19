@@ -10,6 +10,7 @@
 |[CANN](#安装-cann非必须)|8.5|（非必须）运行/编译异构相关特性的依赖库|
 |[rdma-core](#安装-rdma-core非必须)|35.1|（非必须）运行/编译RDMA特性的依赖库|
 |[wheel](#安装wheel和setuptools)|0.35.1+|openYuanrong datasystem使用的Python打包工具|
+|auditwheel、patchelf、packaging|见 `scripts/requirements-wheel.txt`|默认 Python 主包的 manylinux 修复与校验|
 |[setuptools](#安装wheel和setuptools)|44.0+|openYuanrong datasystem使用的Python包管理工具|
 |[GCC](#安装编译依赖库)|7.5.0+|用于编译openYuanrong datasystem的C编译器|
 |[G++](#安装编译依赖库)|7.5.0+|用于编译openYuanrong datasystem的C++编译器|
@@ -161,6 +162,28 @@ git clone https://gitcode.com/openeuler/yuanrong-datasystem.git
 ```
 
 ### 编译
+
+默认构建会生成主 wheel。请先在仓库根目录安装打包依赖，确保 `auditwheel` 和 `patchelf` 可从 PATH 调用。
+使用 `-P` 指定其他 Python 时，该解释器也需要安装 `packaging`。无需 Python 包时可用 `-P off` 跳过。
+
+```bash
+python3 -m pip install -r scripts/requirements-wheel.txt
+bash build.sh -j 8
+```
+
+在 x86_64 和 aarch64 Linux 上，CMake 和 Bazel 的 `build.sh` 流程使用构建机的 glibc 和架构确定 manylinux 目标。
+脚本调用 auditwheel 修复主包，检查平台标签、插件哈希和 Python 扩展的运行时库搜索路径。
+通过检查的主包直接写入 `output/`，不会上传到 PyPI。Ascend 版本沿用 `openyuanrong-datasystem` 包名，
+运行时需要兼容的 CANN 和驱动。GPU 版本依赖环境中的 CUDA 和 NCCL。部署包内的 SDK wheel 保持原有打包方式。
+
+在与 wheel 对应的 Python 环境中，可用以下命令验证可信构建产物。
+验证脚本使用 Twine 检查元数据，离线安装主包，再检查动态库依赖并尝试导入 KVClient。
+如果包中包含 TransferEngine 扩展，脚本也会尝试导入该扩展。
+
+```bash
+python3 -m pip install twine
+python3 scripts/verify_wheel.py output/openyuanrong_datasystem-*.whl
+```
 
 如果构建环境中没有CANN或者无需使用异构对象的功能，可以通过 `-X` 参数禁用异构对象的编译：
 ```bash

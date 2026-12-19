@@ -398,6 +398,16 @@ function main() {
   fi
   echo -e "-- Build system: ${BUILD_SYSTEM}"
 
+  if is_on "${PACKAGE_PYTHON}" && [[ "${RUN_TESTS}" =~ ^(off|build|run)$ ]]; then
+    local tool
+    if [[ -n "${PYTHON_ROOT_DIR}" ]]; then
+      export PATH="$PATH:$(readlink -f "${PYTHON_ROOT_DIR}")/bin"
+    fi
+    for tool in auditwheel patchelf; do
+      command -v "${tool}" >/dev/null || go_die "Missing ${tool}. Run python3 -m pip install -r scripts/requirements-wheel.txt"
+    done
+  fi
+
   # Dispatch to build system
   if [[ "${BUILD_SYSTEM}" == "cmake" ]]; then
     source "${DATASYSTEM_DIR}/scripts/build_cmake.sh"

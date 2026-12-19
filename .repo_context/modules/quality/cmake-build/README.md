@@ -7,6 +7,8 @@
   - `scripts/build_common.sh`
   - `scripts/build_cmake.sh`
   - `scripts/build_thirdparty.sh`
+  - `scripts/package_pypi.py`
+  - `scripts/verify_wheel.py`
   - `scripts/verify_package_manifest.py`
   - `scripts/package_manifest/*`
   - `CMakeLists.txt`
@@ -70,6 +72,7 @@ its external library configuration is unchanged.
 | `bash build.sh -X off` | disable hetero build | Sets `BUILD_HETERO=off`, `BUILD_HETERO_NPU=off`, and `BUILD_HETERO_GPU=off`. |
 | `bash build.sh -X gpu/npu/all` | select hetero backend set | `gpu` enables CUDA without Ascend, `npu` enables Ascend only, and `all` enables both backends. |
 | `bash build.sh -X on/npu/all` | enable the transfer_engine Ascend backend for CMake NPU builds | Requires Ascend/NPU support; the repository assumes the CANN environment provides HIXL. |
+| `bash build.sh -P on` | default Python packaging | CMake install and the Bazel output copy step pass the main wheel to `scripts/package_pypi.py`. It checks tags, plugin hashes and RPATH after auditwheel repair and installs the result at the output root. Run `scripts/verify_wheel.py` separately to check a trusted wheel. |
 | `bash build.sh -P off` | disable Python SDK/wheel | Default is Python on. |
 | `bash build.sh -J on` | build Java API | Adds JNI and Maven jar packaging. |
 | `bash build.sh -G on` | build Go SDK | Adds C wrapper target and post-install Go package validation. |

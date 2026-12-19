@@ -98,7 +98,7 @@ The openYuanrong DataSystem has been published to [PyPI](https://pypi.org/projec
 
 Before installing openYuanrong DataSystem via pip, please ensure the following requirements are met:
 
-- **Python Version**: Python 3.9, 3.10, or 3.11
+- **Python Version**: Python 3.9 through 3.13, subject to wheel availability for the release
 - **Operating System**: Linux (glibc 2.34+ recommended)
 - **Architecture**: x86-64
 
