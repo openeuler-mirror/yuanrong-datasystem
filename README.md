@@ -93,7 +93,7 @@ openYuanrong datasystem 已发布至 [PyPI](https://pypi.org/project/openyuanron
 
 通过pip安装 openYuanrong datasystem 之前，请确保满足以下要求：
 
-- **Python 版本**：Python 3.9、3.10 或 3.11
+- **Python 版本**：Python 3.9 至 3.13，具体以发行版提供的 wheel 为准
 - **操作系统**：Linux（推荐 glibc 2.34+）
 - **架构**：x86_64 或 aarch64
 

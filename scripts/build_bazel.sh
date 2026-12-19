@@ -418,8 +418,8 @@ function _bazel_install_outputs() {
           || ! -f "${execution_root}/${wheel_file}" ]]; then
       go_die "-- expected one existing wheel output!"
     fi
-    cp -f "${execution_root}/${wheel_file}" "${INSTALL_DIR}/"
-    echo -e "-- copied wheel: $(basename "${wheel_file}")"
+    python3 "${DATASYSTEM_DIR}/scripts/package_pypi.py" "${execution_root}/${wheel_file}" "${INSTALL_DIR}" \
+      || go_die "-- failed to repair Bazel wheel!"
   fi
 
   # --- 9. Create tarball ---

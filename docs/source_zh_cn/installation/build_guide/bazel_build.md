@@ -26,6 +26,11 @@ yum install -y libasan libtsan
 
 `build.sh` 已支持 Bazel 构建系统，通过 `-b bazel` 参数切换。编译产物输出到 `output/` 目录，与 CMake 编译结构对齐。
 
+首次构建 Python 主包前，在仓库根目录运行 `python3 -m pip install -r scripts/requirements-wheel.txt`。
+`bash build.sh -b bazel` 会自动修复并校验主 wheel，最终文件位于 `output/`。
+直接运行 `bazel build //bazel:datasystem_wheel` 得到的是 Bazel 中间产物。发布请使用 `build.sh` 的输出。
+外部运行库和验证方式见 [Python 打包说明](./cmake_build.md#编译)。
+
 ### 基础用法
 
 ```bash

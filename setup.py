@@ -27,18 +27,6 @@ from setuptools import Distribution, find_namespace_packages, setup
 from setuptools.command.build_py import build_py
 from setuptools.command.egg_info import egg_info
 from setuptools.command.install import install
-from wheel.bdist_wheel import bdist_wheel as _bdist_wheel
-
-try:
-    from packaging import tags
-except ImportError:  # pragma: no cover
-    try:
-        from wheel.vendored.packaging import tags
-    except ImportError:  # pragma: no cover
-        raise ImportError(
-            "Neither 'packaging' nor 'wheel.vendored.packaging' is available. "
-            "Please install the 'packaging' package."
-        )
 
 root_dir = os.path.dirname(os.path.realpath(__file__))
 
@@ -284,16 +272,6 @@ class BinaryInstall(install):
         self.install_lib = self.install_platlib
 
 
-class CustomBdistWheel(_bdist_wheel):
-    def finalize_options(self):
-        super().finalize_options()
-        self.root_is_pure = False
-
-    def get_tag(self):
-        tag = next(tags.sys_tags())
-        return tag.interpreter, tag.abi, tag.platform
-
-
 setup(
     name="openyuanrong-datasystem",
     version=version,
@@ -314,7 +292,6 @@ setup(
         "egg_info": EggInfo,
         "build_py": BuildPy,
         "install": BinaryInstall,
-        "bdist_wheel": CustomBdistWheel,
     },
     entry_points={
         "console_scripts": [
@@ -332,6 +309,8 @@ setup(
         "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
         "Programming Language :: C++",
         "Topic :: Scientific/Engineering",
         "Topic :: Software Development",

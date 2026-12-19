@@ -1,0 +1,3 @@
+auditwheel>=6.1,<7
+packaging>=21
+patchelf>=0.17.2

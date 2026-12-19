@@ -1,4 +1,4 @@
-# Run python setup.py to generate wheel file, rename wheel file and copy it to install path.
+# Build the main wheel in staging and install it only after manylinux repair.
  
 # Set the variable passed from configure_file in package.cmake/package_fc.cmake
 set(GIT_HASH "@GIT_HASH@")
@@ -51,7 +51,13 @@ if(NOT WHEEL_COUNT EQUAL 1)
     message(FATAL_ERROR "Expected one generated wheel, found ${WHEEL_COUNT}")
 endif()
 
-
-file(COPY ${ORIGIN_WHEEL} DESTINATION ${CMAKE_INSTALL_PATH}/)
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "@CMAKE_SOURCE_DIR@/scripts/package_pypi.py"
+            "${ORIGIN_WHEEL}" "${CMAKE_INSTALL_PATH}"
+    RESULT_VARIABLE result
+)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Wheel repair failed with exit code ${result}")
+endif()
 # Remove temporary package path
 file(REMOVE_RECURSE ${DATASYSTEM_SETUP_PATH})
