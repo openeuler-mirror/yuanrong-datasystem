@@ -870,6 +870,8 @@ handler. Clearing the Router handler synchronously excludes later callback acces
     ScaleIn fallback performs UB establishment in the foreground. Ordinary transport changes may later rebuild SHM on
     demand, but an entry that has observed an explicit ScaleIn draining response rejects every stale SHM hint until the
     endpoint is removed from the authoritative snapshot.
+    Routed Append can fall back to UB or TCP when ScaleIn rejects SHM before reservation.
+    A Publish with unknown outcome must not replay the suffix.
     Ordinary endpoint admission loads one snapshot containing the live set, ring version, provisional flag and last
     confirmed-refresh time. Provisional snapshots allow unknown endpoints. A confirmed snapshot rejects absent
     endpoints before cache lookup while healthy. After 60 seconds without a confirmed refresh, the first absent-endpoint

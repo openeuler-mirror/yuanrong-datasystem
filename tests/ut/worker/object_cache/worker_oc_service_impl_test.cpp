@@ -52,6 +52,7 @@
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/object_cache/safe_table.h"
 #include "datasystem/common/object_cache/hixl_source_table.h"
 #include "datasystem/common/object_cache/hixl_object_info.h"
@@ -87,8 +88,6 @@
 #include "datasystem/worker/object_cache/cache_hit_info.h"
 #include "datasystem/worker/object_cache/device/worker_device_oc_manager.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
-#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
-#include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/worker_health_check.h"
 #include "datasystem/worker/worker_liveness_check.h"
@@ -97,6 +96,7 @@
 #include "ut/common.h"
 #define private public
 #include "datasystem/worker/object_cache/data_migrator/data_migrator.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_delete_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_multi_publish_impl.h"
 #include "datasystem/worker/object_cache/worker_oc_constants.h"
@@ -1258,6 +1258,19 @@ public:
         FLAGS_arena_per_tenant = savedArenaPerTenant_;
     }
 
+    void AddStagedAppend(const std::string &key, uint64_t size, std::shared_ptr<SafeObjType> &entry)
+    {
+        ASSERT_NO_FATAL_FAILURE(AddTransferableObject(key, size));
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        DS_ASSERT_OK(entry->WLock());
+        Raii unlock([&entry] { entry->WUnlock(); });
+        auto *object = SafeObjType::GetDerived<ObjCacheShmUnit>(*entry);
+        object->SetAppend();
+        object->stateInfo.SetPrimaryCopy(false);
+        object->stateInfo.SetMigrationUnconfirmed(true);
+        DS_ASSERT_OK(object->GetAppendState()->RestoreCompacted(size, size));
+    }
+
 private:
     memory::Allocator *allocator_{ nullptr };
     uint32_t savedArenaPerTenant_{ 0 };
@@ -1890,6 +1903,133 @@ TEST_F(WorkerOcServiceImplTest, BatchRemoteGetDiscardsFailedSpillPayload)
         EXPECT_EQ(std::string(static_cast<const char *>(payload[0].Data()), payload[0].Size()), "one");
         EXPECT_EQ(std::string(static_cast<const char *>(payload[1].Data()), payload[1].Size()), "two");
     }
+}
+
+TEST(ObjectAppendStateTest, CompactedAppendResumesAtLogicalEndAndRetainsQuota)
+{
+    constexpr uint64_t published = 6;
+    constexpr uint64_t limit = 8;
+    std::atomic<uint64_t> length{ 0 };
+    ObjectAppendState state(length);
+    DS_ASSERT_OK(state.RestoreCompacted(published, limit));
+    EXPECT_EQ(state.Tail(), published);
+    EXPECT_FALSE(state.HasReservations());
+    EXPECT_EQ(length.load(), published);
+    uint64_t offset = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    DS_ASSERT_OK(state.Reserve(limit - published, deadline, limit, offset));
+    EXPECT_EQ(offset, published);
+    EXPECT_FALSE(state.HasQuotaFor(1));
+    state.FinishReservation(offset);
+    EXPECT_TRUE(state.CanEvict());
+    DS_ASSERT_OK(state.Freeze());
+    EXPECT_FALSE(state.CanEvict());
+    EXPECT_EQ(state.Reserve(1, deadline, limit, offset).GetCode(), K_TRY_AGAIN);
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendSizeReusesMatchingDirectoryVersionWithoutActivation)
+{
+    ScopedRequestContext ctx;
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    const std::string key = "append-staged-size";
+    constexpr uint64_t size = 6;
+    std::shared_ptr<SafeObjType> entry;
+    ASSERT_NO_FATAL_FAILURE(AddStagedAppend(key, size, entry));
+    placement_.SetOwner(key, localAddress_);
+    auto api = std::make_shared<FakeWorkerMasterOCApi>(localAddress_);
+    api->SetPureQueryMetaStatus(Status(K_RPC_UNAVAILABLE, "owner unavailable"));
+    auto manager = std::make_shared<FakeWorkerMasterApiManager>(localAddress_, metadataRoute_);
+    manager->SetApi(api);
+    auto param = MakeCrudParam(manager);
+    WorkerOcServiceAppendImpl append(param, localAddress_);
+    master::QueryMetaInfoPb result;
+    auto *meta = result.mutable_meta();
+    meta->set_object_key(key);
+    meta->set_is_append(true);
+    meta->set_primary_address(localAddress_.ToString());
+    meta->set_version(1);
+    meta->set_data_size(2);
+    std::unordered_map<std::string, uint64_t> sizes;
+    EXPECT_THAT(append.CollectLocalSizes({ key }, sizes), ElementsAre(key));
+    DS_ASSERT_OK(append.QuerySizes({ result }, sizes));
+    EXPECT_EQ(sizes.at(key), size);
+    EXPECT_EQ(api->PureQueryMetaCallCount(), 0);
+    WorkerOcServiceAppendImpl::LocalRead read;
+    DS_ASSERT_OK(entry->TryRLock());
+    EXPECT_TRUE((*entry)->stateInfo.IsMigrationUnconfirmed());
+    EXPECT_FALSE((*entry)->stateInfo.IsPrimaryCopy());
+    EXPECT_EQ(append.ReadLocalAppendLocked(key, *entry, read).GetCode(), K_NO_AVAILABLE_WORKER);
+    entry->RUnlock();
+    EXPECT_EQ(append.ReadLocalSize(key, read).GetCode(), K_RPC_UNAVAILABLE);
+    EXPECT_EQ(api->PureQueryMetaCallCount(), 1);
+
+    meta->set_version(2);
+    EXPECT_EQ(append.QuerySizes({ result }, sizes).GetCode(), K_NO_AVAILABLE_WORKER);
+    EXPECT_TRUE(sizes.empty());
+    meta->set_version(1);
+    DS_ASSERT_OK(entry->TryWLock());
+    (*entry)->stateInfo.SetIncompleted(true);
+    entry->WUnlock();
+    EXPECT_EQ(append.QuerySizes({ result }, sizes).GetCode(), K_NO_AVAILABLE_WORKER);
+    DS_ASSERT_OK(entry->TryWLock());
+    (*entry)->stateInfo.SetIncompleted(false);
+    (*entry)->stateInfo.SetNeedToDelete(true);
+    entry->WUnlock();
+    EXPECT_EQ(append.QuerySizes({ result }, sizes).GetCode(), K_NO_AVAILABLE_WORKER);
+    EXPECT_EQ(api->PureQueryMetaCallCount(), 1);
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendReadRechecksDeadlineAfterUnlockingForResolution)
+{
+    ScopedRequestContext ctx;
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    const std::string key = "append-staged-deadline";
+    std::shared_ptr<SafeObjType> entry;
+    ASSERT_NO_FATAL_FAILURE(AddStagedAppend(key, 6, entry));
+    BINEXPECT_CALL(&WorkerOcServiceAppendImpl::ResolveStaged, (_, _, false))
+        .Times(3)
+        .WillRepeatedly(Invoke([](const std::string &, SafeObjType &object, bool) {
+            RETURN_IF_NOT_OK(object.TryWLock());
+            object.WUnlock();
+            GetRequestContext()->reqTimeoutDuration.InitUs(0);
+            return Status::OK();
+        }));
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    WorkerOcServiceAppendImpl::LocalRead read;
+    EXPECT_EQ(impl_->appendProc_->ReadLocalSize(key, read).GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    WorkerWorkerOCServiceImpl remoteService(
+        impl_, topologyRuntime_.Engine()->Membership(), [] { return true; },
+        [] { return cluster::ControlBackendObservation{}; });
+    GetObjectRemoteReqPb req;
+    req.set_object_key(key);
+    GetObjectRemoteRspPb rsp;
+    std::vector<RpcMessage> payload;
+    DS_ASSERT_OK(entry->TryRLock());
+    const auto rc = remoteService.ReadAppendObject(req, rsp, payload, nullptr, *entry, true);
+    EXPECT_EQ(rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    GetObjInfo info;
+    EXPECT_EQ(impl_->getProc_->TryAcquireLocalObject(key, info.params).GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    DS_ASSERT_OK(entry->TryWLock());
+    entry->WUnlock();
+
+    RELEASE_STUBS
+    GetRequestContext()->reqTimeoutDuration.Init(K_META_MOVING_RETRY_TIMEOUT_MS);
+    ObjectMetaPb meta;
+    meta.set_is_append(true);
+    meta.set_primary_address(localAddress_.ToString());
+    meta.set_version(1);
+    BINEXPECT_CALL(&WorkerOcServiceAppendImpl::QueryDirectory, (key, _))
+        .WillOnce(DoAll(SetArgReferee<1>(meta), Return(Status::OK())));
+    BINEXPECT_CALL(&GetRequest::IsRoutedShmGet, (key)).WillOnce(Return(true));
+    GetRequest request(AccessRecorderKey::DS_POSIX_GET);
+    std::set<ReadKey> misses;
+    DS_ASSERT_OK(impl_->getProc_->PreProcessGetObject(ReadKey(key), info, misses, false, &request));
+    EXPECT_TRUE(misses.empty());
+    ASSERT_TRUE(info.params && info.params->dataSize == 6);
+    EXPECT_TRUE(info.params->objectState.IsPrimaryCopy());
+    EXPECT_FALSE(info.params->objectState.IsMigrationUnconfirmed());
 }
 
 TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendTcpPayloadRetainsSingleFragmentAtPhysicalOffset)
@@ -7042,6 +7182,22 @@ TEST_F(WorkerOcServiceImplTest, IncomingMigrationGateClosureDoesNotImpersonateTo
     EXPECT_FALSE(impl_->MigrateDataStarted());
     DS_ASSERT_OK(impl_->AcquireClientWriteAdmission());
     impl_->ReleaseClientWriteAdmission();
+}
+
+TEST_F(WorkerOcServiceImplTest, ScaleInGraceStartsOnceAndOnlyDelaysAppend)
+{
+    cluster::CancellationToken cancellation;
+    const auto start = std::chrono::steady_clock::now();
+    impl_->CloseClientWriteAdmission();
+    const auto ready = impl_->appendProc_->migrationReadyAt_;
+    EXPECT_GE(ready, start + std::chrono::seconds(2));
+    impl_->CloseClientWriteAdmission();
+    EXPECT_EQ(impl_->appendProc_->migrationReadyAt_, ready);
+    DS_ASSERT_OK(impl_->MigrateAppendData({}, "empty", start, cancellation));
+    const std::vector<std::string> keys{ "append" };
+    EXPECT_EQ(impl_->MigrateAppendData(keys, "expired", start, cancellation).GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    cancellation.Cancel();
+    EXPECT_EQ(impl_->MigrateAppendData(keys, "cancelled", ready, cancellation).GetCode(), K_NOT_READY);
 }
 
 TEST_F(WorkerOcServiceImplTest, ClientWriteAdmissionReportsDrainedOnlyAfterLastWriterReturns)

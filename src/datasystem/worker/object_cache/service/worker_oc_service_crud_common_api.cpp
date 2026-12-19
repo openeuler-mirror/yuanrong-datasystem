@@ -245,17 +245,19 @@ Status WorkerOcServiceCrudCommonApi::ReserveAllocationId(TbbCreatingAllocationTa
 
 Status WorkerOcServiceCrudCommonApi::FillCreateResponse(const HostPort &localAddress, const ClientKey &clientId,
                                                         const std::shared_ptr<ShmUnit> &shmUnit, size_t metadataSize,
-                                                        CreateRspPb &resp)
+                                                        CreateRspPb &resp, std::optional<bool> useShm)
 {
     (void)localAddress;
     (void)clientId;
+    (void)useShm;
     resp.set_store_fd(shmUnit->GetFd());
     resp.set_mmap_size(shmUnit->GetMmapSize());
     resp.set_offset(shmUnit->GetOffset());
     resp.set_shm_id(shmUnit->GetId());
     resp.set_metadata_size(metadataSize);
 #ifdef USE_URMA
-    if (!ClientShmEnabled(clientId) && IsUrmaEnabled()) {
+    const bool shm = useShm.has_value() ? *useShm : ClientShmEnabled(clientId);
+    if (!shm && IsUrmaEnabled()) {
         RETURN_IF_NOT_OK(FillRequestUrmaInfo(localAddress, shmUnit->GetPointer(), shmUnit->GetOffset(), metadataSize,
                                              resp, shmUnit->GetNumaId()));
     }

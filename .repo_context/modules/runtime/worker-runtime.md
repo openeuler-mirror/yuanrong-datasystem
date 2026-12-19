@@ -450,9 +450,9 @@
     `K_TRY_AGAIN` on an unreachable chain. For `CreateMultiMeta`, retry only unconfirmed keys and preserve original
     indices for per-key fields. Replaying a committed NX create can roll back a payload whose metadata survives.
     A create routed before the batch arrives can still commit after the one-shot scan.
-  - voluntary ScaleIn records exit intent, immediately returns `K_SCALE_DOWN` from RPC health, rejects routed Create and
-    Publish requests at all four client-write entrypoints, starts both local drain helpers, and then starts the existing
-    retrying EXITING publisher. Helper construction must succeed before the irreversible publication is scheduled. With the
+  - voluntary ScaleIn records exit intent, immediately returns `K_SCALE_DOWN` from RPC health, closes ordinary write
+    admission, starts both local drain helpers and then starts the retrying EXITING publisher. Routed Append keeps
+    serving existing primaries until each key freezes. Helper startup precedes EXITING publication. With the
     leaving intercept disabled, direct/bound-client writes retain the legacy path until the authoritative topology data
     drain begins; Gets remain available for objects that have not migrated yet. Incoming migration admission remains a
     separate gate because failure/rejoin cleanup also closes it and must be able to resume ordinary traffic after
@@ -510,10 +510,19 @@
     A completed duplicate returns `K_DUPLICATED`; an in-flight duplicate returns `K_TRY_AGAIN`; neither path allocates a
     second region. Legacy requests without allocation UUIDs retain Worker-generated IDs. The reservation accessor is
     released before allocator work and the entry is erased by RAII after response construction and reference insertion.
-  - metadata ownership task ranges do not describe where object data is physically resident. ScaleIn therefore drains
-    the leaving Worker's complete local object table once per source/batch before task-scoped metadata migration. The
-    Worker callback adapter coalesces concurrent disjoint tasks behind a deadline-aware process-local gate; metadata
-    migration and prepared cleanup remain constrained by each task's `IKeyFilter`.
+  - metadata ownership task ranges do not describe where object data is physically resident. After the source's
+    metadata tasks finish, ScaleIn drains its complete local object table once per source/batch. Metadata migration
+    and prepared cleanup remain constrained by each task's `IKeyFilter`.
+  - On the first call to `CloseClientWriteAdmission`, `BeginScaleIn` sets a steady-clock deadline two seconds ahead.
+    `MigrateAppendData` skips empty lists and waits only for the remaining interval after ordinary and L2 migration.
+    `MigrateAppends` groups up to 300 keys subject to its byte budget. The source freezes new reservations per key,
+    drains admitted writes outside the object lock and keeps the published snapshot readable.
+    TCP pushes ordered fragments in `MigrateData`. UB uses `NotifyRemoteGet` and pulls groups of up to 32 keys via
+    `BatchGetObjectRemote`, with per-object TCP fallback. The target compacts published values and stages registered
+    but unpublished keys without a record. It groups `ReplacePrimary` by metadata owner with `remove_location=true`.
+    The target activates confirmed keys per group. The source retires confirmed entries after the batch reply.
+    Only published, unfrozen Append primaries qualify for metadata recovery. Directory moves use the ordinary
+    remaining TTL in whole seconds. The target caches the directory TTL from its metadata query.
   - ScaleIn drain migration targets come from `MetadataRouteResolver::GroupMigrateTargets` (one
     `EvaluateRedirectBatch` per chunk of at most `PlacementFacade::kMaxBatchKeys` keys; the L2 object drain submits
     through the same grouping): a key whose committed owner is the leaving Worker follows the ScaleIn redirect
@@ -553,12 +562,13 @@
     endpoint policy. `WorkerOCServiceImpl` is the sole business lifecycle owner allowed to retain a non-owning Engine
     pointer for semantic lifecycle and cold Host queries.
   - `WorkerOCService.QueryAndGet` is the metadata-affine direct-read entrypoint. It returns resident local objects over
-    SHM, UB, or bounded TCP payloads and uses routed `PureQueryMeta` only for local misses, so metadata redirect handling
+    SHM, UB, or bounded TCP payloads and uses routed `PureQueryMeta` for misses and staged Appends. Redirect handling
     stays inside Worker without changing `QueryMeta` semantics. The service handler owns only Worker-state validation
     and delegates request reading, authentication, response delivery, SHM rollback, access recording, and slow logging
-    to `WorkerQueryAndGetImpl`. The local probe must remain side-effect free: no remote pull,
-    subscription, placeholder creation, L2 load, or cache insertion. The response has exactly one positional result per
-    requested key; a result without `data_result` delegates data retrieval to the Client's existing replica phase.
+    to `WorkerQueryAndGetImpl`. Ordinary local probes remain side-effect free. A local Append read can resolve a staged
+    copy outside the object lock and activate it if the directory confirms the local primary and matching version.
+    Local probes do not pull remote data, subscribe, create placeholders, load from L2, or insert cache entries.
+    Each key has one positional result. A result without `data_result` delegates the read to the Client replica phase.
 - Review caution:
   - topology behavior is spread across flags, `WorkerOCServer`, and `src/datasystem/cluster`, so config-only changes
     may still impact worker request routing and recovery behavior.

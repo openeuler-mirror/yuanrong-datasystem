@@ -27,7 +27,6 @@
 #include <mutex>
 #include <optional>
 #include <set>
-#include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -1451,6 +1450,8 @@ private:
      */
     void ReplacePrimaryObject(const ReplacePrimaryReqPb &req,
                               const ReplacePrimaryReqPb::ObjectInfoPb &info, ReplacePrimaryRspPb &rsp);
+    void CommitPrimaryChange(const ReplacePrimaryReqPb &req, const std::string &key, ObjectMeta &current,
+                             ReplacePrimaryRspPb &rsp);
 
     friend class MasterOCServiceImpl;
     friend class OCNotifyWorkerManager;
@@ -2163,10 +2164,9 @@ private:
     // Record heavy op such as causal set or sync del
     std::unordered_set<ImmutableString> heavyOps_;
 
-    // Protects isDeletingObjs_
-    std::shared_mutex isDeletingObjMutex_;
-    // Record objects id deleting.
-    std::unordered_set<ImmutableString> isDeletingObjs_;
+    // Publish deletion markers independently of the metadata table, including for absent keys.
+    // Use concurrent_hash_map for thread-safe erase because concurrent_unordered_set only provides unsafe_erase.
+    tbb::concurrent_hash_map<ImmutableString, bool> isDeletingObjs_;
 
     std::atomic<bool> initialized_{ false };
     std::string eventName_;

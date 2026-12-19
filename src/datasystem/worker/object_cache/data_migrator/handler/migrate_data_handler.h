@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "datasystem/common/immutable_string/immutable_string.h"
+#include "datasystem/protos/worker_object.pb.h"
 #include "datasystem/worker/object_cache/data_migrator/basic/base_data_unit.h"
 #include "datasystem/worker/object_cache/data_migrator/handler/async_resource_releaser.h"
 #include "datasystem/worker/object_cache/limiter/data_limiter.h"
@@ -99,6 +100,10 @@ public:
      */
     MigrateResult MigrateDataToRemote();
 
+    using AppendHandoff = std::function<Status(const std::vector<std::string> &, WorkerRemoteWorkerOCApi &,
+                                               bool, NotifyRemoteGetRspPb &)>;
+    MigrateResult MigrateAppends(const AppendHandoff &handoff);
+
     /**
      * @brief Set the admission check executed immediately before every transport batch.
      * @param[in] admission Non-blocking check owned by the enclosing DataMigrator.
@@ -127,6 +132,8 @@ public:
                                     const std::vector<MemView> &payloads, MigrateDataRspPb &rsp);
 
 private:
+    bool SendAppendBatch(const std::vector<std::string> &keys, const AppendHandoff &handoff);
+
     /**
      * @brief Spy on remote node remian bytes.
      * @return K_OK if success, the error otherwise.
@@ -144,6 +151,7 @@ private:
      * @param[in] size New size.
      */
     void AdjustMaxBatchSize(uint64_t size);
+    void UpdateBatchFeedback(uint64_t remainBytes, uint64_t rate, bool probeIfBusy);
 
     /**
      * @brief Indicate the remote node is lack of resources or not.
@@ -295,9 +303,7 @@ private:
     std::optional<ProviderUbFailureDetailPb> ubFailureDetail_;
     std::optional<UbHealthSummary> ubHealthSummary_;
     std::function<Status()> sendAdmission_;
-    // Last target remain_bytes received from a real batch send (updated in
-    // HandleMigrationTransportResponse; spy/probe paths do not touch it). UINT64_MAX means no
-    // batch sent yet. Surfaced via MigrateResult.targetRemainBytes.
+    // Last capacity from a data batch. Probes and skipped sends leave it unchanged.
     uint64_t lastRemainBytes_{ UINT64_MAX };
 
     Status lastRc_;

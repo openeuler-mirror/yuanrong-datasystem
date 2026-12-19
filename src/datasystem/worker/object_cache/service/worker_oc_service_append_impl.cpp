@@ -24,9 +24,12 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "datasystem/cluster/executor/topology_phase_callbacks.h"
+#include "datasystem/cluster/membership/membership_endpoint_view.h"
 #include "datasystem/common/rdma/rdma_util.h"
 #include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
@@ -36,7 +39,10 @@
 #include "datasystem/common/constants.h"
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/eventloop/timer_queue.h"
+#include "datasystem/common/rpc/api_deadline.h"
+#include "datasystem/common/rpc/mem_view.h"
 #include "datasystem/common/rpc/timeout_duration.h"
+#include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/log.h"
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/format.h"
@@ -47,12 +53,23 @@
 #include "datasystem/common/util/uri.h"
 #include "datasystem/protos/master_object.pb.h"
 #include "datasystem/common/object_cache/object_append_state.h"
+#include "datasystem/worker/client_manager/client_manager.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
 
 namespace datasystem {
 namespace object_cache {
 namespace {
+// Delay Append data migration from the start of scale-in to give writes to existing keys time to finish.
+constexpr auto APPEND_SCALE_IN_GRACE = std::chrono::seconds(2);
+
+bool UseShmForAppend(const ClientKey &clientId)
+{
+    // Routed SHM uses an auxiliary session. UB fallback reuses the SHM-capable primary client ID.
+    const auto client = worker::ClientManager::Instance().GetClientInfo(clientId);
+    return client && client->ShmEnabled() && (client->Auxiliary() || !IsUrmaEnabled());
+}
+
 // Payload capacity of a block once the suffix is appended. Zero current capacity denotes the first allocation.
 Status CalculatePayloadCapacity(uint64_t currentCapacity, uint64_t tail, uint64_t suffixSize,
                                 uint32_t initialCapacityBytes, uint64_t &capacity)
@@ -141,7 +158,8 @@ struct PlaceholderExpiry {
             auto expiry = state->RemoveExpiredReservations();
             if (!state->HasReservations()) {
                 // Keep a possible local primary so the next Publish can retry its directory registration.
-                if (!state->DirectoryMayExist() || !(*current)->stateInfo.IsPrimaryCopy()) {
+                if (!(*current)->stateInfo.IsPrimaryCopy() ||
+                    (!state->DirectoryMayExist() && (*current)->GetCreateTime() == 0)) {
                     LOG_IF_ERROR(table->Erase(key, *current), "Erase abandoned Append reservation");
                 }
                 return;
@@ -187,9 +205,33 @@ WorkerOcServiceAppendImpl::WorkerOcServiceAppendImpl(WorkerOcServiceCrudParam &p
 {
 }
 
+void WorkerOcServiceAppendImpl::BeginScaleIn(const cluster::MembershipEndpointView &membership)
+{
+    std::call_once(scaleInStart_, [this, &membership] {
+        migrationReadyAt_ = Clock::now() + APPEND_SCALE_IN_GRACE;
+        scaleInMembership_.store(&membership, std::memory_order_release);
+    });
+}
+
+Status WorkerOcServiceAppendImpl::WaitForMigrationGrace(Clock::time_point deadline,
+                                                        const cluster::CancellationToken &cancellation) const
+{
+    if (Clock::now() < migrationReadyAt_) {
+        (void)cancellation.WaitUntil(std::min(migrationReadyAt_, deadline));
+    }
+    CHECK_FAIL_RETURN_STATUS(!cancellation.IsCancelled(), K_NOT_READY, "Append scale-in cancelled");
+    CHECK_FAIL_RETURN_STATUS(Clock::now() < deadline, K_RPC_DEADLINE_EXCEEDED, "Append scale-in deadline exceeded");
+    return Status::OK();
+}
+
 Status WorkerOcServiceAppendImpl::Create(const CreateReqPb &req, const std::string &tenantId,
                                          TbbCreatingAllocationTable &creating, CreateRspPb &resp)
 {
+    const auto clientId = ClientKey::Intern(req.client_id());
+    const bool useShm = UseShmForAppend(clientId);
+    if (scaleInMembership_.load(std::memory_order_acquire) && useShm) {
+        RETURN_STATUS(K_NOT_READY, "Worker is draining for ScaleIn");
+    }
     const auto now = std::chrono::steady_clock::now();
     const auto rpcLeft = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
     const auto rpcLeftMs = TimeoutDuration::CeilUsToMs(rpcLeft);
@@ -206,8 +248,7 @@ Status WorkerOcServiceAppendImpl::Create(const CreateReqPb &req, const std::stri
         *resp.mutable_worker_redirect() = std::move(redirect);
         return Status::OK();
     }
-    const auto clientId = ClientKey::Intern(req.client_id());
-    auto rc = FillCreateResponse(localAddress_, clientId, reservation.block, GetMetadataSize(), resp);
+    auto rc = FillCreateResponse(localAddress_, clientId, reservation.block, GetMetadataSize(), resp, useShm);
     // The upload deadline accounts for the interval. The allocation ID pins this client's block independently.
     const auto refTimeoutUs = std::chrono::duration_cast<std::chrono::microseconds>(
         deadline - std::chrono::steady_clock::now()).count();
@@ -219,7 +260,7 @@ Status WorkerOcServiceAppendImpl::Create(const CreateReqPb &req, const std::stri
         return rc;
     }
     memoryRefTable_->AddWriteReference(clientId, referenceId, reservation.block,
-                                       TimeoutDuration::CeilUsToMs(refTimeoutUs), !ClientShmEnabled(clientId));
+                                       TimeoutDuration::CeilUsToMs(refTimeoutUs), !useShm);
     if (std::chrono::steady_clock::now() >= deadline) {
         LOG_IF_ERROR(memoryRefTable_->RemoveShmUnit(clientId, referenceId), "Release expired Append upload reference");
         ReleaseReservation(reservation);
@@ -262,7 +303,14 @@ Status WorkerOcServiceAppendImpl::Locate(const std::string &key, std::shared_ptr
 {
     ObjectMetaPb meta;
     RETURN_IF_NOT_OK(QueryDirectory(key, meta));
-    RETURN_OK_IF_TRUE(meta.object_key().empty());
+    if (meta.object_key().empty()) {
+        if (auto *membership = scaleInMembership_.load(std::memory_order_acquire)) {
+            auto candidates = membership->GetWriteCandidates(address_, key, 1);
+            CHECK_FAIL_RETURN_STATUS(!candidates.empty(), K_NO_AVAILABLE_WORKER, "No Append creation target");
+            target = std::move(candidates.front());
+        }
+        return Status::OK();
+    }
     CHECK_FAIL_RETURN_STATUS(meta.is_append(), K_INVALID, "Append cannot overwrite a Set object");
     CHECK_FAIL_RETURN_STATUS(!meta.primary_address().empty(), K_NO_AVAILABLE_WORKER, "Append has no data Worker");
     if (meta.primary_address() != address_) {
@@ -272,7 +320,8 @@ Status WorkerOcServiceAppendImpl::Locate(const std::string &key, std::shared_ptr
     // Another first writer can install the entry while this request queries the directory.
     auto rc = objectTable_->Get(key, entry);
     CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_NOT_FOUND, K_TRY_AGAIN, "Append data is no longer local");
-    return rc;
+    RETURN_IF_NOT_OK(rc);
+    return Activate(key, *entry, meta.version(), true);
 }
 
 Status WorkerOcServiceAppendImpl::Reserve(const CreateReqPb &req, const std::string &objectKey,
@@ -293,17 +342,32 @@ Status WorkerOcServiceAppendImpl::Reserve(const CreateReqPb &req, const std::str
 Status WorkerOcServiceAppendImpl::ReserveOnBlock(Reservation &reservation, uint64_t size, Clock::time_point deadline)
 {
     auto &entry = *reservation.entry;
-    RETURN_IF_NOT_OK(entry.RLock(true, RemainingUs(deadline)));
-    Raii unlock([&entry] { entry.RUnlock(); });
-    CHECK_FAIL_RETURN_STATUS(entry.Get() != nullptr, K_NO_SPACE, "Append entry is awaiting initialization");
-    auto *state = entry->GetAppendState();
-    CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
-    CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_NOT_OWNER, "Append is no longer primary");
-    auto block = entry->GetShmUnit();
-    RETURN_IF_NOT_OK(state->Reserve(size, deadline, block->GetSize() - metadataSize_, reservation.offset));
-    reservation.shmId = block->GetId();
-    reservation.block = std::move(block);
-    return Status::OK();
+    std::shared_ptr<ObjectAppendWaiter> handoff;
+    uint64_t observed;
+    Status rc;
+    {
+        RETURN_IF_NOT_OK(entry.RLock(true, RemainingUs(deadline)));
+        Raii unlock([&entry] { entry.RUnlock(); });
+        CHECK_FAIL_RETURN_STATUS(entry.Get() != nullptr, K_NO_SPACE, "Append entry is awaiting initialization");
+        auto *state = entry->GetAppendState();
+        CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
+        CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_NOT_OWNER, "Append is no longer primary");
+        auto block = entry->GetShmUnit();
+        rc = state->Reserve(size, deadline, block->GetSize() - metadataSize_, reservation.offset);
+        if (rc.IsOk()) {
+            reservation.shmId = block->GetId();
+            reservation.block = std::move(block);
+            return rc;
+        }
+        handoff = state->GetHandoffWaiter();
+        if (!handoff) {
+            return rc;
+        }
+        observed = handoff->Observe();
+    }
+    INJECT_POINT_NO_RETURN("worker.Append.waitForHandoff");
+    handoff->WaitForChange(observed, deadline);
+    return rc;
 }
 
 Status WorkerOcServiceAppendImpl::ReserveInterval(const std::string &key, uint64_t size, uint32_t initial,
@@ -328,6 +392,11 @@ Status WorkerOcServiceAppendImpl::ReserveInterval(const std::string &key, uint64
         }
         if (!inserted) {
             auto rc = ReserveOnBlock(reservation, size, deadline);
+            if (rc.GetCode() == K_TRY_AGAIN && rc.GetExtra() == APPEND_FROZEN) {
+                reservation.entry.reset();
+                queried = false;
+                continue;
+            }
             if (rc.GetCode() == K_NOT_OWNER || rc.GetCode() == K_NOT_FOUND) {
                 CHECK_FAIL_RETURN_STATUS(!queried, K_TRY_AGAIN, "Local Append primary changed during reservation");
                 reservation.entry.reset();
@@ -412,6 +481,7 @@ Status WorkerOcServiceAppendImpl::PrepareCapacity(const std::string &key, Reserv
         auto *state = entry->GetAppendState();
         CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
         CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_TRY_AGAIN, "Append primary is retiring");
+        RETURN_OK_IF_TRUE(state->IsFrozen());
         wake = std::min(deadline, state->RemoveExpiredReservations());
         RETURN_IF_NOT_OK(state->CheckLimit(size));
         CHECK_FAIL_RETURN_STATUS(state->HasQuotaFor(size), K_TRY_AGAIN, "Append quota is reserved by in-flight writes");
@@ -482,8 +552,7 @@ Status WorkerOcServiceAppendImpl::Publish(const std::string &objectKey, const Pu
         *rsp.mutable_worker_redirect() = std::move(redirect);
         return Status::OK();
     }
-    return CommitFragment(*reservation.entry, objectKey, reservation.offset, req.data_size(),
-                          publication.version, published);
+    return CommitFragment(*reservation.entry, objectKey, reservation.offset, req, publication, published);
 }
 
 Status WorkerOcServiceAppendImpl::ClaimReservation(const PublishReqPb &req, Reservation &reservation,
@@ -619,11 +688,13 @@ Status WorkerOcServiceAppendImpl::RefreshTtl(const std::string &key, uint64_t ve
 }
 
 Status WorkerOcServiceAppendImpl::CommitFragment(SafeObjType &entry, const std::string &objectKey, uint64_t offset,
-                                                 uint64_t dataSize, uint64_t version, bool &published)
+                                                 const PublishReqPb &req, const Publication &pub, bool &published)
 {
+    const auto version = pub.version;
+    bool updateTtl = false;
     AppendRecordPb record;
     record.set_offset(offset);
-    record.set_data_size(dataSize);
+    record.set_data_size(req.data_size());
     auto applyCommit = [&]() -> Status {
         auto &object = *entry;
         const auto localVersion = object.GetCreateTime();
@@ -631,6 +702,9 @@ Status WorkerOcServiceAppendImpl::CommitFragment(SafeObjType &entry, const std::
         CHECK_FAIL_RETURN_STATUS(append != nullptr && object.stateInfo.IsPrimaryCopy() &&
                                  (localVersion == version || (localVersion == 0 && !object.IsPublished())),
                                  K_NOT_FOUND, "Append primary changed before local publication");
+        if (updateTtl) {
+            object.SetTtlSecond(AppendRecoveryTtl(version, req.ttl_second()));
+        }
         RETURN_IF_NOT_OK(append->PublishRecord(record));
         published = true;
         if (!object.IsPublished()) {
@@ -646,11 +720,15 @@ Status WorkerOcServiceAppendImpl::CommitFragment(SafeObjType &entry, const std::
     {
         RETURN_IF_NOT_OK(entry.RLock());
         Raii unlock([&entry]() { entry.RUnlock(); });
-        if (entry->IsPublished()) {
+        if (req.is_update_ttl() && !pub.firstClaim) {
+            const auto ttl = AppendRecoveryTtl(version, req.ttl_second());
+            updateTtl = entry->GetTtlSecond() != ttl;
+        }
+        if (entry->IsPublished() && !updateTtl) {
             return applyCommit();
         }
     }
-    // The first fragment also publishes the object, which needs the write lock.
+    // Recompute a changed TTL under the write lock in case another renewal committed in the meantime.
     RETURN_IF_NOT_OK(entry.WLock());
     Raii unlock([&entry]() { entry.WUnlock(); });
     return applyCommit();
@@ -748,20 +826,275 @@ std::optional<Status> TryWriteAppendUbGather(
 }
 }  // namespace
 
-Status WorkerOcServiceAppendImpl::ReadLocalAppend(ObjectTable &objects, const std::string &key, LocalRead &read,
-                                                  bool sizeOnly, bool tryOnly)
+Status WorkerOcServiceAppendImpl::Activate(const std::string &key, SafeObjType &entry, uint64_t version,
+                                           bool allowFirstWriter)
+{
+    RETURN_IF_NOT_OK(entry.WLock());
+    Raii unlock([&entry] { entry.WUnlock(); });
+    RETURN_OK_IF_TRUE(allowFirstWriter && entry->stateInfo.IsPrimaryCopy() && entry->GetCreateTime() == 0);
+    CHECK_FAIL_RETURN_STATUS(entry->IsAppend() && entry->GetCreateTime() == version, K_TRY_AGAIN,
+                             "Append generation changed during handoff");
+    RETURN_OK_IF_TRUE(entry->stateInfo.IsPrimaryCopy());
+    CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsMigrationUnconfirmed(), K_TRY_AGAIN, "Append handoff is not staged");
+    entry->stateInfo.SetPrimaryCopy(true);
+    entry->SetAddress(address_);
+    if (entry->IsPublished()) {
+        evictionManager_->OnRefill(key, entry->GetShmUnit()->GetMigratableSize());
+    }
+    return Status::OK();
+}
+
+Status WorkerOcServiceAppendImpl::ResolveStaged(const std::string &key, SafeObjType &entry, bool draining)
+{
+    ObjectMetaPb meta;
+    RETURN_IF_NOT_OK(QueryDirectory(key, meta));
+    if (meta.is_append() && meta.primary_address() == address_) {
+        return Activate(key, entry, meta.version());
+    }
+    RETURN_IF_NOT_OK(entry.WLock());
+    Raii unlock([&entry] { entry.WUnlock(); });
+    // During scale-in drain, discard the staged copy even if the original source is still primary.
+    if (entry->stateInfo.IsMigrationUnconfirmed() &&
+        (draining || meta.version() != entry->GetCreateTime() || meta.primary_address() != entry->GetAddress())) {
+        RETURN_IF_NOT_OK(objectTable_->Erase(key, entry));
+        RETURN_STATUS(K_NOT_FOUND, "Append handoff is obsolete");
+    }
+    RETURN_STATUS(K_NO_AVAILABLE_WORKER, "Append primary is not local");
+}
+
+Status WorkerOcServiceAppendImpl::FreezeForMigration(const std::string &key, SafeObjType &entry,
+                                                     Clock::time_point deadline,
+                                                     const cluster::CancellationToken &cancellation,
+                                                     MigrationInfo &info, LocalRead *read)
+{
+    for (auto remaining = RemainingUs(deadline); remaining > 0; remaining = RemainingUs(deadline)) {
+        CHECK_FAIL_RETURN_STATUS(!cancellation.IsCancelled(), K_NOT_READY, "Append handoff cancelled");
+        RETURN_IF_NOT_OK(entry.WLock(false, remaining));
+        std::shared_ptr<ObjectAppendWaiter> waiter;
+        uint64_t observed;
+        auto wake = deadline;
+        {
+            Raii unlock([&entry] { entry.WUnlock(); });
+            auto *state = entry->GetAppendState();
+            CHECK_FAIL_RETURN_STATUS(state != nullptr && entry->stateInfo.IsPrimaryCopy(), K_NOT_OWNER,
+                                     "Append source changed before migration");
+            RETURN_IF_NOT_OK(state->Freeze());
+            wake = std::min(deadline, state->RemoveExpiredReservations());
+            if (!state->HasReservations()) {
+                if (!entry->IsPublished() && !state->DirectoryMayExist() && entry->GetCreateTime() == 0) {
+                    return objectTable_->Erase(key, entry);
+                }
+                info.set_object_key(key);
+                info.set_version(entry->GetCreateTime());
+                info.set_data_size(entry->GetDataSize());
+                info.set_max_append_total_bytes(state->Limit());
+                if (read != nullptr && info.data_size() > 0) {
+                    return ReadLocalAppendLocked(key, entry, *read);
+                }
+                return Status::OK();
+            }
+            waiter = state->GetWaiter();
+            observed = waiter->Observe();
+        }
+        INJECT_POINT_NO_RETURN("worker.Append.drainingReservations");
+        waiter->WaitForChange(observed, wake);
+    }
+    RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "Append handoff timed out draining reservations");
+}
+
+Status WorkerOcServiceAppendImpl::RetireSource(const std::string &key, SafeObjType &entry, uint64_t version)
+{
+    RETURN_IF_NOT_OK(entry.WLock());
+    Raii unlock([&entry] { entry.WUnlock(); });
+    auto *state = entry->GetAppendState();
+    CHECK_FAIL_RETURN_STATUS(state && state->IsFrozen() && entry->GetCreateTime() == version, K_TRY_AGAIN,
+                             "Append source changed during handoff");
+    ObjectKV object(key, entry);
+    return ClearObject(object);
+}
+
+Status WorkerOcServiceAppendImpl::CheckSource(const std::string &key, SafeObjType &entry, MigrationInfo &info)
+{
+    ObjectMetaPb meta;
+    RETURN_IF_NOT_OK(QueryDirectory(key, meta));
+    const uint64_t version = info.version();
+    if (meta.object_key().empty() || !meta.is_append() || meta.primary_address() != address_ ||
+        (version != 0 && version != meta.version())) {
+        info.Clear();
+        return RetireSource(key, entry, version);
+    }
+    // The first CreateMeta may have committed without a local publication.
+    info.set_version(meta.version());
+    return Status::OK();
+}
+
+Status WorkerOcServiceAppendImpl::PrepareSource(const std::string &key, MigrationSource &source, MigrationInfo &info,
+                                                bool useUb, Clock::time_point deadline,
+                                                const cluster::CancellationToken &cancellation)
+{
+    const auto remaining = RemainingUs(deadline);
+    CHECK_FAIL_RETURN_STATUS(remaining > 0, K_RPC_DEADLINE_EXCEEDED, "Append migration deadline exceeded");
+    auto &entry = source.entry;
+    auto rc = objectTable_->Get(key, entry);
+    RETURN_OK_IF_TRUE(rc.GetCode() == K_NOT_FOUND);
+    RETURN_IF_NOT_OK(rc);
+    bool retry;
+    bool staged;
+    {
+        RETURN_IF_NOT_OK(entry->RLock(false, remaining));
+        Raii unlock([&entry] { entry->RUnlock(); });
+        const auto *state = (*entry)->GetAppendState();
+        RETURN_OK_IF_TRUE(state == nullptr);
+        retry = state->IsFrozen();
+        staged = (*entry)->stateInfo.IsMigrationUnconfirmed();
+    }
+    if (staged) {
+        rc = ResolveStaged(key, *entry, true);
+        RETURN_OK_IF_TRUE(rc.GetCode() == K_NOT_FOUND);
+        RETURN_IF_NOT_OK(rc);
+    }
+    RETURN_IF_NOT_OK(FreezeForMigration(key, *entry, deadline, cancellation, info, useUb ? nullptr : &source.read));
+    RETURN_OK_IF_TRUE(info.object_key().empty());
+    source.localVersion = info.version();
+    if (retry || source.localVersion == 0) {
+        RETURN_IF_NOT_OK(CheckSource(key, *entry, info));
+    }
+    return Status::OK();
+}
+
+namespace {
+Status NotifyAppendBatch(WorkerRemoteWorkerOCApi &target, const MigrateDataReqPb &batch, NotifyRemoteGetRspPb &rsp)
+{
+    NotifyRemoteGetReqPb req;
+    req.set_addr(batch.worker_addr());
+    for (const auto &info : batch.objects()) {
+        req.add_object_keys(info.object_key());
+        req.add_versions(info.version());
+        auto *snapshot = req.add_append_migration();
+        snapshot->set_data_size(info.data_size());
+        snapshot->set_max_total_bytes(info.max_append_total_bytes());
+    }
+    return target.NotifyRemoteGet(req, rsp);
+}
+}  // namespace
+
+Status WorkerOcServiceAppendImpl::PushAppendBatch(WorkerRemoteWorkerOCApi &target, MigrateDataReqPb &req,
+                                                  const std::vector<MigrationSource> &sources,
+                                                  NotifyRemoteGetRspPb &rsp)
+{
+    std::vector<MemView> payloads;
+    for (int i = 0; i < req.objects_size(); ++i) {
+        const auto &snapshot = sources[i].read.snapshot;
+        if (!snapshot) {
+            continue;  // Unpublished directory entry.
+        }
+        auto *info = req.mutable_objects(i);
+        auto *base = static_cast<uint8_t *>(snapshot->shmUnit->GetPointer()) + snapshot->metaSize;
+        for (const auto &record : snapshot->appendRecords) {
+            info->add_part_index(static_cast<uint32_t>(payloads.size()));
+            payloads.emplace_back(base + record.offset(), record.data_size());
+        }
+        req.set_bytes_send(req.bytes_send() + snapshot->dataSize);
+    }
+    MigrateDataRspPb result;
+    auto rc = target.MigrateData(req, payloads, result);
+    if (result.has_ub_health_summary()) {
+        rsp.mutable_ub_health_summary()->Swap(result.mutable_ub_health_summary());
+    }
+    RETURN_IF_NOT_OK(rc);
+    rsp.set_limit_rate(result.limit_rate());
+    rsp.set_remain_bytes(result.remain_bytes());
+    std::unordered_set<std::string> confirmed(result.success_ids().begin(), result.success_ids().end());
+    for (const auto &info : req.objects()) {
+        if (confirmed.count(info.object_key()) == 0) {
+            rsp.add_failed_object_keys(info.object_key());
+        }
+    }
+    return Status::OK();
+}
+
+Status WorkerOcServiceAppendImpl::Migrate(const std::vector<std::string> &keys, WorkerRemoteWorkerOCApi &target,
+                                          bool useUb, NotifyRemoteGetRspPb &rsp, Clock::time_point deadline,
+                                          const cluster::CancellationToken &cancellation)
+{
+    ScopedRequestContext ctx;
+    const auto remaining = RemainingUs(deadline);
+    CHECK_FAIL_RETURN_STATUS(remaining > 0, K_RPC_DEADLINE_EXCEEDED, "Append migration deadline exceeded");
+    ApiDeadlineGuard guard(remaining, InUs{});
+    GetRequestContext()->reqTimeoutDuration.InitUs(remaining);
+    MigrateDataReqPb batch;
+    batch.set_worker_addr(address_);
+    batch.set_type(MigrateType::SCALE_DOWN);
+    std::vector<MigrationSource> sources;
+    std::vector<std::string> failed;
+    for (const auto &key : keys) {
+        MigrationSource source;
+        MigrationInfo info;
+        auto rc = PrepareSource(key, source, info, useUb, deadline, cancellation);
+        if (rc.IsError()) {
+            failed.push_back(key);
+        } else if (!info.object_key().empty()) {
+            batch.add_objects()->Swap(&info);
+            sources.emplace_back(std::move(source));
+        }
+    }
+    if (!sources.empty()) {
+        CHECK_FAIL_RETURN_STATUS(!cancellation.IsCancelled(), K_NOT_READY, "Append handoff cancelled");
+        INJECT_POINT_NO_RETURN("worker.Append.beforeHandoff");
+        RETURN_IF_NOT_OK(useUb ? NotifyAppendBatch(target, batch, rsp) : PushAppendBatch(target, batch, sources, rsp));
+        INJECT_POINT("worker.Append.afterHandoff");
+    } else {
+        rsp.set_remain_bytes(UINT64_MAX);  // No RPC was sent, so there is no capacity or rate feedback.
+    }
+    std::unordered_set<std::string> pending(rsp.failed_object_keys().begin(), rsp.failed_object_keys().end());
+    for (int i = 0; i < batch.objects_size(); ++i) {
+        const auto &key = batch.objects(i).object_key();
+        const auto &source = sources[i];
+        if (pending.count(key) == 0 && RetireSource(key, *source.entry, source.localVersion).IsError()) {
+            failed.push_back(key);
+        }
+    }
+    rsp.mutable_failed_object_keys()->Add(failed.begin(), failed.end());
+    return Status::OK();
+}
+
+Status WorkerOcServiceAppendImpl::ReadLocalSize(const std::string &key, LocalRead &read, bool tryOnly,
+                                                uint64_t primaryVersion)
 {
     read.snapshot.reset();
     std::shared_ptr<SafeObjType> entry;
-    auto rc = objects.Get(key, entry);
+    auto rc = objectTable_->Get(key, entry);
     CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_NOT_FOUND, K_NO_AVAILABLE_WORKER, "Append primary is no longer local");
     RETURN_IF_NOT_OK(rc);
     rc = tryOnly ? entry->TryRLock()
                  : entry->RLock(false, GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs());
     CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_NOT_FOUND, K_NO_AVAILABLE_WORKER, "Append primary is gone");
     RETURN_IF_NOT_OK(rc);
+    if (!tryOnly && primaryVersion == 0) {
+        return ReadAppendAndUnlock(key, *entry, read, true);
+    }
     Raii unlock([&entry] { entry->RUnlock(); });
-    return ReadLocalAppendLocked(key, *entry, read, sizeOnly);
+    const auto &object = **entry;
+    // Only this size query may use the directory result. The staged entry stays non-primary.
+    if (!tryOnly && primaryVersion != 0 && object.HasCompleteUnconfirmedPayload() &&
+        object.GetCreateTime() == primaryVersion && object.IsAppend() && object.IsPublished() &&
+        !object.stateInfo.IsNeedToDelete()) {
+        read.dataSize = object.GetDataSize();
+        return Status::OK();
+    }
+    return ReadLocalAppendLocked(key, *entry, read, true);
+}
+
+Status WorkerOcServiceAppendImpl::ReadAppendAndUnlock(const std::string &key, SafeObjType &entry,
+                                                      LocalRead &read, bool sizeOnly)
+{
+    if (entry->stateInfo.IsMigrationUnconfirmed()) {
+        entry.RUnlock();
+        RETURN_IF_NOT_OK(ResolveStaged(key, entry));
+        RETURN_IF_NOT_OK(entry.RLock(false, GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs()));
+    }
+    Raii unlock([&entry] { entry.RUnlock(); });
+    return ReadLocalAppendLocked(key, entry, read, sizeOnly);
 }
 
 Status WorkerOcServiceAppendImpl::ReadLocalAppendLocked(const std::string &key, SafeObjType &entry, LocalRead &read,
@@ -866,12 +1199,12 @@ Status WorkerOcServiceAppendImpl::WriteToUb(const GetObjEntryParams &params, con
 }
 
 std::vector<std::string> WorkerOcServiceAppendImpl::CollectLocalSizes(
-    ObjectTable &objects, const std::vector<std::string> &keys, std::unordered_map<std::string, uint64_t> &sizes)
+    const std::vector<std::string> &keys, std::unordered_map<std::string, uint64_t> &sizes)
 {
     std::vector<std::string> unresolved;
     for (const auto &key : keys) {
         LocalRead read;
-        if (ReadLocalAppend(objects, key, read, true, true).IsOk()) {
+        if (ReadLocalSize(key, read, true).IsOk()) {
             sizes.emplace(key, read.dataSize);
         } else {
             unresolved.emplace_back(key);
@@ -880,13 +1213,11 @@ std::vector<std::string> WorkerOcServiceAppendImpl::CollectLocalSizes(
     return unresolved;
 }
 
-Status WorkerOcServiceAppendImpl::QuerySizes(ObjectTable &objects, const HostPort &local,
-                                             const std::vector<master::QueryMetaInfoPb> &queryMetas,
+Status WorkerOcServiceAppendImpl::QuerySizes(const std::vector<master::QueryMetaInfoPb> &queryMetas,
                                              std::unordered_map<std::string, uint64_t> &sizes)
 {
     sizes.reserve(sizes.size() + queryMetas.size());
     Status lastRc;
-    const auto localAddress = local.ToString();
     std::unordered_map<std::string, QueryObjectInfoReqPb> groups;
     for (const auto &queryMeta : queryMetas) {
         const auto &meta = queryMeta.meta();
@@ -899,9 +1230,9 @@ Status WorkerOcServiceAppendImpl::QuerySizes(ObjectTable &objects, const HostPor
         const auto &primary = meta.primary_address();
         if (primary.empty()) {
             lastRc = Status(K_NO_AVAILABLE_WORKER, "Append object has no data worker");
-        } else if (primary == localAddress) {
+        } else if (primary == address_) {
             LocalRead read;
-            const auto rc = ReadLocalAppend(objects, key, read, true);
+            const auto rc = ReadLocalSize(key, read, false, meta.version());
             if (rc.IsError()) {
                 lastRc = rc;
             } else {
@@ -912,7 +1243,7 @@ Status WorkerOcServiceAppendImpl::QuerySizes(ObjectTable &objects, const HostPor
         }
     }
     for (auto &[address, request] : groups) {
-        const auto rc = QuerySizesFromWorker(local, address, request, sizes);
+        const auto rc = QuerySizesFromWorker(localAddress_, address, request, sizes);
         if (rc.IsError()) {
             lastRc = rc;
         }

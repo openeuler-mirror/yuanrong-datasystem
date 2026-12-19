@@ -863,6 +863,79 @@ TEST_F(OCMetadataManagerTopologyTest, L2PrimaryUsesSurvivingCopyWithoutSourcePay
     }
 }
 
+TEST_F(OCMetadataManagerTopologyTest, AppendRefreshSeparatesRecoveryTtlFromLiveDeadline)
+{
+    OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, nullptr, nullptr,
+                              LOCAL_ADDRESS, &localExiting_, "workerId");
+    manager.expiredObjectManager_ = std::make_unique<ExpiredObjectManager>(LOCAL_ADDRESS, &manager);
+    constexpr uint32_t ttl = 30;
+    constexpr uint32_t age = 20;
+    const auto created = std::chrono::system_clock::now().time_since_epoch() - std::chrono::seconds(age);
+    const std::string key = "append-renewal";
+    ObjectMetaPb meta;
+    meta.set_is_append(true);
+    meta.set_version(std::chrono::duration_cast<std::chrono::microseconds>(created).count());
+    DS_ASSERT_OK(manager.CheckAppendExpiry(key, meta, ttl));
+    const auto recoveryTtl = meta.ttl_second();
+    EXPECT_GE(recoveryTtl, age + ttl);
+    DS_ASSERT_OK(manager.CheckAppendExpiry(key, meta));
+    EXPECT_EQ(meta.ttl_second(), recoveryTtl);
+    uint32_t remaining = 0;
+    DS_ASSERT_OK(manager.expiredObjectManager_->GetObjectRemainTimeAndRemove(key, remaining));
+    EXPECT_GT(remaining, 0U);
+    EXPECT_LE(remaining, ttl);
+}
+
+TEST_F(OCMetadataManagerTopologyTest, AppendMoveUsesRemainingTtlAndSwitchesOnlyOnce)
+{
+    OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, nullptr, nullptr,
+                              LOCAL_ADDRESS, &localExiting_, "workerId");
+    manager.expiredObjectManager_ = std::make_unique<ExpiredObjectManager>(LOCAL_ADDRESS, &manager);
+    const std::string key = "append-directory-move";
+    constexpr uint32_t ttl = 60;
+    constexpr uint32_t remainingSeconds = 30;
+    ObjectMetaPb meta;
+    meta.set_object_key(key);
+    meta.set_primary_address(LOCAL_ADDRESS);
+    meta.set_is_append(true);
+    meta.set_version(QUERY_META_OBJECT_VERSION);
+    meta.set_ttl_second(ttl);
+    MetaForMigrationPb move;
+    auto *location = move.add_new_locations();
+    location->set_location(LOCAL_ADDRESS);
+    location->set_ack(true);
+    move.set_object_key(key);
+    move.set_enable_ttl(true);
+    move.set_remain_ttl_second(remainingSeconds);
+    ASSERT_TRUE(meta.SerializeToString(move.mutable_meta()));
+    Status status;
+    ASSERT_TRUE(manager.SaveOneMeta(move, status)) << status.ToString();
+    ASSERT_TRUE(HasLocation(manager, key, LOCAL_ADDRESS));
+
+    ReplacePrimaryReqPb req;
+    req.set_origin_primary_addr(LOCAL_ADDRESS);
+    req.set_new_primary_addr(TARGET_ADDRESS);
+    req.set_remove_location(true);
+    auto *item = req.add_object_infos();
+    item->set_object_key(key);
+    item->set_version(meta.version());
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        ReplacePrimaryRspPb rsp;
+        DS_ASSERT_OK(manager.ReplacePrimary(req, rsp));
+        ASSERT_EQ(rsp.success_ids_size(), 1);
+        EXPECT_EQ(rsp.success_ids(0), key);
+    }
+    uint32_t remaining = 0;
+    DS_ASSERT_OK(manager.expiredObjectManager_->GetObjectRemainTimeAndRemove(key, remaining));
+    EXPECT_GT(remaining, 0U);
+    EXPECT_LE(remaining, remainingSeconds);
+    TbbMetaTable::const_accessor accessor;
+    ASSERT_TRUE(manager.metaShards_[manager.GetShardIndex(key)].table.find(accessor, key));
+    EXPECT_EQ(accessor->second.meta.primary_address(), TARGET_ADDRESS);
+    EXPECT_EQ(accessor->second.locations.size(), 1u);
+    EXPECT_EQ(accessor->second.locations.count(TARGET_ADDRESS), 1u);
+}
+
 TEST_F(OCMetadataManagerTopologyTest, L2PrimaryWithoutCopyKeepsOrdinaryMigrationAndWritebackWait)
 {
     OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, nullptr, nullptr,

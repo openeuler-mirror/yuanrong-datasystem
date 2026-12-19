@@ -17,6 +17,7 @@
 #ifndef DATASYSTEM_COMMON_OBJECT_CACHE_OBJECT_APPEND_STATE_H
 #define DATASYSTEM_COMMON_OBJECT_CACHE_OBJECT_APPEND_STATE_H
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -31,6 +32,7 @@
 
 #include "datasystem/common/shared_memory/shm_unit.h"
 #include "datasystem/common/string_intern/string_ref.h"
+#include "datasystem/common/util/timer.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/utils/status.h"
 
@@ -41,16 +43,29 @@ namespace object_cache {
 inline constexpr uint64_t MAX_APPEND_BYTES = 500ULL * 1024 * 1024;
 uint64_t EffectiveAppendTotalBytes(uint64_t requested);
 
-inline constexpr char APPEND_QUOTA_BUSY[] = "append_quota_busy";
+// Directory recovery adds whole seconds to the original version. Round up only the elapsed part.
+inline uint32_t AppendRecoveryTtl(uint64_t versionUs, uint32_t ttlSecond)
+{
+    if (ttlSecond == 0) {
+        return 0;
+    }
+    const auto nowUs = static_cast<uint64_t>(GetSystemClockTimeStampUs());
+    const auto elapsed = std::chrono::microseconds(nowUs > versionUs ? nowUs - versionUs : 0);
+    const uint64_t seconds = std::chrono::ceil<std::chrono::seconds>(elapsed).count();
+    return static_cast<uint32_t>(std::min<uint64_t>(seconds + ttlSecond, UINT32_MAX));
+}
 
-// Wait outside the object lock until an upload finishes or its reservation expires.
+inline constexpr char APPEND_QUOTA_BUSY[] = "append_quota_busy";
+inline constexpr char APPEND_FROZEN[] = "append_frozen";
+
+// Observe under the entry lock and wait outside it for reservation or handoff progress.
 class ObjectAppendWaiter {
 public:
     ~ObjectAppendWaiter();
 
     // Capture the sequence while holding the entry lock before dropping it to wait.
     uint64_t Observe();
-    // Wake when a reservation finishes or its client deadline passes.
+    // Wait for a notification or the caller's deadline.
     void WaitForChange(uint64_t observed, std::chrono::steady_clock::time_point deadline);
     // Announce a reservation removal or an erased entry.
     void Notify();
@@ -72,6 +87,26 @@ public:
     uint64_t Tail() const;
     // Bind the clamped limit before publishing the entry.
     void SetLimit(uint64_t limit);
+
+    uint64_t Limit() const
+    {
+        return maxTotalBytes_;
+    }
+
+    // The entry write lock serializes freezing with reservation and capacity growth.
+    Status Freeze();
+
+    bool IsFrozen() const
+    {
+        return handoffWaiter_ != nullptr;
+    }
+
+    std::shared_ptr<ObjectAppendWaiter> GetHandoffWaiter() const
+    {
+        return handoffWaiter_;
+    }
+
+    Status RestoreCompacted(uint64_t size, uint64_t limit);
 
     // K_OUT_OF_RANGE once the published length plus the suffix exceeds the bound limit.
     Status CheckLimit(uint64_t suffixSize) const;
@@ -121,6 +156,8 @@ private:
     mutable bthread::RWLock recordsLock_;
     std::vector<AppendRecordPb> records_;
     uint64_t maxTotalBytes_ = MAX_APPEND_BYTES;
+    // Created once under WLock. Only destruction of the frozen state wakes handoff waiters.
+    std::shared_ptr<ObjectAppendWaiter> handoffWaiter_;
 };
 
 }  // namespace object_cache

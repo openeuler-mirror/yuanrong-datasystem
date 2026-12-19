@@ -108,6 +108,7 @@
 #include "datasystem/worker/object_cache/device/worker_device_oc_manager.h"
 #include "datasystem/worker/object_cache/get_hash_ring_response.h"
 #include "datasystem/worker/object_cache/kv_event/kv_event_publisher.h"
+#include "datasystem/worker/object_cache/metadata_recovery_manager.h"
 #include "datasystem/worker/object_cache/metadata_recovery_selector.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
 #include "datasystem/worker/object_cache/object_kv.h"
@@ -710,9 +711,9 @@ void WorkerOCServiceImpl::InitServiceImpl()
         std::make_shared<MigrateDataRateController>(FLAGS_data_migrate_rate_limit_mb * 1024ul * 1024ul);
     getProc_ = std::make_shared<WorkerOcServiceGetImpl>(param, memCpyThreadPool_, threadPool_, requestAuthenticator_,
                                                         localAddress_, migrateRateController_, ubAdmission_);
+    getProc_->SetAppendService(*appendProc_);
     ConfigurePeerUbHealthCallbacks();
-    queryAndGetProc_ =
-        std::make_shared<WorkerQueryAndGetImpl>(getProc_, memoryRefTable_, localAddress_, ubAdmission_);
+    queryAndGetProc_ = std::make_shared<WorkerQueryAndGetImpl>(getProc_, memoryRefTable_, localAddress_, ubAdmission_);
     if (auto provider = std::atomic_load(&selfUbHealthSummaryProvider_)) {
         getProc_->SetUbHealthSummaryProvider(*provider);
         queryAndGetProc_->SetUbHealthSummaryProvider(*provider);
@@ -724,7 +725,7 @@ void WorkerOCServiceImpl::InitServiceImpl()
                                                                      localAddress_);
 
     gMigrateProc_ = std::make_shared<WorkerOcServiceMigrateImpl>(
-        param, memCpyThreadPool_, GetLocalAddr().ToString(), migrateRateController_);
+        param, memCpyThreadPool_, GetLocalAddr().ToString(), migrateRateController_, appendProc_.get());
 
     expireProc_ = std::make_shared<WorkerOcServiceExpireImpl>(param, requestAuthenticator_);
     initOk_.set_value(Status::OK());
@@ -885,8 +886,31 @@ void WorkerOCServiceImpl::ReleaseClientWriteAdmission()
     }
 }
 
+template <typename Request, typename Response>
+Status WorkerOCServiceImpl::AdmitSingleWrite(const Request &req, Response &resp, std::optional<Raii> &admission)
+{
+    auto rc = AcquireClientWriteAdmission();
+    if (rc.IsOk()) {
+        admission.emplace([this] { ReleaseClientWriteAdmission(); });
+        return Status::OK();
+    }
+    if (rc.GetCode() != K_SCALE_DOWN || !req.is_routed()) {
+        return rc;
+    }
+    // Routed Append checks the key or an existing reservation after authentication.
+    RETURN_OK_IF_TRUE(req.is_append());
+    if (!membership_.SupportsWriteRedirect()) {
+        return rc;
+    }
+    std::string tenantId;
+    RETURN_IF_NOT_OK(worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId));
+    FillWorkerRedirect(req.object_key(), *resp.mutable_worker_redirect());
+    return Status::OK();
+}
+
 void WorkerOCServiceImpl::CloseClientWriteAdmission()
 {
+    appendProc_->BeginScaleIn(membership_);
     clientWriteAdmission_.fetch_or(CLIENT_WRITE_ADMISSION_CLOSED, std::memory_order_acq_rel);
 }
 
@@ -982,23 +1006,15 @@ Status WorkerOCServiceImpl::Publish(const PublishReqPb &req, PublishRspPb &resp,
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
         remainingUs > 0, K_RPC_DEADLINE_EXCEEDED,
         FormatString("RPC deadline exceeded before Publish dispatch, remaining %ld us.", remainingUs));
-    auto admission = AcquireClientWriteAdmission();
-    if (req.is_routed() && admission.GetCode() == K_SCALE_DOWN && membership_.SupportsWriteRedirect()) {
-        std::string tenantId;
-        RETURN_IF_NOT_OK(req.is_routed()
-                             ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
-                             : worker::Authenticate(requestAuthenticator_, req, tenantId));
-        FillWorkerRedirect(req.object_key(), *resp.mutable_worker_redirect());
-        return Status::OK();
-    }
-    RETURN_IF_NOT_OK(admission);
-    Raii releaseAdmission([this] { ReleaseClientWriteAdmission(); });
+    std::optional<Raii> admission;
+    RETURN_IF_NOT_OK(AdmitSingleWrite(req, resp, admission));
+    RETURN_OK_IF_TRUE(resp.has_worker_redirect());
     BthreadReadGuard noRecon;
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
         ValidateWorkerStateForRequest(noRecon, GetRequestContext()->reqTimeoutDuration.CalcRemainingTime()),
         "validate worker state failed");
     Status rc = publishProc_->Publish(req, resp, payloads);
-    if (rc.IsOk()) {
+    if (rc.IsOk() && !resp.has_worker_redirect()) {
         auto clientId = ClientKey::Intern(req.client_id());
         const bool clientShmEnabled = WorkerOcServiceCrudCommonApi::ClientShmEnabled(clientId);
         if (!req.shm_id().empty()) {
@@ -1071,7 +1087,8 @@ void WorkerOCServiceImpl::RegisterLocalMetadataCleanupForRejoin(std::function<St
 }
 
 Status WorkerOCServiceImpl::SelectTopologyScaleInObjects(std::vector<std::string> &copies,
-                                                         std::vector<std::string> &primaries) const
+                                                         std::vector<std::string> &primaries,
+                                                         std::vector<std::string> &appends) const
 {
     size_t skippedEmptyObjects = 0;
     for (const auto &entryPair : *objectTable_) {
@@ -1080,6 +1097,10 @@ Status WorkerOCServiceImpl::SelectTopologyScaleInObjects(std::vector<std::string
         Raii unlock([&entry]() { entry->RUnlock(); });
         if (entry->Get() == nullptr) {
             ++skippedEmptyObjects;
+            continue;
+        }
+        if ((*entry)->IsAppend()) {
+            appends.emplace_back(entryPair.first);
             continue;
         }
         auto &destination = (*entry)->stateInfo.IsPrimaryCopy() ? primaries : copies;
@@ -1162,7 +1183,8 @@ Status WorkerOCServiceImpl::DrainTopologyScaleInData(const cluster::TopologyPhas
     std::vector<std::string> migrateIds;
     std::vector<std::string> waitIds;
     std::vector<std::string> l2Ids;
-    RETURN_IF_NOT_OK(SelectTopologyScaleInObjects(copies, primaries));
+    std::vector<std::string> appends;
+    RETURN_IF_NOT_OK(SelectTopologyScaleInObjects(copies, primaries, appends));
     RETURN_IF_NOT_OK(PrepareTopologyScaleInData(copies, primaries, migrateIds, waitIds, l2Ids, businessOperationId,
                                                 deadline, cancellation));
 
@@ -1179,8 +1201,29 @@ Status WorkerOCServiceImpl::DrainTopologyScaleInData(const cluster::TopologyPhas
         voluntaryScaleDownClearIds_ = std::move(waitIds);
     }
     RETURN_IF_NOT_OK(MigrateData(l2Ids, action.taskId, deadline, cancellation));
+    RETURN_IF_NOT_OK(MigrateAppendData(appends, action.taskId, deadline, cancellation));
     CHECK_FAIL_RETURN_STATUS(!cancellation.IsCancelled(), K_NOT_READY, "topology ScaleIn cancelled");
     return Status::OK();
+}
+
+Status WorkerOCServiceImpl::MigrateAppendData(const std::vector<std::string> &keys, const std::string &taskId,
+                                              std::chrono::steady_clock::time_point deadline,
+                                              const cluster::CancellationToken &cancellation)
+{
+    RETURN_OK_IF_TRUE(keys.empty());
+    RETURN_IF_NOT_OK(appendProc_->WaitForMigrationGrace(deadline, cancellation));
+
+    DataMigrator migrator(MigrateType::SCALE_DOWN, metadataRoute_, membership_, endpointPolicy_,
+                          exitRequested_, localAddress_, objectTable_, taskId,
+                          DataMigrator::UNLIMITED_RETRY_COUNT, deadline, &cancellation);
+    ConfigureDataMigrator(migrator);
+    migrator.SetAppendHandoff([this, deadline, &cancellation](const std::vector<std::string> &batch,
+                                                              WorkerRemoteWorkerOCApi &api, bool useUb,
+                                                              NotifyRemoteGetRspPb &rsp) {
+        return appendProc_->Migrate(batch, api, useUb, rsp, deadline, cancellation);
+    });
+    migrator.Init();
+    return migrator.Migrate(keys, {});
 }
 
 Status WorkerOCServiceImpl::CollectScaleInObjectVersions(
@@ -1563,6 +1606,13 @@ void WorkerOCServiceImpl::FillMetadata(const std::string &objectKey, const HostP
         // Objects that have not been published do not need to be updated
         return;
     }
+    if (const auto *append = (*currSafeObj)->GetAppendState()) {
+        if (!MetaDataRecoveryManager::CanReportAppendMeta(**currSafeObj, *append)) {
+            return;
+        }
+        metadata->set_is_append(true);
+        metadata->set_primary_address(localAddress_.ToString());
+    }
     if ((*currSafeObj)->IsBinary()) {
         SetObjectMetaFields(metadata, objectKey, *currSafeObj);
     }
@@ -1798,23 +1848,15 @@ Status WorkerOCServiceImpl::Create(const CreateReqPb &req, CreateRspPb &resp)
     ScopedRequestContext ctx;
     Raii attachHealth([this, &resp] { AttachPublishedSelfUbHealth(*this, resp); });
     METRIC_TIMER(metrics::KvMetricId::WORKER_PROCESS_CREATE_LATENCY);
-    auto admission = AcquireClientWriteAdmission();
-    if (req.is_routed() && admission.GetCode() == K_SCALE_DOWN && membership_.SupportsWriteRedirect()) {
-        std::string tenantId;
-        RETURN_IF_NOT_OK(req.is_routed()
-                             ? worker::AuthenticateRequest(requestAuthenticator_, req, req.tenant_id(), tenantId)
-                             : worker::Authenticate(requestAuthenticator_, req, tenantId));
-        FillWorkerRedirect(req.object_key(), *resp.mutable_worker_redirect());
-        return Status::OK();
-    }
-    RETURN_IF_NOT_OK(admission);
-    Raii releaseAdmission([this] { ReleaseClientWriteAdmission(); });
+    std::optional<Raii> admission;
+    RETURN_IF_NOT_OK(AdmitSingleWrite(req, resp, admission));
+    RETURN_OK_IF_TRUE(resp.has_worker_redirect());
     BthreadReadGuard noRecon;
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
         ValidateWorkerStateForRequest(noRecon, GetRequestContext()->reqTimeoutDuration.CalcRemainingTime()),
         "validate worker state failed");
     Status rc = createProc_->Create(req, resp);
-    if (rc.IsOk()) {
+    if (rc.IsOk() && !resp.has_worker_redirect()) {
         METRIC_ADD(metrics::KvMetricId::WORKER_CREATE_ALLOCATED_BYTES,
                    static_cast<uint64_t>(req.data_size()) + resp.metadata_size());
     }
@@ -3796,7 +3838,10 @@ Status WorkerOCServiceImpl::NotifyRemoteGet(const NotifyRemoteGetReqPb &req, Not
     std::unordered_set<std::string> failedIds;
     RETURN_IF_NOT_OK(gMigrateProc_->QueryMasterMetadata(objectKeySet, queryMetas, failedIds));
 
-    // Add query-failed objects to response
+    const bool append = !req.append_migration().empty();
+    if (append) {
+        RETURN_IF_NOT_OK(gMigrateProc_->ReceiveUbAppend(req, rsp, *getProc_, { req.addr(), queryMetas, failedIds }));
+    }
     rsp.mutable_failed_object_keys()->Add(failedIds.begin(), failedIds.end());
 
     // When is_spill=true, objects not found in master metadata are skipped (source keeps
@@ -3809,7 +3854,7 @@ Status WorkerOCServiceImpl::NotifyRemoteGet(const NotifyRemoteGetReqPb &req, Not
         }
     }
 
-    Status rc = getProc_->NotifyRemoteGet(req, std::move(queryMetas), rsp);
+    auto rc = append ? Status::OK() : getProc_->NotifyRemoteGet(req, std::move(queryMetas), rsp);
     if (rc.IsOk() && gMigrateProc_->IsIncomingMigrationDrainTimedOut()) {
         // Data may already be written to target; intentionally return failure so Source
         // keeps its local copy, accepting a transient double-write rather than data loss.
@@ -3819,15 +3864,13 @@ Status WorkerOCServiceImpl::NotifyRemoteGet(const NotifyRemoteGetReqPb &req, Not
         return Status(StatusCode::K_NOT_READY, "admission drain timed out during processing");
     }
 
+    RETURN_OK_IF_TRUE(append);  // Keep the capacity feedback from ReceiveUbAppend after the drain check.
     // Set remain_bytes based on current available memory
     // If any object was successfully processed, set remain_bytes even if there were some failures
     // This allows the client to continue sending more data based on the remaining memory
     uint64_t originalFailedCount = rsp.failed_object_keys_size();
     uint64_t originalSkippedCount = rsp.skipped_object_keys_size();
-    bool hasSuccess = false;
-    if (originalFailedCount + originalSkippedCount < static_cast<uint64_t>(req.object_keys_size())) {
-        hasSuccess = true;
-    }
+    const bool hasSuccess = originalFailedCount + originalSkippedCount < static_cast<uint64_t>(req.object_keys_size());
 
     if (hasSuccess || rc.GetCode() != StatusCode::K_OUT_OF_MEMORY) {
         rsp.set_remain_bytes(memory::Allocator::Instance()->GetMemoryAvailToHighWater());

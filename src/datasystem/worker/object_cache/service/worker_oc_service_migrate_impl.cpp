@@ -33,6 +33,7 @@
 #include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/rpc/rpc_message.h"
 #include "datasystem/common/string_intern/string_ref.h"
 #include "datasystem/common/util/request_context.h"
@@ -45,6 +46,9 @@
 #include "datasystem/protos/master_object.service.rpc.pb.h"
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/object_cache/object_kv.h"
+#include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_get_impl.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
 #include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
@@ -68,37 +72,42 @@ std::unordered_set<std::string> CollectRequestObjectKeys(const ObjectList &objec
     return objectKeys;
 }
 
-std::unordered_set<std::string> CollectObjectInfoKeys(const ObjectInfoMap &objectInfos)
+bool IsAppendMigration(const MigrateDataReqPb &req)
 {
-    std::unordered_set<std::string> objectKeys;
-    objectKeys.reserve(objectInfos.size());
-    std::transform(objectInfos.begin(), objectInfos.end(), std::inserter(objectKeys, objectKeys.end()),
-                   [](const auto &item) { return item.first; });
-    return objectKeys;
+    return !req.objects().empty() && req.objects(0).max_append_total_bytes() != 0;
 }
 
-void AddReplacePrimaryObjectInfos(master::ReplacePrimaryReqPb &req, const std::vector<std::string> &ids,
-                                  const ObjectInfoMap &objectInfos)
+using PayloadParts = std::vector<std::pair<const uint8_t *, uint64_t>>;
+
+Status CollectPayloadParts(const MigrateDataReqPb::ObjectInfoPb &info, const std::vector<RpcMessage> &payloads,
+                           PayloadParts &parts)
 {
-    for (const auto &id : ids) {
-        auto info = req.add_object_infos();
-        info->set_object_key(id);
-        auto iter = objectInfos.find(id);
-        if (iter != objectInfos.end()) {
-            info->set_version((*iter->second.first)->GetCreateTime());
-        }
+    const auto &indices = info.part_index();
+    CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(!indices.empty(), K_RUNTIME_ERROR,
+                                         FormatString("[Migrate Data] [%s] Missing part index", info.object_key()));
+    parts.reserve(indices.size());
+    for (const auto index : indices) {
+        CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
+            index < payloads.size(), K_RUNTIME_ERROR,
+            FormatString("[Migrate Data] [%s] Payload index %u out of range, count: %zu", info.object_key(), index,
+                         payloads.size()));
+        const auto &payload = payloads[index];
+        parts.emplace_back(static_cast<const uint8_t *>(payload.Data()), payload.Size());
     }
+    return Status::OK();
 }
 }  // namespace
 
 WorkerOcServiceMigrateImpl::WorkerOcServiceMigrateImpl(WorkerOcServiceCrudParam &initParam,
                                                        std::shared_ptr<ThreadPool> memcpyThreadPool,
                                                        const std::string &localAddr,
-                                                       std::shared_ptr<MigrateDataRateController> rateController)
+                                                       std::shared_ptr<MigrateDataRateController> rateController,
+                                                       WorkerOcServiceAppendImpl *appendService)
     : WorkerOcServiceCrudCommonApi(initParam),
       memcpyThreadPool_(std::move(memcpyThreadPool)),
       localAddr_(localAddr),
-      rateController_(std::move(rateController))
+      rateController_(std::move(rateController)),
+      appendService_(appendService)
 {
 }
 
@@ -107,7 +116,7 @@ Status WorkerOcServiceMigrateImpl::CheckResource(const MigrateDataReqPb &req, Mi
     bool oom = false;
     switch (req.type()) {
         case MigrateType::SCALE_DOWN:
-            oom = !IsMemoryAvailable(0, req.type()) && !IsSpillAvaialble();
+            oom = !IsMemoryAvailable(0, req.type()) && (IsAppendMigration(req) || !IsSpillAvaialble());
             break;
         case MigrateType::SPILL:
         case MigrateType::REBALANCE_KEEP_LOCAL:
@@ -274,6 +283,206 @@ Status WorkerOcServiceMigrateImpl::MigrateData(const MigrateDataReqPb &req, Migr
     return rc;
 }
 
+Status WorkerOcServiceMigrateImpl::PrepareAppend(AppendTarget &target, const AppendBatch &batch)
+{
+    const auto it = batch.metas.find(target.key);
+    CHECK_FAIL_RETURN_STATUS(it != batch.metas.end() && batch.failed.count(target.key) == 0, K_TRY_AGAIN,
+                             "Append directory unavailable");
+    const auto &meta = it->second.meta();
+    CHECK_FAIL_RETURN_STATUS(meta.is_append() && meta.version() == target.version, K_NOT_OWNER,
+                             "Append generation changed");
+    auto &entry = target.entry;
+    auto rc = objectTable_->Get(target.key, entry);
+    if (meta.primary_address() == localAddr_) {
+        RETURN_IF_NOT_OK(rc);
+        RETURN_IF_NOT_OK(appendService_->Activate(target.key, *entry, target.version));
+        entry.reset();  // A retried handoff must not overwrite subsequent appends.
+        return Status::OK();
+    }
+    CHECK_FAIL_RETURN_STATUS(meta.primary_address() == batch.source, K_NOT_OWNER, "Append primary changed");
+    target.insert = rc.GetCode() == K_NOT_FOUND;
+    if (!target.insert) {
+        RETURN_IF_NOT_OK(rc);
+        RETURN_IF_NOT_OK(entry->RLock());
+        Raii unlock([&entry] { entry->RUnlock(); });
+        const auto &obj = **entry;
+        CHECK_FAIL_RETURN_STATUS(obj.IsAppend() && obj.stateInfo.IsMigrationUnconfirmed() &&
+                                     obj.GetCreateTime() == target.version && obj.GetAddress() == batch.source &&
+                                     obj.GetDataSize() == target.size,
+                                 K_TRY_AGAIN, "Append target is busy");
+        return Status::OK();
+    }
+
+    CHECK_FAIL_RETURN_STATUS(IsMemoryAvailable(target.size, MigrateType::SCALE_DOWN), K_OUT_OF_MEMORY,
+                             "Insufficient memory for Append migration");
+    CHECK_FAIL_RETURN_STATUS(target.size <= EffectiveAppendTotalBytes(target.limit), K_OUT_OF_RANGE,
+                             "Invalid Append migration size");
+    entry = std::make_shared<SafeObjType>();
+    RETURN_IF_NOT_OK(SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *entry));
+    auto *object = SafeObjType::GetDerived<ObjCacheShmUnit>(*entry);
+    object->SetDataSize(target.size);
+    object->SetAppend();
+    object->SetAddress(batch.source);
+    object->stateInfo.SetMigrationUnconfirmed(true);
+    RETURN_OK_IF_TRUE(target.size != 0);
+
+    // CreateMeta succeeded without a publication. The directory still carries the initial capacity.
+    object->GetAppendState()->SetLimit(target.limit);
+    object->SetLifeState(ObjectLifeState::OBJECT_INVALID);
+    object->stateInfo.SetCacheInvalid(true);
+    std::shared_ptr<ShmUnit> block;
+    RETURN_IF_NOT_OK(AllocateNewShmUnit(target.key, meta.data_size(), metadataSize_, false, evictionManager_, block));
+    object->SetShmUnit(block);
+    return Status::OK();
+}
+
+void WorkerOcServiceMigrateImpl::CompleteAppendBatch(const std::vector<AppendTarget> &targets,
+                                                     const AppendBatch &batch)
+{
+    PrimaryVersions versions;
+    versions.reserve(targets.size());
+    for (const auto &target : targets) {
+        if (!target.entry || batch.failed.count(target.key) != 0) {
+            continue;
+        }
+        if (target.insert) {
+            auto *state = (*target.entry)->GetAppendState();
+            if (target.size != 0 && state->RestoreCompacted(target.size, target.limit).IsError()) {
+                batch.failed.insert(target.key);
+                continue;
+            }
+            if (objectTable_->Insert(target.key, target.entry).IsError()) {
+                batch.failed.insert(target.key);
+                continue;
+            }
+        }
+        versions.emplace(target.key, target.version);
+    }
+    if (versions.empty()) {
+        return;
+    }
+    PrimarySwitchOutcome outcome;
+    LOG_IF_ERROR(ReplacePrimaryBatch(batch.source, versions, true, outcome), "Append primary switch incomplete");
+    for (const auto &target : targets) {
+        if (!target.entry || batch.failed.count(target.key) != 0) {
+            continue;
+        }
+        if (FinishAppend(target, outcome).IsError()) {
+            batch.failed.insert(target.key);
+        }
+    }
+}
+
+Status WorkerOcServiceMigrateImpl::FinishAppend(const AppendTarget &target, const PrimarySwitchOutcome &outcome)
+{
+    const auto &key = target.key;
+    auto &entry = *target.entry;
+    if (outcome.confirmedIds.count(key) != 0) {
+        return appendService_->Activate(key, entry, target.version);
+    }
+    if (outcome.expiredIds.count(key) == 0 && outcome.failedIds.count(key) == 0) {
+        return appendService_->ResolveStaged(key, entry);
+    }
+    RETURN_IF_NOT_OK(entry.WLock());
+    Raii unlock([&entry] { entry.WUnlock(); });
+    if (entry->GetCreateTime() == target.version && entry->stateInfo.IsMigrationUnconfirmed()) {
+        RETURN_IF_NOT_OK(objectTable_->Erase(key, entry));
+    }
+    RETURN_STATUS(K_NOT_OWNER, "Master rejected Append handoff");
+}
+
+Status WorkerOcServiceMigrateImpl::ReceiveUbAppend(const NotifyRemoteGetReqPb &req, NotifyRemoteGetRspPb &rsp,
+                                                   WorkerOcServiceGetImpl &reader, AppendBatch batch)
+{
+    const int total = req.object_keys_size();
+    CHECK_FAIL_RETURN_STATUS(!req.is_spill() && total > 0 && req.versions_size() == total &&
+                                 req.append_migration_size() == total,
+                             K_INVALID, "Incomplete Append migration batch");
+    bool oom = false;
+    uint64_t bytes = 0;
+    int i = 0;
+    while (i < total && !oom) {
+        const int end = std::min(i + WorkerOcServiceGetImpl::MIGRATION_GET_BATCH_SIZE, total);
+        std::vector<AppendTarget> targets;
+        WorkerOcServiceGetImpl::StagedReads staged;
+        targets.reserve(end - i);
+        staged.reserve(end - i);
+        for (; i < end && !oom; ++i) {
+            const auto &key = req.object_keys(i);
+            const auto &snapshot = req.append_migration(i);
+            targets.push_back({ key, req.versions(i), snapshot.data_size(), snapshot.max_total_bytes() });
+            auto &target = targets.back();
+            auto rc = PrepareAppend(target, batch);
+            if (rc.IsError()) {
+                oom = IsNoSpace(rc);
+                batch.failed.insert(key);
+            } else if (target.insert && target.size > 0) {
+                staged.emplace_back(ReadKey(key, 0, target.size),
+                                    WorkerOcServiceGetImpl::LockedEntity{ target.entry, target.insert });
+            }
+        }
+        if (!staged.empty() && reader.PullAppendBatch(batch.source, staged, batch.failed, rsp, oom).IsError()) {
+            for (const auto &item : staged) {
+                batch.failed.insert(item.first.objectKey);
+            }
+        }
+        CompleteAppendBatch(targets, batch);
+        for (const auto &target : targets) {
+            if (batch.failed.count(target.key) == 0) {
+                bytes += target.size;
+            }
+        }
+    }
+    batch.failed.insert(req.object_keys().begin() + i, req.object_keys().end());
+    rateController_->SlidingWindowUpdateRate(bytes);
+    rsp.set_remain_bytes(oom ? 0 : memory::Allocator::Instance()->GetMemoryAvailToHighWater());
+    rsp.set_limit_rate(oom ? 0 : rateController_->CalculateNewRate(batch.source));
+    CHECK_FAIL_RETURN_STATUS(!oom || batch.failed.size() < static_cast<size_t>(total), K_OUT_OF_MEMORY,
+                             "Append target is out of memory");
+    return Status::OK();
+}
+
+Status WorkerOcServiceMigrateImpl::ReceiveTcpAppend(const MigrateDataReqPb &req, MigrateDataRspPb &rsp,
+                                                    std::vector<RpcMessage> &payloads, AppendBatch batch)
+{
+    INJECT_POINT_NO_RETURN("worker.Append.pushedByTcp");
+    auto receiveOne = [this, &batch, &payloads](AppendTarget &target, const MigrateDataReqPb::ObjectInfoPb &info) {
+        RETURN_IF_NOT_OK(PrepareAppend(target, batch));
+        RETURN_OK_IF_TRUE(!target.insert || target.size == 0);
+        PayloadParts parts;
+        RETURN_IF_NOT_OK(CollectPayloadParts(info, payloads, parts));
+        uint64_t size = 0;
+        for (const auto &part : parts) {
+            size += part.second;
+        }
+        CHECK_FAIL_RETURN_STATUS(size == target.size, K_INVALID, "Append payload length mismatch");
+        return AllocateAndAssignData(target.key, target.entry, parts, size, nullptr);
+    };
+    Status lastRc;
+    std::vector<AppendTarget> targets;
+    targets.reserve(req.objects_size());
+    for (const auto &info : req.objects()) {
+        if (!IsNoSpace(lastRc)) {
+            targets.push_back({ info.object_key(), info.version(), info.data_size(), info.max_append_total_bytes() });
+            lastRc = receiveOne(targets.back(), info);
+        }
+        if (lastRc.IsError()) {
+            batch.failed.insert(info.object_key());
+        }
+    }
+    const bool oom = IsNoSpace(lastRc);
+    CompleteAppendBatch(targets, batch);
+    std::unordered_set<std::string> success;
+    for (const auto &target : targets) {
+        if (batch.failed.count(target.key) == 0) {
+            success.insert(target.key);
+        }
+    }
+    FillMigrateDataResponse(req, success, {}, batch.failed, oom, rsp);
+    CHECK_FAIL_RETURN_STATUS(!oom || !success.empty(), K_OUT_OF_MEMORY, "Append target is out of memory");
+    return Status::OK();
+}
+
 Status WorkerOcServiceMigrateImpl::MigrateDataImpl(const MigrateDataReqPb &req, MigrateDataRspPb &rsp,
                                                    std::vector<RpcMessage> payloads)
 {
@@ -289,6 +498,11 @@ Status WorkerOcServiceMigrateImpl::MigrateDataImpl(const MigrateDataReqPb &req, 
     if (rc.IsError()) {
         FillMigrateDataResponse(req, {}, {}, failedIds, false, rsp);
         return rc;
+    }
+    if (IsAppendMigration(req)) {
+        CHECK_FAIL_RETURN_STATUS(appendService_ && req.type() == MigrateType::SCALE_DOWN, K_INVALID,
+                                 "Invalid Append batch");
+        return ReceiveTcpAppend(req, rsp, payloads, { req.worker_addr(), metas, failedIds });
     }
 
     // Lock only objects whose metadata query did not fail. FillObjectsLocked revalidates the requested version under
@@ -554,29 +768,16 @@ Status WorkerOcServiceMigrateImpl::ReplacePrimaryImpl(const std::string &originA
                                                       const ObjectInfoMap &needSendMasterIds, const MigrateType &type,
                                                       PrimarySwitchOutcome &outcome)
 {
-    auto objectKeys = CollectObjectInfoKeys(needSendMasterIds);
-    std::vector<std::string> objectKeyList{ objectKeys.begin(), objectKeys.end() };
-    CHECK_FAIL_RETURN_STATUS(metadataRouteResolver_ != nullptr, K_NOT_READY, "Metadata route resolver is unavailable");
-    auto grouped = metadataRouteResolver_->GroupOwners(objectKeyList);
-    AppendRouteFailures(grouped);
-    auto &objKeysGrpByMaster = grouped.groups;
-    Status lastRc;
-    RedirectMap needRedirectIds;
-    for (auto &item : objKeysGrpByMaster) {
-        Status rc = ReplacePrimaryForMaster(originAddr, item.first, item.second, needSendMasterIds, type, outcome,
-                                            needRedirectIds);
-        if (rc.IsError()) {
-            lastRc = std::move(rc);
-        }
+    PrimaryVersions versions;
+    versions.reserve(needSendMasterIds.size());
+    for (const auto &[key, item] : needSendMasterIds) {
+        versions.emplace(key, (*item.first)->GetCreateTime());
     }
-
-    Status rc = ReplacePrimaryToRedirectMaster(originAddr, needRedirectIds, needSendMasterIds, type, outcome);
-    if (rc.IsError()) {
-        lastRc = rc;
-    }
+    auto lastRc = ReplacePrimaryBatch(originAddr, versions, type == MigrateType::SPILL, outcome);
 
     // A key omitted from every master response is not safe to release at the source. Treat it as failed explicitly.
-    for (const auto &objectKey : objectKeys) {
+    for (const auto &item : versions) {
+        const auto &objectKey = item.first;
         if (outcome.confirmedIds.count(objectKey) == 0 && outcome.expiredIds.count(objectKey) == 0
             && outcome.failedIds.count(objectKey) == 0) {
             outcome.failedIds.emplace(objectKey);
@@ -593,17 +794,53 @@ Status WorkerOcServiceMigrateImpl::ReplacePrimaryImpl(const std::string &originA
     return lastRc;
 }
 
+Status WorkerOcServiceMigrateImpl::ReplacePrimaryBatch(const std::string &originAddr, const PrimaryVersions &versions,
+                                                       bool removeLocation, PrimarySwitchOutcome &outcome)
+{
+    CHECK_FAIL_RETURN_STATUS(metadataRouteResolver_ != nullptr, K_NOT_READY, "Metadata route resolver is unavailable");
+    std::vector<std::string> keys;
+    keys.reserve(versions.size());
+    for (const auto &item : versions) {
+        keys.push_back(item.first);
+    }
+    auto grouped = metadataRouteResolver_->GroupOwners(keys);
+    AppendRouteFailures(grouped);
+    RedirectMap redirects;
+    Status lastRc;
+    for (const auto &[owner, ids] : grouped.groups) {
+        auto rc = ReplacePrimaryForMaster(originAddr, owner, ids, versions, removeLocation, outcome, &redirects);
+        if (rc.IsError()) {
+            lastRc = std::move(rc);
+        }
+    }
+    for (const auto &[address, ids] : redirects) {
+        HostPort owner;
+        auto rc = owner.ParseString(address);
+        if (rc.IsOk()) {
+            rc = ReplacePrimaryForMaster(originAddr, owner, ids, versions, removeLocation, outcome, nullptr);
+        }
+        if (rc.IsError()) {
+            LOG(WARNING) << "[Migrate Data] Redirect ReplacePrimary failed for " << address << ": " << rc.ToString();
+            lastRc = std::move(rc);
+        }
+    }
+    return lastRc;
+}
+
 Status WorkerOcServiceMigrateImpl::ReplacePrimaryForMaster(
     const std::string &originAddr, const HostPort &masterAddr, const std::vector<std::string> &ids,
-    const ObjectInfoMap &needSendMasterIds, const MigrateType &type, PrimarySwitchOutcome &outcome,
-    RedirectMap &needRedirectIds)
+    const PrimaryVersions &versions, bool removeLocation, PrimarySwitchOutcome &outcome, RedirectMap *redirects)
 {
     master::ReplacePrimaryReqPb req;
-    req.set_redirect(true);
+    req.set_redirect(redirects != nullptr);
     req.set_origin_primary_addr(originAddr);
     req.set_new_primary_addr(localAddr_);
-    req.set_remove_location(type == MigrateType::SPILL);
-    AddReplacePrimaryObjectInfos(req, ids, needSendMasterIds);
+    req.set_remove_location(removeLocation);
+    for (const auto &id : ids) {
+        auto *info = req.add_object_infos();
+        info->set_object_key(id);
+        info->set_version(versions.at(id));
+    }
     VLOG(1) << FormatString("[Migrate Data] Replace %ld objects primary location from %s to %s, master address: %s",
                             ids.size(), originAddr, localAddr_, masterAddr.ToString());
     auto workerMasterApi = workerMasterApiManager_->GetWorkerMasterApi(masterAddr);
@@ -611,16 +848,25 @@ Status WorkerOcServiceMigrateImpl::ReplacePrimaryForMaster(
         std::stringstream ss;
         ss << "[Migrate Data] hash master get failed, Replace primary copy failed: " << masterAddr.ToString();
         LOG(ERROR) << ss.str();
-        outcome.failedIds.insert(ids.begin(), ids.end());
         return Status(StatusCode::K_RUNTIME_ERROR, ss.str());
     }
     master::ReplacePrimaryRspPb rsp;
-    Status rc = ReplacePrimaryRetry(workerMasterApi, req, rsp);
-    if (rc.IsError()) {
-        outcome.failedIds.insert(ids.begin(), ids.end());
-        return rc;
+    // Retry can synthesize failed_ids on RPC errors. Only a successful reply is authoritative for these keys.
+    RETURN_IF_NOT_OK(ReplacePrimaryRetry(workerMasterApi, req, rsp));
+    outcome.expiredIds.insert(rsp.expired_ids().begin(), rsp.expired_ids().end());
+    outcome.confirmedIds.insert(rsp.success_ids().begin(), rsp.success_ids().end());
+    outcome.failedIds.insert(rsp.failed_ids().begin(), rsp.failed_ids().end());
+    if (redirects == nullptr) {
+        LOG_IF(WARNING, !rsp.info().empty()) << "[Migrate Data] Unexpected second ReplacePrimary redirect";
+        return Status::OK();
     }
-    ProcessReplacePrimaryRsp(rsp, needSendMasterIds, outcome, needRedirectIds);
+    for (const auto &redirect : rsp.info()) {
+        for (const auto &id : redirect.change_meta_ids()) {
+            if (versions.count(id) != 0) {
+                (*redirects)[redirect.redirect_meta_address()].push_back(id);
+            }
+        }
+    }
     return Status::OK();
 }
 
@@ -675,7 +921,9 @@ void WorkerOcServiceMigrateImpl::FillMigrateDataResponse(const MigrateDataReqPb 
         if (req.bytes_send() > 0) {
             rateController_->SlidingWindowUpdateRate(req.bytes_send());
         }
-        rsp.set_remain_bytes(CalcRemainBytes(req.type()));
+        const auto remain = IsAppendMigration(req) ? memory::Allocator::Instance()->GetMemoryAvailToHighWater() :
+                                                     CalcRemainBytes(req.type());
+        rsp.set_remain_bytes(remain);
         rsp.set_available_ratio(memory::Allocator::Instance()->GetMemoryAvailableRatio());
         if (req.worker_addr().empty()) {
             rsp.set_limit_rate(rateController_->PeekAvailableRate());
@@ -800,31 +1048,17 @@ Status WorkerOcServiceMigrateImpl::SaveDataWithObjectLocked(std::shared_ptr<Safe
                                                             std::shared_ptr<ShmUnit> unit)
 {
     const auto &objectKey = info.object_key();
-    const auto &indexs = info.part_index();
-    if (indexs.empty()) {
-        RETURN_STATUS_LOG_ERROR(StatusCode::K_RUNTIME_ERROR,
-                                FormatString("[Migrate Data] [%s]'s part index [%s] is large than payloads size [%ld]",
-                                             objectKey, VectorToString(info.part_index()), payloads.size()));
-    }
-
-    std::vector<std::pair<const uint8_t *, uint64_t>> pairs;
-    for (int i = 0; i < indexs.size(); ++i) {
-        auto index = indexs[i];
-        if (index >= payloads.size()) {
-            RETURN_STATUS_LOG_ERROR(
-                StatusCode::K_RUNTIME_ERROR,
-                FormatString("[Migrate Data] [%s]'s part index [%s] is large than payloads size [%ld]", objectKey,
-                             VectorToString(info.part_index()), payloads.size()));
-        }
-        pairs.emplace_back(std::make_pair<const uint8_t *, uint64_t>(
-            static_cast<const uint8_t *>(payloads[index].Data()), payloads[index].Size()));
-    }
+    PayloadParts pairs;
+    RETURN_IF_NOT_OK(CollectPayloadParts(info, payloads, pairs));
 
     Status rc = Status(StatusCode::K_OUT_OF_MEMORY, "OOM");
     const bool memoryRebalance = (type == MigrateType::SPILL || type == MigrateType::REBALANCE_KEEP_LOCAL);
     if (unit != nullptr || memoryRebalance || IsResourceAvailable(type, info.data_size())) {
         rc = AllocateAndAssignData(objectKey, entry, pairs, info.data_size(), unit,
                                    memoryRebalance && evictionManager_ != nullptr);
+        if (rc.IsOk()) {
+            evictionManager_->Add(objectKey);
+        }
         VLOG(1) << FormatString("[ObjectKey %s] Save data to memory, result: %s", objectKey, rc.ToString());
     }
     if (type == MigrateType::SCALE_DOWN && rc.IsError() && IsSpillAvaialble(info.data_size())) {
@@ -858,7 +1092,6 @@ Status WorkerOcServiceMigrateImpl::AllocateAndAssignData(
         (void)memset_s(shmUnit->GetPointer(), metaSize, 0, metaSize);
     }
     (*entry)->SetShmUnit(shmUnit);
-    evictionManager_->Add(objectKey);
     return Status::OK();
 }
 
@@ -880,6 +1113,7 @@ Status WorkerOcServiceMigrateImpl::ReplacePrimaryRetry(const std::shared_ptr<wor
         ++count;
         status = ReplacePrimaryOnce(api, req, rsp);
         if (!status.IsOk()) {
+            rsp.Clear();
             continue;
         }
         if (MetaMovingDone(rsp)) {
@@ -894,99 +1128,6 @@ Status WorkerOcServiceMigrateImpl::ReplacePrimaryRetry(const std::shared_ptr<wor
         }
     }
     return status;
-}
-
-Status WorkerOcServiceMigrateImpl::ReplacePrimaryToRedirectMaster(const std::string &originAddr,
-                                                                  const RedirectMap &needRedirectIds,
-                                                                  const ObjectInfoMap &needSendMasterIds,
-                                                                  const MigrateType &type,
-                                                                  PrimarySwitchOutcome &outcome)
-{
-    Status lastRc;
-    for (const auto &item : needRedirectIds) {
-        const auto &address = item.first;
-        const auto &infos = item.second;
-
-        // 1. Fill redirect request.
-        VLOG(1) << FormatString("[Migrate Data] Redirect Replace %ld objects primary, meta address: %s", infos.size(),
-                                address);
-        master::ReplacePrimaryReqPb req;
-        master::ReplacePrimaryRspPb rsp;
-        req.set_origin_primary_addr(originAddr);
-        req.set_new_primary_addr(localAddr_);
-        req.set_remove_location(type == MigrateType::SPILL);
-        req.set_redirect(false);
-        for (const auto &info : infos) {
-            auto newInfo = req.add_object_infos();
-            newInfo->CopyFrom(info);
-        }
-
-        // 2. Get redirect master api.
-        HostPort masterAddr;
-        Status rc = masterAddr.ParseString(address);
-        if (!rc.IsOk()) {
-            lastRc = rc;
-            LOG(WARNING) << "[Migrate Data] Get redirect master address failed: " << rc.ToString();
-            std::transform(infos.begin(), infos.end(), std::inserter(outcome.failedIds, outcome.failedIds.end()),
-                           [](const auto &info) { return info.object_key(); });
-            continue;
-        }
-
-        auto masterApi = workerMasterApiManager_->GetWorkerMasterApi(masterAddr);
-        if (masterApi == nullptr) {
-            std::stringstream ss;
-            ss << "[Migrate Data] Failed to get redirect WorkerMasterApi, masterAddr: " << address;
-            LOG(ERROR) << ss.str();
-            lastRc = Status(StatusCode::K_RUNTIME_ERROR, ss.str());
-            std::transform(infos.begin(), infos.end(), std::inserter(outcome.failedIds, outcome.failedIds.end()),
-                           [](const auto &info) { return info.object_key(); });
-            continue;
-        }
-
-        // 3. Send request to redirect master.
-        rc = ReplacePrimaryRetry(masterApi, req, rsp);
-        if (rc.IsError()) {
-            lastRc = rc;
-            LOG(WARNING) << "remove meta failed: " << rc.ToString();
-            std::transform(infos.begin(), infos.end(), std::inserter(outcome.failedIds, outcome.failedIds.end()),
-                           [](const auto &info) { return info.object_key(); });
-            continue;
-        }
-        RedirectMap needRedirectIds1;
-        ProcessReplacePrimaryRsp(rsp, needSendMasterIds, outcome, needRedirectIds1);
-        if (!needRedirectIds1.empty()) {
-            LOG(WARNING) << "[Migrate Data] The redirect ids should not happen: " << needRedirectIds1.size();
-        }
-    }
-
-    return lastRc;
-}
-
-void WorkerOcServiceMigrateImpl::ProcessReplacePrimaryRsp(master::ReplacePrimaryRspPb &rsp,
-                                                          const ObjectInfoMap &needSendMasterIds,
-                                                          PrimarySwitchOutcome &outcome,
-                                                          RedirectMap &needRedirectIds)
-{
-    outcome.expiredIds.insert(rsp.expired_ids().begin(), rsp.expired_ids().end());
-    outcome.confirmedIds.insert(rsp.success_ids().begin(), rsp.success_ids().end());
-    outcome.failedIds.insert(rsp.failed_ids().begin(), rsp.failed_ids().end());
-
-    // 2. Fill redirect infos.
-    for (const auto &redirectInfo : rsp.info()) {
-        const auto &addr = redirectInfo.redirect_meta_address();
-        for (const auto &objectKey : redirectInfo.change_meta_ids()) {
-            auto it = needSendMasterIds.find(objectKey);
-            if (it == needSendMasterIds.end()) {
-                LOG(WARNING) << FormatString("[Migrate Data] %s not found in needSendMasterIds, it should not happen!",
-                                             objectKey);
-                (void)outcome.failedIds.emplace(objectKey);
-                continue;
-            }
-            auto info = needRedirectIds[addr].Add();
-            info->set_object_key(objectKey);
-            info->set_version((*it->second.first)->GetCreateTime());
-        }
-    }
 }
 
 void WorkerOcServiceMigrateImpl::FinalizePrimarySwitch(const ObjectInfoMap &needSendMasterIds,

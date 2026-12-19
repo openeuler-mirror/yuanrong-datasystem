@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <algorithm>
 #include <future>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -443,9 +444,10 @@ protected:
     // Claim a creation ID across ordinary and Append reservations on this Worker.
     Status ReserveAllocationId(TbbCreatingAllocationTable &creating, const std::string &allocationId, ShmKey &shmId);
 
-    // Describe the reserved block for a local SHM or remote UB writer.
+    // Append supplies the transport chosen at admission. Ordinary Create uses the registered SHM capability.
     static Status FillCreateResponse(const HostPort &localAddress, const ClientKey &clientId,
-                                     const std::shared_ptr<ShmUnit> &shmUnit, size_t metadataSize, CreateRspPb &resp);
+                                     const std::shared_ptr<ShmUnit> &shmUnit, size_t metadataSize, CreateRspPb &resp,
+                                     std::optional<bool> useShm = std::nullopt);
 
     /**
      * #brief Check if CheckIfNeedRetry

@@ -1453,24 +1453,24 @@ Status WorkerOcServiceGetImpl::RLockGetObjectFromMem(const ReadKey &readKey, Get
         (void)remoteObjectKeys.emplace(readKey);
         return Status::OK();
     }
+    const bool isAppend = entry->Get() != nullptr && (*entry)->IsAppend();
+    if (isAppend && (allowAppend || (request && request->IsRoutedShmGet(readKey.objectKey)))) {
+        WorkerOcServiceAppendImpl::LocalRead read;
+        const auto readRc = appendService_->ReadAppendAndUnlock(readKey.objectKey, *entry, read);
+        if (readRc.GetCode() == K_NO_AVAILABLE_WORKER || readRc.GetCode() == K_NOT_FOUND) {
+            (void)remoteObjectKeys.emplace(readKey);
+        } else {
+            RETURN_IF_NOT_OK(readRc);
+        }
+        info.params = std::move(read.snapshot);
+        return Status::OK();
+    }
     Raii unlock([&entry]() { entry->RUnlock(); });
     if ((*entry).Get() == nullptr) {
         (void)remoteObjectKeys.emplace(readKey);
         return Status::OK();
     }
-    if ((*entry)->IsAppend()) {
-        // A routed read can use a published local Append primary. A miss falls back to the directory.
-        CHECK_FAIL_RETURN_STATUS(allowAppend || (request && request->IsRoutedShmGet(readKey.objectKey)),
-                                 K_NOT_SUPPORTED, "Append objects require a routed read");
-        WorkerOcServiceAppendImpl::LocalRead read;
-        const auto readRc = WorkerOcServiceAppendImpl::ReadLocalAppendLocked(readKey.objectKey, *entry, read);
-        RETURN_IF_NOT_OK_EXCEPT(readRc, K_NO_AVAILABLE_WORKER);
-        if (readRc.GetCode() == K_NO_AVAILABLE_WORKER) {
-            (void)remoteObjectKeys.emplace(readKey);
-        }
-        info.params = std::move(read.snapshot);
-        return Status::OK();
-    }
+    CHECK_FAIL_RETURN_STATUS(!isAppend, K_NOT_SUPPORTED, "Append objects require a routed read");
     CHECK_FAIL_RETURN_STATUS((*entry)->IsBinary(), K_INVALID, "Not a Shm Unit");
     if (!(*entry)->IsPublished()) {
         (void)remoteObjectKeys.emplace(readKey);
@@ -1906,111 +1906,151 @@ Status WorkerOcServiceGetImpl::TryReconnectRemoteWorker(const std::string &endPo
     RETURN_STATUS(K_TRY_AGAIN, "Reconnect success");
 }
 
-Status WorkerOcServiceGetImpl::ConstructBatchGetRequest(const std::string &address, std::list<GetObjectInfo> &infos,
-                                                        const std::shared_ptr<GetRequest> &request,
-                                                        std::vector<std::string> &successIds,
-                                                        std::vector<ReadKey> &needRetryIds,
-                                                        std::unordered_set<std::string> &failedIds,
-                                                        BatchGetObjectRemoteReqPb &reqPb, bool useFastTransport)
+Status WorkerOcServiceGetImpl::AddBatchGetRequest(BatchGetRemoteRequestContext &batch, const GetObjectInfo &info,
+                                                  const std::shared_ptr<ShmOwner> &owner, bool &shmUnitAllocated)
+{
+    auto &entry = *info.entry->safeObj;
+    ReadObjectKV objectKV(*info.readKey, entry);
+    RETURN_IF_NOT_OK(objectKV.CheckReadOffset());
+    GetObjectRemoteReqPb subReq;
+    subReq.set_object_key(info.readKey->objectKey);
+    subReq.set_version(entry->GetCreateTime());
+    subReq.set_read_offset(objectKV.GetReadOffset());
+    subReq.set_read_size(objectKV.GetReadSize());
+    subReq.set_data_size(entry->GetDataSize());
+    RETURN_IF_NOT_OK(PrepareGetRequestHelper(batch.address, subReq.data_size(), objectKV, subReq, shmUnitAllocated,
+                                             owner, batch.useFastTransport));
+    if (batch.request) {
+        OsXprtPipln::TriggerRemotePipelineRH2D(batch.request->GetH2DChunkManager(), objectKV.GetObjKey(),
+                                               objectKV.GetReadOffset() + entry->GetMetadataSize(),
+                                               objectKV.GetReadSize(), entry->GetShmUnit(), batch.address, subReq);
+    }
+    batch.reqPb.mutable_requests()->Add(std::move(subReq));
+    if (objectKV.IsOffsetRead()) {
+        entry->stateInfo.SetIncompleted(true);
+    }
+    return Status::OK();
+}
+
+Status WorkerOcServiceGetImpl::ConstructBatchGetRequest(BatchGetRemoteRequestContext &batch,
+                                                        const BatchGetObjectOutput &output)
 {
     PerfPoint point(PerfKey::WORKER_CONSTRUCT_BATCH_GET_REQ);
-    // The function is placed together with PrepareGetRequestHelper,
-    // as the template definition does not suit in header file.
-    Status lastRc = Status::OK();
-    // Pre-allocate an aggregated chunk of shared memory as ShmOwner, to reduce the number of allocation calls.
+    auto &infos = batch.infos;
+    const auto &request = batch.request;
     std::vector<std::shared_ptr<ShmOwner>> shmOwners;
     std::vector<uint32_t> shmIndexMapping(infos.size(), std::numeric_limits<uint32_t>::max());
-    // Skip early allocate if the request is both RH2D enabled and supported.
     if (request && request->HixlReader()) {
-        *reqPb.mutable_hixl_reader() = *request->HixlReader();
-        useFastTransport = false;
-    } else if (useFastTransport || IsRemoteH2DEnabled()) {
+        *batch.reqPb.mutable_hixl_reader() = *request->HixlReader();
+    } else if (batch.useFastTransport || IsRemoteH2DEnabled()) {
         if (!IsRemoteH2DEnabled() || request == nullptr || request->GetClientCommUuid().empty()) {
             RETURN_IF_NOT_OK(AggregateAllocateHelper(infos, shmOwners, shmIndexMapping));
         } else {
-            // Assume the client works with only one device id, so only one connection is needed.
-            (*reqPb.mutable_comm_id()) = request->GetClientCommUuid();
+            *batch.reqPb.mutable_comm_id() = request->GetClientCommUuid();
         }
     }
 
-    std::string transportInstanceId;
-    if (useFastTransport && GetLocalTransportInstanceId(transportInstanceId).IsOk()) {
-        (*reqPb.mutable_urma_instance_id()) = transportInstanceId;
-    }
-    bool requestReady = false;
+    Status lastRc;
     bool allRequestsUseAggregateMemory = true;
     uint32_t objectIndex = 0;
-    for (auto infoIter = infos.begin(); infoIter != infos.end(); objectIndex++) {
-        const auto &meta = infoIter->queryMeta->meta();
-        const auto &objectKey = meta.object_key();
-        auto lockEntry = infoIter->entry;
-        if (lockEntry == nullptr) {
-            LOG(WARNING) << "ObjectKey " << objectKey << " not exsits in lockedEntries";
-            continue;
+    for (auto it = infos.begin(); it != infos.end(); ++objectIndex) {
+        const auto &readKey = *it->readKey;
+        // Rebuild the ordinary entry on each retry with the size returned by the previous attempt.
+        auto rc = it->entry == nullptr ? Status(K_NOT_FOUND, "Missing locked object entry") :
+                                         SetObjectEntryAccordingToMeta(it->queryMeta->meta(), GetMetadataSize(),
+                                                                       *it->entry->safeObj);
+        if (rc.IsOk()) {
+            std::shared_ptr<ShmOwner> owner;
+            if (objectIndex < shmIndexMapping.size() && shmIndexMapping[objectIndex] < shmOwners.size()) {
+                owner = shmOwners[shmIndexMapping[objectIndex]];
+            }
+            bool allocated = false;
+            rc = AddBatchGetRequest(batch, *it, owner, allocated);
+            if (rc.IsOk()) {
+                allRequestsUseAggregateMemory = allRequestsUseAggregateMemory && owner != nullptr && allocated;
+                ++it;
+                continue;
+            }
         }
-        // Checked availability when metas are grouped, so it should be safe to just access the entry here.
-        auto &entry = lockEntry->safeObj;
-        const auto &readKey = infoIter->readKey;
-        auto handleIndividualStatus = [&](Status &status) {
-            BatchGetObjectHandleIndividualStatus(status, *readKey, successIds, needRetryIds, failedIds);
-            infoIter = infos.erase(infoIter);
-            UpdateLastBatchError(status, lastRc);
-        };
-
-        // Re-set object entry in the case of looped for data size change.
-        Status setEntryRc = SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *entry);
-        if (setEntryRc.IsError()) {
-            handleIndividualStatus(setEntryRc);
-            continue;
-        }
-
-        ReadObjectKV objectKV(*readKey, *entry);
-        Status status = objectKV.CheckReadOffset();
-        if (status.IsError()) {
-            handleIndividualStatus(status);
-            continue;
-        }
-        GetObjectRemoteReqPb subReq;
-        subReq.set_object_key(objectKey);
-        subReq.set_version((*entry)->GetCreateTime());
-        subReq.set_read_offset(objectKV.GetReadOffset());
-        subReq.set_read_size(objectKV.GetReadSize());
-        subReq.set_data_size(meta.data_size());
-        // Prepare the protobuf with urma/ucp info for data transfer if applicable.
-        // BatchGetObjectHandleIndividualStatus will free ShmUnit upon error, so no need to actually record it here.
-        bool shmUnitAllocated = false;
-        std::shared_ptr<ShmOwner> shmOwner = nullptr;
-        if (shmIndexMapping.size() > objectIndex && shmOwners.size() > shmIndexMapping[objectIndex]) {
-            shmOwner = shmOwners[shmIndexMapping[objectIndex]];
-        }
-        status = PrepareGetRequestHelper(address, meta.data_size(), objectKV, subReq, shmUnitAllocated, shmOwner,
-                                         useFastTransport);
-        if (status.IsError()) {
-            handleIndividualStatus(status);
-            continue;
-        }
-
-        // start pipeline receiver and prepare pipeline h2d tag
-        if (request) {
-            OsXprtPipln::TriggerRemotePipelineRH2D(request->GetH2DChunkManager(), objectKV.GetObjKey(),
-                                                   objectKV.GetReadOffset() + objectKV.GetObjEntry()->GetMetadataSize(),
-                                                   objectKV.GetReadSize(), objectKV.GetObjEntry()->GetShmUnit(),
-                                                   address, subReq);
-        }
-
-        reqPb.mutable_requests()->Add(std::move(subReq));
-        allRequestsUseAggregateMemory = allRequestsUseAggregateMemory && shmOwner != nullptr && shmUnitAllocated;
-        if (objectKV.IsOffsetRead()) {
-            objectKV.GetObjEntry()->stateInfo.SetIncompleted(true);
-        }
-        requestReady = true;
-        infoIter++;
+        BatchGetObjectHandleIndividualStatus(rc, readKey, output.successIds, output.needRetryIds, output.failedIds);
+        it = infos.erase(it);
+        UpdateLastBatchError(rc, lastRc);
     }
-    CHECK_FAIL_RETURN_STATUS(
-        requestReady, lastRc.GetCode(),
-        FormatString("Request not ready for the remote get request to addr: %s, due to %s", address, lastRc.GetMsg()));
-    SetAggregateGatherAttestation(allRequestsUseAggregateMemory, GetMetadataSize(), reqPb);
+    CHECK_FAIL_RETURN_STATUS(batch.reqPb.requests_size() > 0, lastRc.GetCode(),
+                             FormatString("Request not ready for the remote get request to addr: %s, due to %s",
+                                          batch.address, lastRc.GetMsg()));
+    SetAggregateGatherAttestation(allRequestsUseAggregateMemory, GetMetadataSize(), batch.reqPb);
     return lastRc;
+}
+
+Status WorkerOcServiceGetImpl::ConstructAppendPullRequest(BatchGetRemoteRequestContext &batch,
+                                                          std::unordered_set<std::string> &failed, bool &oom)
+{
+    PerfPoint point(PerfKey::WORKER_CONSTRUCT_BATCH_GET_REQ);
+    Status lastRc;
+    for (auto it = batch.infos.begin(); it != batch.infos.end();) {
+        if (lastRc.GetCode() != K_OUT_OF_MEMORY) {
+            bool allocated = false;
+            lastRc = AddBatchGetRequest(batch, *it, nullptr, allocated);
+            LOG_IF_ERROR(lastRc, FormatString("Failed to prepare Append pull for %s", it->readKey->objectKey));
+        }
+        if (lastRc.IsError()) {
+            failed.insert(it->readKey->objectKey);
+            it = batch.infos.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    oom = oom || lastRc.GetCode() == K_OUT_OF_MEMORY;
+    return batch.infos.empty() ? lastRc : Status::OK();
+}
+
+Status WorkerOcServiceGetImpl::FinishAppendPull(const std::list<GetObjectInfo> &infos,
+                                                const BatchGetObjectRemoteRspPb &rsp,
+                                                std::vector<RpcMessage> &payloads,
+                                                std::unordered_set<std::string> &failed, bool &oom)
+{
+    CHECK_FAIL_RETURN_STATUS(rsp.responses_size() == static_cast<int>(infos.size()), K_INVALID,
+                             "Incomplete Append pull response");
+    uint64_t payloadIndex = 0;
+    int i = 0;
+    for (const auto &info : infos) {
+        const auto &key = info.readKey->objectKey;
+        const auto &entry = info.entry->safeObj;
+        const auto &item = rsp.responses(i++);
+        Status rc(static_cast<StatusCode>(item.error().error_code()), item.error().error_msg());
+        if (rc.IsError()) {
+            DelayReleaseRemoteGetShmUnit(*entry, rc);
+            failed.insert(key);
+            continue;
+        }
+        const auto size = (*entry)->GetDataSize();
+        const bool matches = static_cast<uint64_t>(item.create_time()) == (*entry)->GetCreateTime() &&
+                             static_cast<uint64_t>(item.data_size()) == size;
+        if (item.data_source() == DATA_IN_PAYLOAD) {
+            // Each Append fallback yields one logical frame. Consume it even if this key changed generation.
+            CHECK_FAIL_RETURN_STATUS(payloadIndex < payloads.size(), K_INVALID, "Missing Append fallback payload");
+            const auto next = payloadIndex + 1;
+            ReadObjectKV object(ReadKey(key, 0, size), *entry);
+            const bool valid = matches && payloads[payloadIndex].Size() == size;
+            if (valid) {
+                rc = BatchGetRetrieveRemotePayload(size, object, payloads, payloadIndex);
+                oom = oom || rc.GetCode() == K_OUT_OF_MEMORY;
+            }
+            if (!valid || rc.IsError()) {
+                failed.insert(key);
+            } else {
+                INJECT_POINT_NO_RETURN("worker.Append.pulledByTcp");
+            }
+            payloadIndex = next;
+        } else if (matches && item.data_source() == DATA_ALREADY_TRANSFERRED) {
+            INJECT_POINT_NO_RETURN("worker.Append.pulledByUb");
+        } else {
+            failed.insert(key);
+        }
+    }
+    CHECK_FAIL_RETURN_STATUS(payloadIndex == payloads.size(), K_INVALID, "Unexpected Append fallback payload");
+    return Status::OK();
 }
 
 Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string &address, uint64_t dataSize,
@@ -2031,9 +2071,7 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
         localAddress_.ToString(), address);
     INJECT_POINT("worker.remote_get_failed");
     bool useFastTransport = IsFastTransportEnabled();
-    // A remote H2D commId requires the fast-transport request layout and cannot be consumed by TCP.
-    const auto fallback =
-        objectKV.commId_ == nullptr ? ReadTransportFallback::ALLOWED : ReadTransportFallback::FORBIDDEN;
+    const auto fallback = objectKV.commId_ ? ReadTransportFallback::FORBIDDEN : ReadTransportFallback::ALLOWED;
     if (read.reader) {
         useFastTransport = false;
     } else {
@@ -2054,8 +2092,6 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
     }
     reqPb.set_read_offset(objectKV.GetReadOffset());
     reqPb.set_read_size(objectKV.GetReadSize());
-    HostPort hostAddr;
-    hostAddr.ParseString(address);
     if (objectKV.IsOffsetRead()) {
         objectKV.GetObjEntry()->stateInfo.SetIncompleted(true);
     }
@@ -3630,7 +3666,7 @@ Status WorkerOcServiceGetImpl::QueryObjectLocations(
 
     if (std::any_of(queryMetas.begin(), queryMetas.end(), [](const auto &meta) { return meta.meta().is_append(); })) {
         std::unordered_map<std::string, uint64_t> exactSizes;
-        (void)WorkerOcServiceAppendImpl::QuerySizes(*objectTable_, localAddress_, queryMetas, exactSizes);
+        (void)appendService_->QuerySizes(queryMetas, exactSizes);
         for (const auto &[key, size] : exactSizes) {
             auto &location = locations.at(key);
             if (location.is_append()) {
@@ -3762,11 +3798,10 @@ Status WorkerOcServiceGetImpl::QuerySize(const QuerySizeReqPb &req, QuerySizeRsp
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(authRc, "Authenticate failed.");
     auto objectKeys = TenantAuthManager::ConstructNamespaceUriWithTenantId(tenantId, req.object_keys());
     std::unordered_map<std::string, uint64_t> result;
-    const auto unresolvedKeys = WorkerOcServiceAppendImpl::CollectLocalSizes(*objectTable_, objectKeys, result);
+    const auto unresolvedKeys = appendService_->CollectLocalSizes(objectKeys, result);
     QueryMetadataFromMasterResult queryMetaResult;
     auto lastRc = unresolvedKeys.empty() ? Status::OK() : QueryMetadataFromMaster(unresolvedKeys, 0, queryMetaResult);
-    const auto appendSizesRc =
-        WorkerOcServiceAppendImpl::QuerySizes(*objectTable_, localAddress_, queryMetaResult.queryMetas, result);
+    const auto appendSizesRc = appendService_->QuerySizes(queryMetaResult.queryMetas, result);
     if (appendSizesRc.IsError()) {
         lastRc = appendSizesRc;
     }
@@ -4823,7 +4858,6 @@ Status WorkerOcServiceGetImpl::NotifyRemoteGet(const NotifyRemoteGetReqPb &req, 
     // Check version consistency and build ReadKey set.
     // If Master's version differs from the leaving worker's version, the object has been
     // modified and the leaving worker's data is stale. Mark it as success (no need to migrate).
-    const int maxBatchSize = 32;
     std::set<ReadKey> batchObjects;
     // Tracks every object that entered batchObjects across all batches. Objects in
     // req.object_keys but NOT here were silent-skipped (version mismatch, master has
@@ -4847,7 +4881,7 @@ Status WorkerOcServiceGetImpl::NotifyRemoteGet(const NotifyRemoteGetReqPb &req, 
         batchObjects.insert(readKey);
         attemptedObjectKeys.insert(objectKey);
 
-        if (batchObjects.size() >= maxBatchSize) {
+        if (batchObjects.size() >= MIGRATION_GET_BATCH_SIZE) {
             Status rc = ProcessRemoteGetInNotification(req, std::move(batchObjects), queryMetas, rsp, migratedBytes);
             if (rc.IsError()) {
                 lastRc = rc;

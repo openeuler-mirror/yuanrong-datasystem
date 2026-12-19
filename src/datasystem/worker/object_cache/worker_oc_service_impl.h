@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -59,6 +60,7 @@
 #include "datasystem/common/object_cache/safe_table.h"
 #include "datasystem/cluster/ub_health/remote_ub_port_health_verifier.h"
 #include "datasystem/common/util/queue/shm_circular_queue.h"
+#include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/thread.h"
 #include "datasystem/common/util/thread_pool.h"
@@ -989,6 +991,8 @@ private:
     Status InitRecoveryServices();
     Status AcquireClientWriteAdmission();
     void ReleaseClientWriteAdmission();
+    template <typename Request, typename Response>
+    Status AdmitSingleWrite(const Request &req, Response &resp, std::optional<Raii> &admission);
     Status WaitClientWritesDrained(std::chrono::steady_clock::time_point deadline,
                                    const cluster::CancellationToken &cancellation);
 
@@ -1013,14 +1017,17 @@ private:
         std::shared_ptr<PreparedScaleInCleanupState> &state);
 
     /**
-     * @brief Select and classify only objects admitted by a topology task filter.
-     * @param[in] filter Opaque task-scoped key filter.
+     * @brief Classify local objects for this source Worker's scale-in drain.
      * @param[out] copies Selected local copy object ids.
      * @param[out] primaries Selected local primary object ids.
+     * @param[out] appends Append objects handed off without ordinary replica registration.
      * @return Status of the selection pass.
      */
-    Status SelectTopologyScaleInObjects(std::vector<std::string> &copies,
-                                        std::vector<std::string> &primaries) const;
+    Status SelectTopologyScaleInObjects(std::vector<std::string> &copies, std::vector<std::string> &primaries,
+                                        std::vector<std::string> &appends) const;
+    Status MigrateAppendData(const std::vector<std::string> &keys, const std::string &taskId,
+                             std::chrono::steady_clock::time_point deadline,
+                             const cluster::CancellationToken &cancellation);
 
     Status CollectScaleInObjectVersions(
         const std::vector<std::string> &objectKeys, std::unordered_map<std::string, uint64_t> &versions,

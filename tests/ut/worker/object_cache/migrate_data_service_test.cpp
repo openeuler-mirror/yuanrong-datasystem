@@ -16,7 +16,7 @@
  */
 
 #include "datasystem/common/util/uuid_generator.h"
-#include "datasystem/worker/object_cache/service/worker_oc_service_migrate_impl.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 
 #include <atomic>
 #include <chrono>
@@ -45,6 +45,7 @@
 #include "../../../common/binmock/binmock.h"
 #include "cluster/test_port_allocator.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/object_cache/shm_guard.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/flags/eviction_heat.h"
@@ -66,6 +67,7 @@
 #define private public
 #include "datasystem/worker/object_cache/service/worker_oc_service_get_impl.h"
 #undef private
+#include "datasystem/worker/object_cache/service/worker_oc_service_migrate_impl.h"
 #include "datasystem/worker/object_cache/spill/worker_oc_spill.h"
 #include "datasystem/worker/object_cache/worker_request_manager.h"
 #include "tests/ut/worker/object_cache/test_placement_facade.h"
@@ -322,11 +324,9 @@ public:
         CommonTest::TearDown();
     }
 
-    void Init()
+    WorkerOcServiceCrudParam MigrationParam()
     {
-        objectTable_ = std::make_shared<ObjectTable>();
-        workerMasterApiManager_ = std::make_shared<MigrateTestWorkerMasterApiManager>(localAddress_, metadataRoute_);
-        WorkerOcServiceCrudParam param{
+        return WorkerOcServiceCrudParam{
             .workerMasterApiManager = workerMasterApiManager_,
             .workerRequestManager = requestManager_,
             .memoryRefTable = nullptr,
@@ -344,6 +344,48 @@ public:
             .metadataRpcObserver = {},
             .allowDirectoryLag = false,
             .metadataRpcFailureReported = {} };
+    }
+
+    template <typename Response>
+    static void CheckAppendOom(const Status &rc, const Response &rsp, const std::unordered_set<std::string> &failed,
+                               bool confirmed)
+    {
+        EXPECT_EQ(rc.GetCode(), confirmed ? K_OK : K_OUT_OF_MEMORY);
+        EXPECT_EQ(rsp.remain_bytes(), 0U);
+        EXPECT_EQ(rsp.limit_rate(), 0U);
+        EXPECT_EQ(failed.count("key0"), confirmed ? 0U : 1U);
+        EXPECT_EQ(failed.count("key1"), 1U);
+        EXPECT_EQ(failed.count("key2"), 1U);
+    }
+
+    void CompleteEmptyAppends(const std::vector<std::string> &keys, std::unordered_set<std::string> &failed)
+    {
+        ScopedRequestContext ctx;
+        GetRequestContext()->reqTimeoutDuration.Init(10'000);
+        auto param = MigrationParam();
+        WorkerOcServiceAppendImpl append(param, localAddress_);
+        WorkerOcServiceMigrateImpl receiver(param, threadPool_, localAddress_.ToString(), rateController_, &append);
+        const std::string source = "127.0.0.1:18889";
+        QueryMetaMap metas;
+        std::vector<AppendTarget> targets;
+        for (const auto &key : keys) {
+            auto object = std::make_unique<ObjCacheShmUnit>();
+            object->SetAppend();
+            object->SetCreateTime(1);
+            object->SetAddress(source);
+            object->SetLifeState(ObjectLifeState::OBJECT_INVALID);
+            object->stateInfo.SetMigrationUnconfirmed(true);
+            auto entry = std::make_shared<SafeObjType>(std::move(object));
+            targets.push_back({ key, 1, 0, 8, entry, true });
+        }
+        receiver.CompleteAppendBatch(targets, { source, metas, failed });
+    }
+
+    void Init()
+    {
+        objectTable_ = std::make_shared<ObjectTable>();
+        workerMasterApiManager_ = std::make_shared<MigrateTestWorkerMasterApiManager>(localAddress_, metadataRoute_);
+        auto param = MigrationParam();
         threadPool_ = std::make_shared<ThreadPool>(MEMCOPY_THREAD_NUM);
         rateController_ =
             std::make_shared<MigrateDataRateController>(FLAGS_data_migrate_rate_limit_mb * 1024ul * 1024ul);
@@ -1029,24 +1071,119 @@ TEST_F(MigrateDataServiceTest, RedirectedSpillPrimarySwitchStillRemovesSourceLoc
     auto remoteApi = std::make_shared<MigrateTestWorkerMasterOCApi>(redirectMaster, localAddress_);
     remoteApi->replacePrimary_ = [&objectKey](master::ReplacePrimaryReqPb &req,
                                               master::ReplacePrimaryRspPb &rsp) {
+        EXPECT_FALSE(req.redirect());
         EXPECT_TRUE(req.remove_location());
         EXPECT_EQ(req.object_infos_size(), 1);
-        EXPECT_EQ(req.object_infos(0).object_key(), objectKey);
+        if (req.object_infos_size() == 1) {
+            EXPECT_EQ(req.object_infos(0).object_key(), objectKey);
+            EXPECT_EQ(req.object_infos(0).version(), 1u);
+        }
         rsp.add_success_ids(objectKey);
         return Status::OK();
     };
     workerMasterApiManager_->SetApi(redirectMaster, remoteApi);
 
-    RedirectMap redirects;
-    auto *info = redirects[redirectMaster.ToString()].Add();
-    info->set_object_key(objectKey);
-    info->set_version(1);
-    ObjectInfoMap objects;
+    placement_.SetOwner(objectKey, localAddress_);
+    auto first = std::make_shared<MigrateTestWorkerMasterOCApi>(localAddress_, localAddress_);
+    first->replacePrimary_ = [&](master::ReplacePrimaryReqPb &req, master::ReplacePrimaryRspPb &rsp) {
+        EXPECT_TRUE(req.redirect());
+        EXPECT_TRUE(req.remove_location());
+        auto *redirect = rsp.add_info();
+        redirect->set_redirect_meta_address(redirectMaster.ToString());
+        redirect->add_change_meta_ids(objectKey);
+        return Status::OK();
+    };
+    workerMasterApiManager_->SetApi(localAddress_, first);
+    DS_ASSERT_OK(CreateObject(objectKey, 1));
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(objectKey, entry));
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&entry] { entry->WUnlock(); });
+    ObjectInfoMap objects{ { objectKey, { entry, false } } };
     PrimarySwitchOutcome outcome;
-
-    DS_ASSERT_OK(impl_->ReplacePrimaryToRedirectMaster("127.0.0.1:18889", redirects, objects,
-                                                       MigrateType::SPILL, outcome));
+    DS_ASSERT_OK(impl_->ReplacePrimaryImpl("127.0.0.1:18889", objects, MigrateType::SPILL, outcome));
     EXPECT_THAT(outcome.confirmedIds, Contains(objectKey));
+}
+
+TEST_F(MigrateDataServiceTest, AppendSwitchBatchesByOwnerAndHandlesPartialReplies)
+{
+    const HostPort owner("127.0.0.1", 18481);
+    const std::vector<std::string> keys{ "accepted", "rejected", "expired", "omitted", "copy-failed" };
+    for (const auto &key : keys) {
+        placement_.SetOwner(key, owner);
+    }
+    auto api = std::make_shared<MigrateTestWorkerMasterOCApi>(owner, localAddress_);
+    size_t calls = 0;
+    api->replacePrimary_ = [&](master::ReplacePrimaryReqPb &req, master::ReplacePrimaryRspPb &rsp) {
+        ++calls;
+        EXPECT_TRUE(req.remove_location());
+        EXPECT_EQ(req.new_primary_addr(), localAddress_.ToString());
+        EXPECT_EQ(req.origin_primary_addr(), "127.0.0.1:18889");
+        std::vector<std::string> sent;
+        for (const auto &info : req.object_infos()) {
+            EXPECT_EQ(info.version(), 1u);
+            sent.push_back(info.object_key());
+        }
+        EXPECT_THAT(sent, UnorderedElementsAre("accepted", "rejected", "expired", "omitted"));
+        rsp.add_success_ids("accepted");
+        rsp.add_failed_ids("rejected");
+        rsp.add_expired_ids("expired");
+        return Status::OK();
+    };
+    size_t queries = 0;
+    api->pureQueryMeta_ = [&](master::PureQueryMetaReqPb &req, master::PureQueryMetaRspPb &rsp) {
+        ++queries;
+        EXPECT_THAT(req.object_keys(), ElementsAre("omitted"));
+        auto *meta = rsp.add_query_metas()->mutable_meta();
+        meta->set_is_append(true);
+        meta->set_version(1);
+        meta->set_primary_address(localAddress_.ToString());
+        return Status::OK();
+    };
+    workerMasterApiManager_->SetApi(owner, api);
+    std::unordered_set<std::string> failed{ "copy-failed" };
+    CompleteEmptyAppends(keys, failed);
+    EXPECT_EQ(calls, 1u);
+    EXPECT_EQ(queries, 1u);
+    EXPECT_THAT(failed, UnorderedElementsAre("rejected", "expired", "copy-failed"));
+    EXPECT_FALSE(objectTable_->Contains("rejected"));
+    EXPECT_FALSE(objectTable_->Contains("expired"));
+    EXPECT_FALSE(objectTable_->Contains("copy-failed"));
+}
+
+TEST_F(MigrateDataServiceTest, AppendSwitchKeepsUnconfirmedTargetOnOwnerRpcFailure)
+{
+    const HostPort other("127.0.0.1", 18481);
+    placement_.SetOwner("confirmed", localAddress_);
+    placement_.SetOwner("unknown", other);
+    auto live = std::make_shared<MigrateTestWorkerMasterOCApi>(localAddress_, localAddress_);
+    auto unavailable = std::make_shared<MigrateTestWorkerMasterOCApi>(other, localAddress_);
+    live->replacePrimary_ = [](master::ReplacePrimaryReqPb &req, master::ReplacePrimaryRspPb &rsp) {
+        EXPECT_EQ(req.object_infos_size(), 1);
+        rsp.add_success_ids("confirmed");
+        return Status::OK();
+    };
+    unavailable->replacePrimary_ = [](master::ReplacePrimaryReqPb &req, master::ReplacePrimaryRspPb &) {
+        EXPECT_EQ(req.object_infos_size(), 1);
+        return Status(K_RPC_UNAVAILABLE, "switch reply lost");
+    };
+    size_t queries = 0;
+    unavailable->pureQueryMeta_ = [&](master::PureQueryMetaReqPb &, master::PureQueryMetaRspPb &) {
+        ++queries;
+        return Status(K_RPC_UNAVAILABLE, "owner unavailable");
+    };
+    workerMasterApiManager_->SetApi(localAddress_, live);
+    workerMasterApiManager_->SetApi(other, unavailable);
+    std::unordered_set<std::string> failed;
+    CompleteEmptyAppends({ "confirmed", "unknown" }, failed);
+    EXPECT_THAT(failed, ElementsAre("unknown"));
+    EXPECT_EQ(queries, 1u);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get("confirmed", entry));
+    EXPECT_TRUE((*entry)->stateInfo.IsPrimaryCopy());
+    DS_ASSERT_OK(objectTable_->Get("unknown", entry));
+    EXPECT_FALSE((*entry)->stateInfo.IsPrimaryCopy());
+    EXPECT_TRUE((*entry)->stateInfo.IsMigrationUnconfirmed());
 }
 
 TEST_F(MigrateDataServiceTest, PureQueryMetaMovingWithoutRedirectInfoRetries)
@@ -1191,12 +1328,60 @@ TEST_F(MigrateDataServiceTest, TestQueryMasterMetadataError)
 
 TEST_F(MigrateDataServiceTest, TestMigrateDataMeetsOOM)
 {
-    LOG(INFO) << "Test migrate data meets OOM";
+    SetMemoryAvailable(false);
+    SetSpillAvailable(true);
+    auto param = MigrationParam();
+    WorkerOcServiceAppendImpl append(param, localAddress_);
+    WorkerOcServiceMigrateImpl receiver(param, threadPool_, localAddress_.ToString(), rateController_, &append);
+    WorkerOcServiceGetImpl reader(param, nullptr, nullptr, nullptr, localAddress_, rateController_);
+    const std::string source = "127.0.0.1:18889";
+    constexpr uint32_t count = 3;
+    MigrateDataReqPb tcp;
+    NotifyRemoteGetReqPb ub;
+    QueryMetaMap metas;
+    CreateObjects("key", 1, count, 1, false, false, tcp);
+    for (auto &info : *tcp.mutable_objects()) {
+        auto *meta = metas[info.object_key()].mutable_meta();
+        meta->set_is_append(true);
+        meta->set_version(info.version());
+        meta->set_primary_address(source);
+        info.set_max_append_total_bytes(info.data_size());
+        ub.add_object_keys(info.object_key());
+        ub.add_versions(info.version());
+        auto *snapshot = ub.add_append_migration();
+        snapshot->set_data_size(info.data_size());
+        snapshot->set_max_total_bytes(info.max_append_total_bytes());
+    }
+
+    MigrateDataRspPb probe;
+    DS_ASSERT_OK(receiver.CheckResource(MigrateDataReqPb(), probe));
+    EXPECT_EQ(receiver.CheckResource(tcp, probe).GetCode(), K_OUT_OF_MEMORY);
+
+    for (bool confirmed : { false, true }) {
+        if (confirmed) {
+            auto object = std::make_unique<ObjCacheShmUnit>();
+            object->SetAppend();
+            object->SetCreateTime(tcp.objects(0).version());
+            object->stateInfo.SetPrimaryCopy(true);
+            DS_ASSERT_OK(objectTable_->Insert("key0", std::move(object)));
+            metas.at("key0").mutable_meta()->set_primary_address(localAddress_.ToString());
+        }
+        std::unordered_set<std::string> failed;
+        std::vector<RpcMessage> payloads;
+        MigrateDataRspPb tcpRsp;
+        auto rc = receiver.ReceiveTcpAppend(tcp, tcpRsp, payloads, { source, metas, failed });
+        CheckAppendOom(rc, tcpRsp, failed, confirmed);
+        EXPECT_EQ(tcpRsp.success_ids_size(), confirmed ? 1 : 0);
+        failed.clear();
+        NotifyRemoteGetRspPb ubRsp;
+        rc = receiver.ReceiveUbAppend(ub, ubRsp, reader, { source, metas, failed });
+        CheckAppendOom(rc, ubRsp, failed, confirmed);
+    }
 }
 
 TEST_F(MigrateDataServiceTest, TestAllocateAndAssignDataBasicFunction)
 {
-    BINEXPECT_CALL(&WorkerOcEvictionManager::Add, (_)).Times(1).WillRepeatedly(Return());
+    BINEXPECT_CALL(&WorkerOcEvictionManager::Add, (_)).Times(0);
     BINEXPECT_CALL(&WorkerOcServiceCrudCommonApi::GetMetadataSize, ())
         .Times(1)
         .WillRepeatedly(Return(GetMetadatSize()));
@@ -1282,6 +1467,7 @@ TEST_F(MigrateDataServiceTest, TestSaveDataWithSpillType)
     std::string data(dataSize, '1');
     payloads[0].CopyString(data);
     // The admission probe reports high water, but the eviction-aware allocator still has room and must be attempted.
+    BINEXPECT_CALL(&WorkerOcEvictionManager::Add, (_)).Times(1).WillRepeatedly(Return());
     DS_ASSERT_OK(impl_->SaveDataWithObjectLocked(entry, info, payloads, MigrateType::SPILL, nullptr));
 }
 
@@ -1488,6 +1674,94 @@ protected:
     std::shared_ptr<WorkerOcServiceGetImpl> impl_;
     std::shared_ptr<MigrateDataRateController> rateController_;
 };
+
+TEST_F(NotifyRemoteGetMigrationTest, AppendPullPreservesStagedEntriesAndSkipsOnlyFailedKeys)
+{
+    const std::string source = leavingWorkerAddress_.ToString();
+    const std::shared_ptr<object_cache::GetRequest> request;
+    const std::vector<std::string> keys{ "first", "invalid", "last" };
+    constexpr uint64_t size = 8;
+    constexpr uint64_t version = 42;
+    WorkerOcServiceGetImpl::StagedReads staged;
+    for (const auto &key : keys) {
+        auto object = std::make_unique<ObjCacheShmUnit>();
+        object->SetAppend();
+        object->SetDataSize(size);
+        object->SetCreateTime(version);
+        object->stateInfo.SetMigrationUnconfirmed(true);
+        auto entry = std::make_shared<SafeObjType>(std::move(object));
+        const auto offset = key == "invalid" ? size : 0;
+        staged.emplace_back(ReadKey(key, offset, size), WorkerOcServiceGetImpl::LockedEntity{ entry, true });
+    }
+    std::list<WorkerOcServiceGetImpl::GetObjectInfo> infos;
+    for (auto &[readKey, entry] : staged) {
+        infos.push_back({ &readKey, &entry });
+    }
+    PerfPoint point(PerfKey::WORKER_BATCH_GET_CONSTRUCT_AND_SEND_PRE);
+    HostPort hostAddr;
+    Status checkConnectStatus;
+    BatchGetObjectRemoteReqPb reqPb;
+    bool useFastTransport = false;
+    WorkerOcServiceGetImpl::BatchGetRemoteRequestContext batch{
+        source, infos, request, point, hostAddr, checkConnectStatus, reqPb, useFastTransport
+    };
+    std::unordered_set<std::string> failed;
+    bool oom = false;
+    DS_ASSERT_OK(impl_->ConstructAppendPullRequest(batch, failed, oom));
+    EXPECT_FALSE(oom);
+    EXPECT_THAT(failed, ElementsAre("invalid"));
+    ASSERT_EQ(reqPb.requests_size(), 2);
+    EXPECT_FALSE(reqPb.allow_aggregate_gather());
+    EXPECT_EQ(reqPb.requests(0).object_key(), keys.front());
+    EXPECT_EQ(reqPb.requests(1).object_key(), keys.back());
+    ASSERT_EQ(infos.size(), 2u);
+    for (const auto &info : infos) {
+        const auto &obj = **info.entry->safeObj;
+        EXPECT_TRUE(obj.IsAppend());
+        EXPECT_TRUE(obj.stateInfo.IsMigrationUnconfirmed());
+        EXPECT_EQ(obj.GetCreateTime(), version);
+        EXPECT_EQ(obj.GetDataSize(), size);
+    }
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, OrdinaryBatchRebuildsEntryOnSizeRetry)
+{
+    const std::string source = leavingWorkerAddress_.ToString();
+    const std::shared_ptr<object_cache::GetRequest> request;
+    const std::string key = "size-retry";
+    constexpr uint64_t firstSize = 8;
+    constexpr uint64_t nextSize = 16;
+    constexpr uint64_t offset = 1;
+    constexpr uint64_t length = 3;
+    const ReadKey readKey(key, offset, length);
+    auto meta = MakeQueryMeta(firstSize);
+    meta.mutable_meta()->set_object_key(key);
+    WorkerOcServiceGetImpl::LockedEntity entry{ std::make_shared<SafeObjType>(), true };
+    std::list<WorkerOcServiceGetImpl::GetObjectInfo> infos{ { &readKey, &entry, &meta } };
+    std::vector<std::string> success;
+    std::vector<ReadKey> retry;
+    std::unordered_set<std::string> failed;
+    std::list<WorkerOcServiceGetImpl::GetObjectInfo> errors;
+    WorkerOcServiceGetImpl::BatchGetObjectOutput output{ success, retry, failed, errors };
+    for (const auto size : { firstSize, nextSize }) {
+        meta.mutable_meta()->set_data_size(size);
+        PerfPoint point(PerfKey::WORKER_BATCH_GET_CONSTRUCT_AND_SEND_PRE);
+        HostPort hostAddr;
+        Status checkConnectStatus;
+        BatchGetObjectRemoteReqPb reqPb;
+        bool useFastTransport = false;
+        WorkerOcServiceGetImpl::BatchGetRemoteRequestContext batch{
+            source, infos, request, point, hostAddr, checkConnectStatus, reqPb, useFastTransport
+        };
+        DS_ASSERT_OK(impl_->ConstructBatchGetRequest(batch, output));
+        ASSERT_EQ(reqPb.requests_size(), 1);
+        const auto &item = reqPb.requests(0);
+        EXPECT_EQ(item.data_size(), size);
+        EXPECT_EQ(item.read_offset(), offset);
+        EXPECT_EQ(item.read_size(), length);
+    }
+    EXPECT_TRUE(failed.empty());
+}
 
 TEST_F(NotifyRemoteGetMigrationTest, ProcessObjectsNotExistInLocalFailsClosedWhenMetadataOwnerIsDead)
 {
