@@ -44,7 +44,9 @@
 #include "datasystem/worker/object_cache/async_send_manager.h"
 #include "datasystem/worker/object_cache/limiter/data_limiter.h"
 #include "datasystem/worker/object_cache/object_kv.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_get_impl.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -53,8 +55,15 @@ using ObjInfoPbList = google::protobuf::RepeatedPtrField<MigrateDataReqPb::Objec
 using ObjectInfoMap = std::unordered_map<std::string, std::pair<std::shared_ptr<SafeObjType>, bool>>;
 using QueryMetaMap = std::unordered_map<std::string, master::QueryMetaInfoPb>;
 using LockedEntryMap = std::map<std::string, std::pair<std::shared_ptr<SafeObjType>, uint64_t>>;
-using RedirectMap =
-    std::unordered_map<std::string, google::protobuf::RepeatedPtrField<master::ReplacePrimaryReqPb::ObjectInfoPb>>;
+
+struct AppendTarget {
+    const std::string &key;
+    uint64_t version;
+    uint64_t size;
+    uint64_t limit;
+    std::shared_ptr<SafeObjType> entry = nullptr;
+    bool insert = false;
+};
 
 class WorkerOcServiceMigrateImpl : public WorkerOcServiceCrudCommonApi,
                                    std::enable_shared_from_this<WorkerOcServiceMigrateImpl> {
@@ -62,15 +71,16 @@ class WorkerOcServiceMigrateImpl : public WorkerOcServiceCrudCommonApi,
 
 public:
     /**
-     * @brief Construct WorkerOcServicePublishImpl.
+     * @brief Construct WorkerOcServiceMigrateImpl.
      * @param[in] initParam The parameter used to init WorkerOcServiceCrudCommonApi.
      * @param[in] memcpyThreadPool Memory copy thread pool.
      * @param[in] localAddr Local worker address.
      * @param[in] rateController Shared migration rate controller.
+     * @param[in] appendService Append handler owned by WorkerOCServiceImpl.
      */
     WorkerOcServiceMigrateImpl(WorkerOcServiceCrudParam &initParam, std::shared_ptr<ThreadPool> memcpyThreadPool,
-                               const std::string &localAddr,
-                               std::shared_ptr<MigrateDataRateController> rateController);
+                               const std::string &localAddr, std::shared_ptr<MigrateDataRateController> rateController,
+                               WorkerOcServiceAppendImpl *appendService = nullptr);
 
     /**
      * @brief Destroy the migration request processor.
@@ -136,11 +146,27 @@ public:
 #else
 private:
 #endif
+    using PrimaryVersions = std::unordered_map<std::string, uint64_t>;
+    using RedirectMap = std::unordered_map<std::string, std::vector<std::string>>;
+
     struct PrimarySwitchOutcome {
         std::unordered_set<std::string> confirmedIds;
         std::unordered_set<std::string> expiredIds;
         std::unordered_set<std::string> failedIds;
     };
+    struct AppendBatch {
+        const std::string &source;
+        const QueryMetaMap &metas;
+        std::unordered_set<std::string> &failed;
+    };
+
+    Status ReceiveUbAppend(const NotifyRemoteGetReqPb &req, NotifyRemoteGetRspPb &rsp,
+                           WorkerOcServiceGetImpl &reader, AppendBatch batch);
+    Status PrepareAppend(AppendTarget &target, const AppendBatch &batch);
+    Status ReceiveTcpAppend(const MigrateDataReqPb &req, MigrateDataRspPb &rsp, std::vector<RpcMessage> &payloads,
+                            AppendBatch batch);
+    void CompleteAppendBatch(const std::vector<AppendTarget> &targets, const AppendBatch &batch);
+    Status FinishAppend(const AppendTarget &target, const PrimarySwitchOutcome &outcome);
 
     /**
      * @brief Batch lock objects.
@@ -233,10 +259,11 @@ private:
      */
     Status ReplacePrimaryImpl(const std::string &originAddr, const ObjectInfoMap &needSendMasterIds,
                               const MigrateType &type, PrimarySwitchOutcome &outcome);
+    Status ReplacePrimaryBatch(const std::string &originAddr, const PrimaryVersions &versions, bool removeLocation,
+                               PrimarySwitchOutcome &outcome);
     Status ReplacePrimaryForMaster(const std::string &originAddr, const HostPort &masterAddr,
-                                   const std::vector<std::string> &ids, const ObjectInfoMap &needSendMasterIds,
-                                   const MigrateType &type, PrimarySwitchOutcome &outcome,
-                                   RedirectMap &needRedirectIds);
+                                   const std::vector<std::string> &ids, const PrimaryVersions &versions,
+                                   bool removeLocation, PrimarySwitchOutcome &outcome, RedirectMap *redirects);
 
     /**
      * @brief Commit confirmed primary switches locally and rollback uncommitted staged objects.
@@ -353,29 +380,6 @@ private:
                                master::ReplacePrimaryRspPb &rsp);
 
     /**
-     * @brief Process via replace primary response.
-     * @param[in] rsp Replace primary response.
-     * @param[in] needSendMasterIds Need replace primary copy objects.
-     * @param[in,out] outcome Per-object primary switch outcome.
-     * @param[out] needRedirectIds Need redirect objects.
-     */
-    void ProcessReplacePrimaryRsp(master::ReplacePrimaryRspPb &rsp, const ObjectInfoMap &needSendMasterIds,
-                                  PrimarySwitchOutcome &outcome, RedirectMap &needRedirectIds);
-
-    /**
-     * @brief Replace objects primary copy to redirect master.
-     * @param[in] originAddr Original primary worker address.
-     * @param[in] needRedirectIds Need redirect objects.
-     * @param[in] needSendMasterIds Need replace primary copy objects.
-     * @param[in] type Migrate type.
-     * @param[in,out] outcome Per-object primary switch outcome.
-     * @return K_OK on success, the error otherwise.
-     */
-    Status ReplacePrimaryToRedirectMaster(const std::string &originAddr, const RedirectMap &needRedirectIds,
-                                          const ObjectInfoMap &needSendMasterIds, const MigrateType &type,
-                                          PrimarySwitchOutcome &outcome);
-
-    /**
      * @brief Rollback the objects.
      * @param[in] objectKeys Need rollback object keys.
      * @param[in] objectInfos Object infos.
@@ -471,8 +475,7 @@ private:
      * @param[in] payloads Object data.
      * @return K_OK on success, the error otherwise.
      */
-    Status MigrateDataImpl(const MigrateDataReqPb &req, MigrateDataRspPb &rsp,
-                           std::vector<RpcMessage> payloads);
+    Status MigrateDataImpl(const MigrateDataReqPb &req, MigrateDataRspPb &rsp, std::vector<RpcMessage> payloads);
     ObjectInfoMap BuildPrimarySwitchInputs(const ObjectInfoMap &stagedObjectInfos,
                                            const LockedEntryMap &needModifyPrimary, const QueryMetaMap &metas,
                                            const std::unordered_set<std::string> &needQueryIds,
@@ -502,6 +505,7 @@ private:
     std::string localAddr_;
 
     std::shared_ptr<MigrateDataRateController> rateController_;
+    WorkerOcServiceAppendImpl *const appendService_;
 
     // Protects incomingMigrationAdmissionPaused_ and incomingMigrationCount_. Closed remains atomic for lock-free
     // processing checks after admission.

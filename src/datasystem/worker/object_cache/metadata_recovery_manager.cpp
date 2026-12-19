@@ -38,6 +38,17 @@
 namespace datasystem {
 namespace object_cache {
 namespace {
+bool CanReportRecoveredMeta(const ObjectInterface &object)
+{
+    if ((object.IsBinary() && object.IsInvalid()) || object.stateInfo.IsMigrationExpired()) {
+        return false;
+    }
+    if (const auto *append = object.GetAppendState()) {
+        return MetaDataRecoveryManager::CanReportAppendMeta(object, *append);
+    }
+    return !object.stateInfo.IsMigrationUnconfirmed() || object.HasCompleteUnconfirmedPayload();
+}
+
 bool IsRestartRecoverableWriteMode(uint32_t writeMode)
 {
     auto mode = static_cast<WriteMode>(writeMode);
@@ -476,13 +487,7 @@ bool MetaDataRecoveryManager::FillRecoveredMeta(const std::string &objectKey, Ob
         return false;
     }
     Raii unlock([&currSafeObj]() { currSafeObj->RUnlock(); });
-    if ((*currSafeObj)->IsBinary() && (*currSafeObj)->IsInvalid()) {
-        return false;
-    }
-    if ((*currSafeObj)->stateInfo.IsMigrationExpired()) {
-        return false;
-    }
-    if ((*currSafeObj)->stateInfo.IsMigrationUnconfirmed() && !(*currSafeObj)->HasCompleteUnconfirmedPayload()) {
+    if (!CanReportRecoveredMeta(**currSafeObj)) {
         return false;
     }
 

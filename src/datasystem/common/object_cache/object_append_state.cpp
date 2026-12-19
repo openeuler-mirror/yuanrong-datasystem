@@ -68,6 +68,20 @@ ObjectAppendState::~ObjectAppendState()
     if (auto waiter = waiter_.lock()) {
         waiter->Notify();
     }
+    if (handoffWaiter_) {
+        handoffWaiter_->Notify();
+    }
+}
+
+Status ObjectAppendState::Freeze()
+{
+    RETURN_OK_IF_TRUE(IsFrozen());
+    try {
+        handoffWaiter_ = std::make_shared<ObjectAppendWaiter>();
+    } catch (const std::bad_alloc &) {
+        RETURN_STATUS(K_OUT_OF_MEMORY, "Cannot allocate an Append handoff waiter");
+    }
+    return Status::OK();
 }
 
 uint64_t ObjectAppendState::Tail() const
@@ -78,6 +92,19 @@ uint64_t ObjectAppendState::Tail() const
 void ObjectAppendState::SetLimit(uint64_t limit)
 {
     maxTotalBytes_ = EffectiveAppendTotalBytes(limit);
+}
+
+Status ObjectAppendState::RestoreCompacted(uint64_t size, uint64_t limit)
+{
+    SetLimit(limit);
+    CHECK_FAIL_RETURN_STATUS(size > 0 && size <= maxTotalBytes_, K_OUT_OF_RANGE, "Invalid Append migration size");
+    AppendRecordPb record;
+    record.set_data_size(size);
+    dataSize_.store(0, std::memory_order_relaxed);
+    RETURN_IF_NOT_OK(PublishRecord(record));
+    offset_.store(size, std::memory_order_relaxed);
+    usedBytes_.store(size, std::memory_order_relaxed);
+    return Status::OK();
 }
 
 Status ObjectAppendState::CheckLimit(uint64_t suffixSize) const
@@ -91,6 +118,9 @@ Status ObjectAppendState::CheckLimit(uint64_t suffixSize) const
 Status ObjectAppendState::Reserve(uint64_t suffixSize, std::chrono::steady_clock::time_point deadline,
                                   uint64_t payloadCapacity, uint64_t &reservedOffset)
 {
+    if (IsFrozen()) {
+        return Status(K_TRY_AGAIN, "Append primary is migrating").WithExtra(APPEND_FROZEN);
+    }
     auto used = usedBytes_.load(std::memory_order_relaxed);
     bool quotaAcquired = false;
     do {
@@ -247,7 +277,7 @@ Status ObjectAppendState::ReadSnapshot(std::vector<AppendRecordPb> &records, uin
 bool ObjectAppendState::CanEvict()
 {
     RemoveExpiredReservations();
-    return !HasReservations();
+    return !IsFrozen() && !HasReservations();
 }
 
 std::shared_ptr<ObjectAppendWaiter> ObjectAppendState::GetWaiter()

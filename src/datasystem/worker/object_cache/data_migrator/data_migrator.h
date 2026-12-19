@@ -102,6 +102,11 @@ public:
         ubHealthSummaryObserver_ = std::move(observer);
     }
 
+    void SetAppendHandoff(MigrateDataHandler::AppendHandoff handoff)
+    {
+        appendHandoff_ = std::move(handoff);
+    }
+
     /**
      * @brief Migrate objects to remote nodes.
      * @param[in] objectKeys Object keys to migrate.
@@ -327,6 +332,7 @@ private:
     const cluster::CancellationToken *cancellation_{ nullptr };
     PeerUbAdmission *ubAdmission_{ nullptr };
     UbHealthSummaryApplyHook ubHealthSummaryObserver_;
+    MigrateDataHandler::AppendHandoff appendHandoff_;
 
     std::unique_ptr<ThreadPool> threadPool_;
 

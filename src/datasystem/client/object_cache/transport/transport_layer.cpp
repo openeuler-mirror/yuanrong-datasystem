@@ -35,6 +35,7 @@
 #include "datasystem/client/object_cache/transport/data_plane/ub_transporter.h"
 #include "datasystem/client/object_cache/transport/metadata/object_metadata_client.h"
 #include "datasystem/client/object_cache/transport/object_buffer_internal.h"
+#include "datasystem/client/object_cache/transport/object_read/object_read_types.h"
 #include "datasystem/client/object_cache/transport/object_read/replica_reader.h"
 #include "datasystem/client/object_cache/transport/rpc/mset_request_builder.h"
 #include "datasystem/client/object_cache/transport/transport_advisor.h"
@@ -839,11 +840,7 @@ Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key
     DataAppendRequest request{ key, suffix, param, context, runUbWrite };
     DataAppendResult result;
     // Cleanup must run after releasing the data-plane lease and any UB sender admission.
-    Raii cleanup([&] {
-        if (result.createStatus.IsError()) {
-            CleanupUnknownCreate(result.createStatus, workerAddr, result.allocationId, request.context);
-        }
-    });
+    Raii cleanup([&] { CleanupUnknownCreate(result.createStatus, workerAddr, result.allocationId, request.context); });
     const auto attempt = [&](TransportHint hint) {
         RETURN_IF_NOT_OK(CheckLocalNodeAdmission());
         RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
@@ -853,11 +850,19 @@ Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key
     };
     auto hint = manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr));
     auto rc = attempt(hint);
+    const bool draining = hint == TransportHint::SHM_CANDIDATE && IsWorkerDrainingForScaleIn(rc) &&
+                          (!result.requestStarted || IsWorkerDrainingForScaleIn(result.createStatus));
+    if (draining) {
+        manager_->MarkShmDraining(workerAddr);
+        (void)advisor_->ObserveDrainingShmFailure(workerAddr);
+        request.context = context;
+        result = {};
+    }
     const auto canFallback = [&] {
         return !result.requestStarted && IsWriteSetupFailure(rc) &&
                (hint != TransportHint::UB_CANDIDATE || FLAGS_enable_transport_fallback);
     };
-    if (!canFallback()) {
+    if (!draining && !canFallback()) {
         return rc;
     }
     if (hint == TransportHint::UB_CANDIDATE) {

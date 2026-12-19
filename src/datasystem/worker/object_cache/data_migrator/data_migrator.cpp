@@ -277,7 +277,7 @@ MigrateDataHandler::MigrateResult DataMigrator::MigrateDataByNodeImpl(
         result.strategy = strategy;
         return result;
     }
-    return handler.MigrateDataToRemote();
+    return appendHandoff_ ? handler.MigrateAppends(appendHandoff_) : handler.MigrateDataToRemote();
 }
 
 std::future<MigrateDataHandler::MigrateResult> DataMigrator::MigrateDataByNode(

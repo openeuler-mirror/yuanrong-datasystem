@@ -2727,22 +2727,41 @@ Status ObjectClientImpl::Append(const std::string &key, const StringView &suffix
     ApiDeadlineGuard deadlineGuard(requestTimeoutMs_);
     GetRequestContext()->reqTimeoutDuration.InitUs(ApiDeadline::Instance().ApiRemainingUs());
     SetRouteContext route;
-    RETURN_IF_NOT_OK(SelectSetRoute(key, {}, route));
+    std::vector<HostPort> excludedWorkers;
+    RETURN_IF_NOT_OK(SelectSetRoute(key, excludedWorkers, route));
     const auto context = BuildTransportRequestContext();
+    size_t redirectBudget = SET_ROUTE_MAX_ATTEMPTS;
+    size_t ordinaryFailures = 0;
+    bool redirectBudgetInitialized = false;
     Status rc;
-    for (size_t attempt = 0; attempt < SET_ROUTE_MAX_ATTEMPTS; ++attempt) {
+    // The redirect budget includes the first attempt. Ordinary failures consume only their own retry limit.
+    for (size_t attempt = 0; attempt < redirectBudget + ordinaryFailures; ++attempt) {
         rc = transportLayer_->Append(route.worker, key, suffix, param, context);
-        if (rc.IsOk() || attempt + 1 == SET_ROUTE_MAX_ATTEMPTS) {
+        RETURN_OK_IF_TRUE(rc.IsOk());
+        if (rc.GetCode() == K_SCALE_DOWN) {
+            std::vector<HostPort> candidates;
+            if (!ParseWorkerRedirectCandidates(rc, candidates) || candidates.size() != 1) {
+                return rc;
+            }
+            // A healthy non-primary can redirect Append. Keep it eligible for subsequent routing.
+            RETURN_IF_NOT_OK(ExpandWriteRedirectBudget(excludedWorkers, redirectBudget, redirectBudgetInitialized));
+            RETURN_IF_NOT_OK(BuildSetRouteContext(candidates.front(), route));
+            continue;
+        }
+        // An Append cannot be replayed after an ambiguous Publish.
+        if (rc.GetCode() == K_NOT_READY && !client::IsWorkerDrainingForScaleIn(rc) &&
+            !client::IsTransportSnapshotStaleLocation(rc)) {
+            return rc;
+        }
+        // The ingress Worker replied. A downstream failure must not evict it or replay this suffix.
+        if (rc.GetCode() == K_RPC_PEER_DEAD && IsBrpcServerApplicationError(rc)) {
+            return rc;
+        }
+        if (++ordinaryFailures >= SET_ROUTE_MAX_ATTEMPTS ||
+            !HandleSetRouteFailure(rc, SetFailureStage::PUBLISH, route.worker, excludedWorkers)) {
             break;
         }
-        WorkerRedirectPb redirect;
-        HostPort candidate;
-        if (rc.GetCode() != K_SCALE_DOWN || !rc.HasExtra() || !redirect.ParseFromString(rc.GetExtra()) ||
-            !redirect.request_not_executed() || redirect.candidate_addresses_size() != 1 ||
-            candidate.ParseString(redirect.candidate_addresses(0)).IsError()) {
-            break;
-        }
-        RETURN_IF_NOT_OK(BuildSetRouteContext(candidate, route));
+        RETURN_IF_NOT_OK(SelectSetRoute(key, excludedWorkers, route));
     }
     return rc;
 }

@@ -51,9 +51,9 @@ Status RebalanceCandidateProvider::TryGetObjectSize(const std::string &objectKey
         entry->RUnlock();
         RETURN_STATUS(K_NOT_FOUND, "Object entry is null");
     }
-    if (!object->stateInfo.IsPrimaryCopy()) {
+    if (!object->stateInfo.IsPrimaryCopy() || object->IsAppend()) {
         entry->RUnlock();
-        RETURN_STATUS(K_NOT_FOUND, "Skip non-primary copy");
+        RETURN_STATUS(K_NOT_FOUND, "Skip non-primary or Append object");
     }
     if (object->stateInfo.IsCacheInvalid() || object->stateInfo.IsIncomplete() || object->stateInfo.IsNeedToDelete()
         || object->IsInvalid()) {

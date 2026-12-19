@@ -242,6 +242,7 @@ ds_cc_library(
     deps = [
         "//src/datasystem/common/iam:common_iam",
         "//src/datasystem/common/log:common_log",
+        "//src/datasystem/common/object_cache:object_base",
         "//src/datasystem/common/parallel:common_parallel",
         "//src/datasystem/common/util:format",
         "//src/datasystem/common/util:net_util",

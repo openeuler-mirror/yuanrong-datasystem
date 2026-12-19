@@ -20,13 +20,18 @@
 #ifndef DATASYSTEM_WORKER_OBJECT_CACHE_SERVICE_WORKER_OC_SERVICE_APPEND_IMPL_H
 #define DATASYSTEM_WORKER_OBJECT_CACHE_SERVICE_WORKER_OC_SERVICE_APPEND_IMPL_H
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "datasystem/cluster/executor/topology_phase_callbacks.h"
+#include "datasystem/cluster/membership/membership_endpoint_view.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
 #include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/rdma/urma_late_completion_observer.h"
@@ -38,16 +43,29 @@
 #include "datasystem/worker/object_cache/object_kv.h"
 #include "datasystem/worker/object_cache/worker_oc_eviction_manager.h"
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
+#include "datasystem/worker/object_cache/worker_worker_oc_api.h"
 
 namespace datasystem {
 struct UrmaWriteFailure;
 class UrmaSendLaneLease;
 
 namespace object_cache {
+
 class WorkerOcServiceAppendImpl : public WorkerOcServiceCrudCommonApi {
 public:
     WorkerOcServiceAppendImpl(WorkerOcServiceCrudParam &param, const HostPort &localAddress);
     ~WorkerOcServiceAppendImpl() = default;
+
+    Status Migrate(const std::vector<std::string> &keys, WorkerRemoteWorkerOCApi &target, bool useUb,
+                   NotifyRemoteGetRspPb &rsp, std::chrono::steady_clock::time_point deadline,
+                   const cluster::CancellationToken &cancellation);
+    // Call without the entry lock. Both paths take the write lock when updating the local primary.
+    Status Activate(const std::string &key, SafeObjType &entry, uint64_t version, bool allowFirstWriter = false);
+    Status ResolveStaged(const std::string &key, SafeObjType &entry, bool draining = false);
+
+    void BeginScaleIn(const cluster::MembershipEndpointView &membership);
+    Status WaitForMigrationGrace(std::chrono::steady_clock::time_point deadline,
+                                 const cluster::CancellationToken &cancellation) const;
 
     // Reserve and export a suffix interval using the Create handler's shared allocation ID table.
     Status Create(const CreateReqPb &req, const std::string &tenantId, TbbCreatingAllocationTable &creating,
@@ -61,9 +79,10 @@ public:
         uint64_t dataSize = 0;
     };
 
-    // Read a primary under its object lock. Size-only reads leave snapshot empty.
-    static Status ReadLocalAppend(ObjectTable &objects, const std::string &key, LocalRead &read,
-                                  bool sizeOnly = false, bool tryOnly = false);
+    // A nonzero version must come from this request's directory lookup naming this Worker as primary.
+    Status ReadLocalSize(const std::string &key, LocalRead &read, bool tryOnly = false, uint64_t primaryVersion = 0);
+    // Takes over the caller's read lock and releases it on every exit.
+    Status ReadAppendAndUnlock(const std::string &key, SafeObjType &entry, LocalRead &read, bool sizeOnly = false);
     // The caller already holds the object lock.
     static Status ReadLocalAppendLocked(const std::string &key, SafeObjType &entry, LocalRead &read,
                                         bool sizeOnly = false);
@@ -75,12 +94,11 @@ public:
                             const std::optional<UrmaLateCompletionContext> &lateCompletionContext,
                             const std::shared_ptr<UrmaSendLaneLease> &lane = nullptr);
     // Use a local readable Append primary when present and return the keys needing directory lookup.
-    static std::vector<std::string> CollectLocalSizes(ObjectTable &objects, const std::vector<std::string> &keys,
-                                                      std::unordered_map<std::string, uint64_t> &sizes);
+    std::vector<std::string> CollectLocalSizes(const std::vector<std::string> &keys,
+                                               std::unordered_map<std::string, uint64_t> &sizes);
     // Group exact Append length queries by DataWorker using the metadata already retrieved.
-    static Status QuerySizes(ObjectTable &objects, const HostPort &local,
-                             const std::vector<master::QueryMetaInfoPb> &queryMetas,
-                             std::unordered_map<std::string, uint64_t> &sizes);
+    Status QuerySizes(const std::vector<master::QueryMetaInfoPb> &queryMetas,
+                      std::unordered_map<std::string, uint64_t> &sizes);
     // Encode the TCP response or validate the UB read for this pinned snapshot.
     static Status PrepareRemoteRead(const GetObjEntryParams &params, const GetObjectRemoteReqPb &req,
                                     GetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &payload, bool useTcpFallback);
@@ -91,6 +109,22 @@ private:
                                        QueryObjectInfoReqPb &request,
                                        std::unordered_map<std::string, uint64_t> &sizes);
     using Clock = std::chrono::steady_clock;
+
+    using MigrationInfo = MigrateDataReqPb::ObjectInfoPb;
+    struct MigrationSource {
+        std::shared_ptr<SafeObjType> entry;
+        uint64_t localVersion = 0;
+        LocalRead read;  // Pins the published fragments until the TCP send returns.
+    };
+
+    Status PrepareSource(const std::string &key, MigrationSource &source, MigrationInfo &info, bool useUb,
+                         Clock::time_point deadline, const cluster::CancellationToken &cancellation);
+    Status FreezeForMigration(const std::string &key, SafeObjType &entry, Clock::time_point deadline,
+                              const cluster::CancellationToken &cancellation, MigrationInfo &info, LocalRead *read);
+    Status RetireSource(const std::string &key, SafeObjType &entry, uint64_t version);
+    Status CheckSource(const std::string &key, SafeObjType &entry, MigrationInfo &info);
+    static Status PushAppendBatch(WorkerRemoteWorkerOCApi &target, MigrateDataReqPb &req,
+                                  const std::vector<MigrationSource> &sources, NotifyRemoteGetRspPb &rsp);
 
     struct Reservation {
         std::shared_ptr<SafeObjType> entry;
@@ -142,14 +176,17 @@ private:
     // Refresh only this generation's TTL at Master.
     Status RefreshTtl(const std::string &key, uint64_t version, uint32_t ttl);
     // Publish the fragment in worker commit order and advance the logical length once.
-    Status CommitFragment(SafeObjType &entry, const std::string &objectKey, uint64_t offset, uint64_t size,
-                          uint64_t version, bool &published);
+    Status CommitFragment(SafeObjType &entry, const std::string &objectKey, uint64_t offset, const PublishReqPb &req,
+                          const Publication &pub, bool &published);
     // Refund or consume the interval belonging to the original block when Publish finishes.
     static void FinishReservation(const std::shared_ptr<SafeObjType> &entry, const std::shared_ptr<ShmUnit> &block,
                                   uint64_t offset, bool committed, bool directoryMayExist = false);
 
     const HostPort localAddress_;
     const std::string address_;
+    std::once_flag scaleInStart_;
+    Clock::time_point migrationReadyAt_;
+    std::atomic<const cluster::MembershipEndpointView *> scaleInMembership_{ nullptr };
 };
 }  // namespace object_cache
 }  // namespace datasystem

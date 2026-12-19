@@ -39,6 +39,7 @@
 #include "datasystem/common/l2cache/persistence_api.h"
 #include "datasystem/common/log/log_helper.h"
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/object_cache/object_bitmap.h"
 #include "datasystem/common/util/locks.h"
 #include "datasystem/common/log/trace.h"
@@ -108,7 +109,8 @@ static bool ShouldRemoveNoneL2Meta(const ObjectMeta &objectMeta, RemoveMetaReqPb
                                    size_t remainingLocationCount)
 {
     if (!objectMeta.IsNoneL2CacheEvict()) {
-        return false;
+        // An Append object cannot accept new suffixes after losing its only data location.
+        return objectMeta.meta.is_append() && remainingLocationCount == 0;
     }
     // EVICTION means the data is gone; NORMAL only removes one location.
     return cause == RemoveMetaReqPb::EVICTION || remainingLocationCount == 0;
@@ -1210,6 +1212,12 @@ Status OCMetadataManager::CreateAppendMeta(const CreateMetaReqPb &request, Creat
             }
         });
         bool redirect = request.redirect();
+        const auto *placement = placement_.load(std::memory_order_acquire);
+        bool finalOwner = false;
+        if (!found && redirect && placement != nullptr &&
+            placement->IsLocalBatchFinalOwner(key, finalOwner).IsOk() && finalOwner) {
+            redirect = false;
+        }
         RETURN_IF_NOT_OK(FillObjectRedirectResponse(response, key, redirect, found));
         RETURN_OK_IF_TRUE(redirect);
         if (found) {
@@ -2349,7 +2357,6 @@ void OCMetadataManager::NotifyDeleteAndClearMeta(DeleteObjectMediator &delMediat
         NotifyWorkerDelete(delMediator.GetSourceWorker(), sendAllDelObjs, false, isExpired, failedNotifyObjects);
     Raii removeIsDeletingObjs([&sendAllDelObjs, this]() {
         for (const auto &info : sendAllDelObjs) {
-            std::lock_guard<std::shared_mutex> l(isDeletingObjMutex_);
             isDeletingObjs_.erase(info.first);
         }
     });
@@ -2392,10 +2399,7 @@ void OCMetadataManager::GetAndClearAllUnKeepMetas(const std::unordered_set<std::
     finalDeadObjects.insert(finalDeadObjects.end(), objectKeys.begin(), objectKeys.end());
 
     for (const auto &deadId : finalDeadObjects) {
-        {
-            std::lock_guard<std::shared_mutex> lck(isDeletingObjMutex_);
-            isDeletingObjs_.emplace(deadId);
-        }
+        isDeletingObjs_.insert({ deadId, true });
         auto &replicas = sendAllReplicas[deadId];
         LOG_IF_ERROR(GetMetaInfoAndSetDeleting(deadId, replicas, delMediator), "Get meta info failed");
     }
@@ -2797,13 +2801,10 @@ Status OCMetadataManager::CheckAppendExpiry(const std::string &key, ObjectMetaPb
                                             std::optional<uint32_t> ttlSecond)
 {
     CHECK_FAIL_RETURN_STATUS(!ItemIsMigrating(key), K_TRY_AGAIN, "Append directory is moving");
-    {
-        std::shared_lock<std::shared_mutex> lock(isDeletingObjMutex_);
-        CHECK_FAIL_RETURN_STATUS(isDeletingObjs_.count(key) == 0, K_NOT_FOUND, "Append object is being deleted");
-    }
+    CHECK_FAIL_RETURN_STATUS(isDeletingObjs_.count(key) == 0, K_NOT_FOUND, "Append object is being deleted");
     RETURN_IF_NOT_OK(expiredObjectManager_->CheckAppendExpiry(key, meta.ttl_second() != 0, ttlSecond));
     if (ttlSecond.has_value()) {
-        meta.set_ttl_second(*ttlSecond);
+        meta.set_ttl_second(object_cache::AppendRecoveryTtl(meta.version(), *ttlSecond));
     }
     return Status::OK();
 }
@@ -3976,9 +3977,7 @@ Status OCMetadataManager::RemoveMetaByWorkerForKey(const std::string &objectKey,
     }
     (void)accessor->second.locations.erase(workerAddr);
     (void)objectStore_->RemoveObjectLocation(objectKey, workerAddr);
-    // If the object type is NONE_L2_CACHE_EVICT and the only data location has been lost,
-    // just delete it because its reliability is already poor.
-    if (accessor->second.locations.empty() && accessor->second.IsNoneL2CacheEvict()) {
+    if (ShouldRemoveNoneL2Meta(accessor->second, RemoveMetaReqPb::NORMAL, accessor->second.locations.size())) {
         (void)objectStore_->RemoveMeta(objectKey);
         (void)metaShards_[shardIdx].table.erase(accessor);
         return Status::OK();
@@ -4436,6 +4435,10 @@ Status OCMetadataManager::SaveMigrationData(const MetaForMigrationPb &objMeta, c
     metaCache.value = static_cast<int64_t>(objMeta.value());
     auto persist = [&]() {
         RETURN_IF_NOT_OK(AddMigrationLocations(objMeta, metaCache.meta, metaCache, locationsToReconcile));
+        if (metaCache.meta.is_append()) {
+            metaCache.meta.clear_object_key();
+            return Status::OK();
+        }
         INJECT_POINT_NO_RETURN("OCMetadataManager.SaveOneMeta.before_save");
         std::string serializedStr;
         RETURN_IF_NOT_OK(objectStore_->CreateSerializedStringForMeta(objectKey, metaCache.meta, serializedStr));
@@ -4492,6 +4495,7 @@ Status OCMetadataManager::AddMigrationLocations(const MetaForMigrationPb &objMet
             return Status::OK();
         }
         RETURN_IF_NOT_OK(AddLocation(metaCache, location, ackState));
+        RETURN_OK_IF_TRUE(metaPb.is_append());
         return objectStore_->AddObjectLocation(objectKey, location, ackState == AckState::ACK ? "" : "0");
     };
     if (objMeta.new_locations_size() > 0) {
@@ -4535,12 +4539,9 @@ bool OCMetadataManager::SaveOneMeta(const MetaForMigrationPb &objMeta, Status &s
     }
     const std::string &objectKey = metaPb.object_key();
     // Skip saving metadata for keys being deleted to prevent re-creating metadata after Delete
-    {
-        std::shared_lock<std::shared_mutex> lck(isDeletingObjMutex_);
-        if (isDeletingObjs_.count(objectKey) > 0) {
-            LOG(INFO) << "Skip saving migration data for object being deleted: " << objectKey;
-            return false;
-        }
+    if (isDeletingObjs_.count(objectKey) > 0) {
+        LOG(INFO) << "Skip saving migration data for object being deleted: " << objectKey;
+        return false;
     }
     VLOG(1) << "receive migrate object meta:" << objectKey;
     std::vector<std::string> locationsToReconcile;
@@ -4700,13 +4701,10 @@ Status OCMetadataManager::FillMetadataForMigration(
 {
     {
         // Skip keys being deleted to prevent migration from re-creating metadata after Delete
-        {
-            std::shared_lock<std::shared_mutex> lck(isDeletingObjMutex_);
-            if (isDeletingObjs_.count(objectKey) > 0) {
-                LOG(INFO) << "Skip migrating object being deleted: " << objectKey;
-                RETURN_STATUS(StatusCode::K_TRY_AGAIN,
-                              FormatString("Object %s is being deleted, skip migration", objectKey));
-            }
+        if (isDeletingObjs_.count(objectKey) > 0) {
+            LOG(INFO) << "Skip migrating object being deleted: " << objectKey;
+            RETURN_STATUS(StatusCode::K_TRY_AGAIN,
+                          FormatString("Object %s is being deleted, skip migration", objectKey));
         }
         INJECT_POINT("check.expiredObject", [this, &objectKey, &meta] {
             uint32_t time = 0;
@@ -5000,6 +4998,7 @@ Status OCMetadataManager::ReplacePrimary(const ReplacePrimaryReqPb &req, Replace
         }
         ReplacePrimaryObject(req, info, rsp);
     }
+    INJECT_POINT_NO_RETURN("OCMetadataManager.ReplacePrimary.beforeReply");
     return Status::OK();
 }
 
@@ -5009,11 +5008,7 @@ void OCMetadataManager::ReplacePrimaryObject(const ReplacePrimaryReqPb &req,
 {
     const auto &objectKey = info.object_key();
     const uint64_t version = info.version();
-    bool isDeleting = false;
-    {
-        std::shared_lock<std::shared_mutex> lock(isDeletingObjMutex_);
-        isDeleting = isDeletingObjs_.count(objectKey) > 0;
-    }
+    const bool isDeleting = isDeletingObjs_.count(objectKey) > 0;
     TbbMetaTable::accessor accessor;
     const size_t shardIndex = GetShardIndex(objectKey);
     bthread::RWLockRdGuard lock(metaShards_[shardIndex].mutex);
@@ -5041,16 +5036,30 @@ void OCMetadataManager::ReplacePrimaryObject(const ReplacePrimaryReqPb &req,
         return;
     }
 
-    accessor->second.meta.set_primary_address(req.new_primary_addr());
-    accessor->second.locations[req.new_primary_addr()] = AckState::ACK;
+    CommitPrimaryChange(req, objectKey, accessor->second, rsp);
+}
+
+void OCMetadataManager::CommitPrimaryChange(const ReplacePrimaryReqPb &req, const std::string &objectKey,
+                                            ObjectMeta &current, ReplacePrimaryRspPb &rsp)
+{
+    const bool append = current.meta.is_append();
+    if (append && CheckAppendExpiry(objectKey, current.meta).IsError()) {
+        rsp.add_failed_ids(objectKey);
+        return;
+    }
+    current.locations[req.new_primary_addr()] = AckState::ACK;
+    current.meta.set_primary_address(req.new_primary_addr());
     if (req.remove_location()) {
-        accessor->second.locations.erase(req.origin_primary_addr());
+        current.locations.erase(req.origin_primary_addr());
     }
     rsp.add_success_ids(objectKey);
+    if (append) {
+        return;
+    }
     VLOG(1) << FormatString("[ObjectKey %s] Change primary copy from %s to %s", objectKey,
                             req.origin_primary_addr(), req.new_primary_addr());
     std::string serializedStr;
-    LOG_IF_ERROR(objectStore_->CreateSerializedStringForMeta(objectKey, accessor->second.meta, serializedStr),
+    LOG_IF_ERROR(objectStore_->CreateSerializedStringForMeta(objectKey, current.meta, serializedStr),
                  "serialize meta to rocksdb failed");
     LOG_IF_ERROR(objectStore_->CreateOrUpdateMeta(objectKey, serializedStr),
                  "Create meta to rocksdb failed");

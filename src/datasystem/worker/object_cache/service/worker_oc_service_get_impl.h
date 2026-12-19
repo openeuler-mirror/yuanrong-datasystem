@@ -18,6 +18,7 @@
 #define DATASYSTEM_OBJECT_CACHE_WORKER_SERVICE_GET_IMPL_H
 
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <optional>
 #include <shared_mutex>
@@ -33,10 +34,12 @@
 #include "datasystem/common/rpc/rpc_message.h"
 #include "datasystem/protos/object_posix.pb.h"
 #include "datasystem/protos/object_posix.service.rpc.pb.h"
+#include "datasystem/protos/worker_object.pb.h"
 #include "datasystem/worker/object_cache/cache_hit_info.h"
 #include "datasystem/worker/object_cache/async_update_location_manager.h"
 #include "datasystem/worker/object_cache/limiter/data_limiter.h"
 #include "datasystem/worker/object_cache/object_kv.h"
+#include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_crud_common_api.h"
 #include "datasystem/worker/object_cache/worker_request_manager.h"
 #include "datasystem/worker/object_cache/worker_worker_transport_api.h"
@@ -59,6 +62,11 @@ public:
 
     ~WorkerOcServiceGetImpl();
 
+    void SetAppendService(WorkerOcServiceAppendImpl &service)
+    {
+        appendService_ = &service;
+    }
+
     /**
      * @brief Deal with the request for object data from client.
      * @param[in] serverApi The WriterReader in server side which holds unary rpc socket.
@@ -80,7 +88,7 @@ public:
     }
 
     /**
-     * @brief Acquire a resident local object for a side-effect-free direct read.
+     * @brief Acquire a local read snapshot, resolving a staged Append against the directory if needed.
      * @param[in] objectKey Object key to look up.
      * @param[out] params Resident object snapshot, or null when the object is not locally readable.
      * @param[in] allowAppend Whether to read a local Append snapshot.
@@ -227,6 +235,16 @@ public:
      */
     Status NotifyRemoteGet(const NotifyRemoteGetReqPb &req, QueryMetaMap queryMetas, NotifyRemoteGetRspPb &rsp);
 
+    struct LockedEntity {
+        std::shared_ptr<SafeObjType> safeObj;
+        bool insert;
+    };
+
+    static constexpr int MIGRATION_GET_BATCH_SIZE = 32;
+    using StagedReads = std::vector<std::pair<ReadKey, LockedEntity>>;
+    Status PullAppendBatch(const std::string &source, StagedReads &staged,
+                           std::unordered_set<std::string> &failed, NotifyRemoteGetRspPb &notify, bool &oom);
+
     /**
      * @brief Exchange worker transport metadata and run the dedicated one-byte UB recovery probe.
      * @param[in] peerAddr Remote worker address.
@@ -255,11 +273,6 @@ private:
         uint64_t commUs = 0;
     };
 
-    struct LockedEntity {
-        std::shared_ptr<SafeObjType> safeObj;
-        bool insert;
-    };
-
     Status PrepareRemoteGetEntry(const ReadKey &key, const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry,
                                  std::shared_ptr<SafeObjType> &staged);
     Status CommitSpillRefill(const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry, SafeObjType &staged);
@@ -269,6 +282,9 @@ private:
         LockedEntity *entry = nullptr;
         master::QueryMetaInfoPb *queryMeta = nullptr;
     };
+
+    Status FinishAppendPull(const std::list<GetObjectInfo> &infos, const BatchGetObjectRemoteRspPb &rsp,
+                            std::vector<RpcMessage> &payloads, std::unordered_set<std::string> &failed, bool &oom);
 
     // The object is write-locked for this scope. Never leave an SDK's source reference on the entry after the snapshot.
     struct ForwardedHixlRead {
@@ -792,31 +808,10 @@ private:
                                               std::unordered_set<std::string> &failedIds);
     static void UpdateLastBatchError(const Status &status, Status &lastError);
 
-    /**
-     * @brief Helper function to send batch get request to remote worker and dump the payload into shm.
-     * @param[in] address The remote worker address.
-     * @param[in] metas The batched object meta info contains remote address and data size.
-     * @param[in] readKeys The read key info, contain offset, size, objKey.
-     * @param[in] request Get request instance.
-     * @param[in] lockedEntries Object lock entries.
-     * @param[out] successIds Succeeded get object keys.
-     * @param[out] needRetryIds Need retry get id list.
-     * @param[out] failedIds Failed get object keys.
-     * @param[out] failedMetas Failed get object metas.
-     * @return Status of the call.
-     */
-    // countHit records hit_info counters on success; false only for NotifyRemoteGet migration pulls.
-    Status BatchGetObjectFromRemoteWorker(const std::string &address, std::list<GetObjectInfo> &infos,
-                                          const std::shared_ptr<GetRequest> &request, BatchGetObjectOutput output,
-                                          bool countHit = true);
-
     struct BatchGetRemoteRequestContext {
         const std::string &address;
         std::list<GetObjectInfo> &infos;
         const std::shared_ptr<GetRequest> &request;
-        std::vector<std::string> &successIds;
-        std::vector<ReadKey> &needRetryIds;
-        std::unordered_set<std::string> &failedIds;
         PerfPoint &point;
         HostPort &hostAddr;
         Status &checkConnectStatus;
@@ -824,11 +819,14 @@ private:
         bool &useFastTransport;
     };
 
-    /**
-     * @brief Validate one remote batch and construct its RPC request.
-     * @param[in,out] context Synchronous view of the request inputs and outputs.
-     * @return K_OK on success; the validation or construction error otherwise.
-     */
+    template <typename BuildRequest>
+    Status BatchGetObjectFromRemoteWorker(BatchGetRemoteRequestContext &batch, uint64_t rpcSlowerThanUs,
+                                          BatchGetObjectRemoteRspPb &rspPb, std::vector<RpcMessage> &payloads,
+                                          BuildRequest build);
+
+    void ReportBatchGetOutcome(const std::string &address, const Status &rc, const BatchGetObjectRemoteRspPb &rspPb,
+                               std::optional<ProviderUbFailureDetailPb> *detail) const;
+
     Status PrepareBatchGetRemoteRequest(BatchGetRemoteRequestContext context);
 
     /**
@@ -864,21 +862,11 @@ private:
     void DelayReleaseBatchRemoteGetShmUnits(const BatchGetObjectRemoteReqPb &reqPb,
                                             std::list<GetObjectInfo> &infos, const Status &reason);
 
-    /**
-     * @brief Helper function to construct batch get request.
-     * @param[in] address The remote worker address.
-     * @param[in] metas The batched object meta info contains remote address and data size and oject lock entries.
-     * @param[in] request Get request instance.
-     * @param[out] successIds Succeeded get object keys.
-     * @param[out] needRetryIds Need retry get id list.
-     * @param[out] failedIds Failed get object keys.
-     * @param[out] reqPb The request to initialize and construct.
-     * @return Status of the call.
-     */
-    Status ConstructBatchGetRequest(const std::string &address, std::list<GetObjectInfo> &metas,
-                                    const std::shared_ptr<GetRequest> &request, std::vector<std::string> &successIds,
-                                    std::vector<ReadKey> &needRetryIds, std::unordered_set<std::string> &failedIds,
-                                    BatchGetObjectRemoteReqPb &reqPb, bool useFastTransport);
+    Status ConstructBatchGetRequest(BatchGetRemoteRequestContext &batch, const BatchGetObjectOutput &output);
+    Status ConstructAppendPullRequest(BatchGetRemoteRequestContext &batch, std::unordered_set<std::string> &failed,
+                                      bool &oom);
+    Status AddBatchGetRequest(BatchGetRemoteRequestContext &batch, const GetObjectInfo &info,
+                              const std::shared_ptr<ShmOwner> &owner, bool &shmUnitAllocated);
 
     /**
      * @brief Helper function to process the sub response from batched response.
@@ -1222,6 +1210,7 @@ private:
     std::shared_ptr<const worker::RequestAuthenticator> requestAuthenticator_{ nullptr };
 
     HostPort localAddress_;
+    WorkerOcServiceAppendImpl *appendService_{ nullptr };
 
     std::shared_ptr<MigrateDataRateController> rateController_;
 

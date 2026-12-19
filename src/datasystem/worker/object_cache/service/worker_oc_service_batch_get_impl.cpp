@@ -159,10 +159,10 @@ void WorkerOcServiceGetImpl::DelayReleaseBatchRemoteGetShmUnits(const BatchGetOb
         requestedObjectKeys.emplace(request.object_key());
     }
     for (auto &info : infos) {
-        if (info.queryMeta == nullptr || info.entry == nullptr || info.entry->safeObj == nullptr) {
+        if (info.entry == nullptr || info.entry->safeObj == nullptr) {
             continue;
         }
-        const auto &objectKey = info.queryMeta->meta().object_key();
+        const auto &objectKey = info.readKey->objectKey;
         if (requestedObjectKeys.count(objectKey) > 0) {
             DelayReleaseRemoteGetShmUnit(*info.entry->safeObj, reason);
         }
@@ -835,14 +835,10 @@ Status WorkerOcServiceGetImpl::PrepareBatchGetRemoteRequest(BatchGetRemoteReques
     } else {
         RETURN_IF_NOT_OK(CheckRemoteReadAdmission(context.address, fallback, context.useFastTransport));
     }
-    RETURN_IF_NOT_OK(ConstructBatchGetRequest(context.address, context.infos, context.request, context.successIds,
-                                              context.needRetryIds, context.failedIds, context.reqPb,
-                                              context.useFastTransport));
-    VLOG(1) << AppendSrcDstForLog(FormatString("[Get] Remote pull, count: %d, path: %s", context.reqPb.requests_size(),
-                                               context.useFastTransport ? (IsUrmaEnabled() ? "UB" : "RDMA") : "TCP"),
-                                  localAddress_.ToString(), context.address);
-    INJECT_POINT("worker.remote_get_failed");
-    context.point.RecordAndReset(PerfKey::WORKER_BATCH_GET_CREATE_REMOTE_API);
+    std::string transportInstanceId;
+    if (context.useFastTransport && GetLocalTransportInstanceId(transportInstanceId).IsOk()) {
+        *context.reqPb.mutable_urma_instance_id() = transportInstanceId;
+    }
     return Status::OK();
 }
 
@@ -898,15 +894,52 @@ Status WorkerOcServiceGetImpl::SendBatchGetRemoteRequest(const std::string &addr
     return rc;
 }
 
-Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteWorker(const std::string &address,
+template <typename BuildRequest>
+Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteWorker(BatchGetRemoteRequestContext &batch,
+                                                              uint64_t rpcSlowerThanUs,
+                                                              BatchGetObjectRemoteRspPb &rspPb,
+                                                              std::vector<RpcMessage> &payloads, BuildRequest build)
+{
+    RETURN_IF_NOT_OK(PrepareBatchGetRemoteRequest(batch));
+    RETURN_IF_NOT_OK(build(batch));
+    VLOG(1) << AppendSrcDstForLog(FormatString("[Get] Remote pull, count: %d, path: %s", batch.reqPb.requests_size(),
+                                               batch.useFastTransport ? (IsUrmaEnabled() ? "UB" : "RDMA") : "TCP"),
+                                  localAddress_.ToString(), batch.address);
+    INJECT_POINT("worker.remote_get_failed");
+    batch.point.RecordAndReset(PerfKey::WORKER_BATCH_GET_CREATE_REMOTE_API);
+    auto rc = SendBatchGetRemoteRequest(batch.address, batch.hostAddr, batch.request, MIGRATE_DATA_TIMEOUT_MS,
+                                        rpcSlowerThanUs, batch.point, batch.reqPb, rspPb, payloads,
+                                        batch.useFastTransport);
+    DelayReleaseBatchRemoteGetShmUnits(batch.reqPb, batch.infos, rc);
+    return rc;
+}
+
+void WorkerOcServiceGetImpl::ReportBatchGetOutcome(const std::string &address, const Status &rc,
+                                                   const BatchGetObjectRemoteRspPb &rspPb,
+                                                   std::optional<ProviderUbFailureDetailPb> *detail) const
+{
+    if (rc.IsError()) {
+        ReportRemoteReadOutcome(address, rc, "batch_remote_get");
+    } else {
+        ReportRemoteReadOutcome(address, rspPb, "batch_remote_get_response");
+    }
+    if (detail && !detail->has_value()) {
+        for (const auto &response : rspPb.responses()) {
+            if (response.has_provider_ub_failure_detail()) {
+                *detail = response.provider_ub_failure_detail();
+                break;
+            }
+        }
+    }
+}
+
+Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteOnLock(const std::string &address,
                                                               std::list<GetObjectInfo> &infos,
                                                               const std::shared_ptr<GetRequest> &request,
                                                               BatchGetObjectOutput output, bool countHit)
 {
-    auto &successIds = output.successIds;
-    auto &needRetryIds = output.needRetryIds;
-    auto &failedIds = output.failedIds;
-    auto &failedMetas = output.failedMetas;
+    PerfPoint pull(PerfKey::WORKER_PULL_REMOTE_DATA);
+    auto &[successIds, needRetryIds, failedIds, failedMetas, detail] = output;
     const auto traceConfig = GetServerLatencyTraceConfig();
     successIds.reserve(successIds.size() + infos.size());
     needRetryIds.reserve(needRetryIds.size() + infos.size());
@@ -914,43 +947,24 @@ Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteWorker(const std::string 
     bool dataSizeChange;
     Status lastRc;
     Status checkConnectStatus;
+    auto build = [this, &output](auto &batch) { return ConstructBatchGetRequest(batch, output); };
     do {
         dataSizeChange = false;
         BatchGetObjectRemoteReqPb reqPb;
         BatchGetObjectRemoteRspPb rspPb;
         std::vector<RpcMessage> payloads;
-        if (!infos.empty()) {
-            reqPb.mutable_requests()->Reserve(static_cast<int>(infos.size()));
-        }
+        reqPb.mutable_requests()->Reserve(static_cast<int>(infos.size()));
         PerfPoint point(PerfKey::WORKER_BATCH_GET_CONSTRUCT_AND_SEND);
         bool useFastTransport = IsFastTransportEnabled();
         Status rc;
         {
             PerfPoint detailPoint(PerfKey::WORKER_BATCH_GET_CONSTRUCT_AND_SEND_PRE);
             HostPort hostAddr;
-            rc = PrepareBatchGetRemoteRequest({ address, infos, request, successIds, needRetryIds, failedIds,
-                                                detailPoint, hostAddr, checkConnectStatus, reqPb,
-                                                useFastTransport });
-            if (rc.IsOk()) {
-                rc = SendBatchGetRemoteRequest(address, hostAddr, request, MIGRATE_DATA_TIMEOUT_MS,
-                                               traceConfig.rpcSlowerThanUs, detailPoint, reqPb, rspPb, payloads,
-                                               useFastTransport);
-                DelayReleaseBatchRemoteGetShmUnits(reqPb, infos, rc);
-            }
+            BatchGetRemoteRequestContext batch{ address, infos, request, detailPoint, hostAddr, checkConnectStatus,
+                                                reqPb, useFastTransport };
+            rc = BatchGetObjectFromRemoteWorker(batch, traceConfig.rpcSlowerThanUs, rspPb, payloads, build);
         }
-        if (rc.IsError()) {
-            ReportRemoteReadOutcome(address, rc, "batch_remote_get");
-        } else {
-            ReportRemoteReadOutcome(address, rspPb, "batch_remote_get_response");
-        }
-        if (output.ubFailureDetail != nullptr && !output.ubFailureDetail->has_value()) {
-            for (const auto &response : rspPb.responses()) {
-                if (response.has_provider_ub_failure_detail()) {
-                    *output.ubFailureDetail = response.provider_ub_failure_detail();
-                    break;
-                }
-            }
-        }
+        ReportBatchGetOutcome(address, rc, rspPb, detail);
         point.Record();
         point.RecordAndReset(PerfKey::WORKER_BATCH_GET_HANDLE_RESPONSE);
         lastRc = ProcessBatchResponse(address, checkConnectStatus, infos, request, rc, rspPb, payloads, successIds,
@@ -959,14 +973,42 @@ Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteWorker(const std::string 
     return lastRc;
 }
 
-Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteOnLock(const std::string &address,
-                                                              std::list<GetObjectInfo> &infos,
-                                                              const std::shared_ptr<GetRequest> &request,
-                                                              BatchGetObjectOutput output, bool countHit)
+Status WorkerOcServiceGetImpl::PullAppendBatch(const std::string &source, StagedReads &staged,
+                                               std::unordered_set<std::string> &failed, NotifyRemoteGetRspPb &notify,
+                                               bool &oom)
 {
-    PerfPoint point(PerfKey::WORKER_PULL_REMOTE_DATA);
-    // Construct and send request for batch remote get.
-    return BatchGetObjectFromRemoteWorker(address, infos, request, output, countHit);
+    // The synchronous pull borrows the request keys and the entries in staged.
+    std::list<GetObjectInfo> infos;
+    for (auto &[readKey, entry] : staged) {
+        infos.push_back({ &readKey, &entry });
+    }
+    const std::shared_ptr<GetRequest> request;
+    BatchGetObjectRemoteReqPb reqPb;
+    BatchGetObjectRemoteRspPb rspPb;
+    std::vector<RpcMessage> payloads;
+    reqPb.mutable_requests()->Reserve(static_cast<int>(infos.size()));
+    const auto traceConfig = GetServerLatencyTraceConfig();
+    PerfPoint point(PerfKey::WORKER_BATCH_GET_CONSTRUCT_AND_SEND);
+    Status rc;
+    {
+        PerfPoint detailPoint(PerfKey::WORKER_BATCH_GET_CONSTRUCT_AND_SEND_PRE);
+        HostPort hostAddr;
+        Status checkConnectStatus;
+        bool useFastTransport = IsUrmaEnabled();
+        BatchGetRemoteRequestContext batch{ source, infos, request, detailPoint, hostAddr, checkConnectStatus,
+                                            reqPb, useFastTransport };
+        auto build = [this, &failed, &oom](auto &ctx) { return ConstructAppendPullRequest(ctx, failed, oom); };
+        rc = BatchGetObjectFromRemoteWorker(batch, traceConfig.rpcSlowerThanUs, rspPb, payloads, build);
+    }
+    std::optional<ProviderUbFailureDetailPb> detail;
+    ReportBatchGetOutcome(source, rc, rspPb, &detail);
+    point.Record();
+    point.RecordAndReset(PerfKey::WORKER_BATCH_GET_HANDLE_RESPONSE);
+    if (detail && !notify.has_provider_ub_failure_detail()) {
+        *notify.mutable_provider_ub_failure_detail() = std::move(*detail);
+    }
+    RETURN_IF_NOT_OK(rc);
+    return FinishAppendPull(infos, rspPb, payloads, failed, oom);
 }
 
 Status WorkerOcServiceGetImpl::AggregateAllocateHelper(std::list<GetObjectInfo> &infos,

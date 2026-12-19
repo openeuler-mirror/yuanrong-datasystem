@@ -96,6 +96,93 @@ MigrateDataHandler::MigrateResult MigrateDataHandler::MigrateDataToRemote()
     return ConstructResult(lastRc_);
 }
 
+MigrateDataHandler::MigrateResult MigrateDataHandler::MigrateAppends(const AppendHandoff &handoff)
+{
+    std::vector<std::string> keys(needMigrateDataIds_.begin(), needMigrateDataIds_.end());
+    auto rc = PrepareRemoteMigration(keys);
+    if (rc.IsError()) {
+        return ConstructResult(rc);
+    }
+    std::vector<std::string> batch;
+    for (auto it = keys.begin(); it != keys.end(); ++it) {
+        if (!batch.empty() && IsFull()) {
+            if (!SendAppendBatch(batch, handoff)) {
+                failedIds_.insert(it, keys.end());
+                return ConstructResult(lastRc_);
+            }
+            batch.clear();
+        }
+        const bool stopping = stoppingPtr_ && stoppingPtr_->load(std::memory_order_acquire);
+        if (stopping || IsRemoteLackResources()) {
+            failedIds_.insert(batch.begin(), batch.end());
+            failedIds_.insert(it, keys.end());
+            return ConstructResult(stopping ? Status(K_NOT_READY, "Append migration cancelled") :
+                                              Status(K_NO_SPACE, "Append target has no remaining memory"));
+        }
+        std::shared_ptr<SafeObjType> entry;
+        rc = objectTable_->Get(*it, entry);
+        if (rc.GetCode() == K_NOT_FOUND) {
+            continue;
+        }
+        if (rc.IsError() || entry->TryRLock().IsError()) {
+            failedIds_.insert(*it);
+            lastRc_ = Status(K_TRY_AGAIN, "Append source is busy");
+            continue;
+        }
+        currBatchSize_ += (*entry)->GetDataSize();
+        entry->RUnlock();
+        ++currBatchCount_;
+        batch.push_back(*it);
+    }
+    if (!batch.empty()) {
+        (void)SendAppendBatch(batch, handoff);
+    }
+    if (!failedIds_.empty() && lastRc_.IsOk()) {
+        lastRc_ = Status(K_TRY_AGAIN, "Some Append handoffs are pending");
+    }
+    return ConstructResult(lastRc_);
+}
+
+bool MigrateDataHandler::SendAppendBatch(const std::vector<std::string> &keys, const AppendHandoff &handoff)
+{
+    Raii clear([this] { Clear(); });
+    if (!PrepareTransportSend()) {
+        failedIds_.insert(keys.begin(), keys.end());
+        return false;
+    }
+    NotifyRemoteGetRspPb rsp;
+    auto rc = handoff(keys, *remoteApi_, ShouldUseFastTransport(), rsp);
+    if (rsp.has_ub_health_summary()) {
+        CaptureRemoteUbHealth(rsp.ub_health_summary());
+    }
+    if (rsp.has_provider_ub_failure_detail()) {
+        ubFailureDetail_ = rsp.provider_ub_failure_detail();
+    }
+    if (rc.IsError()) {
+        if (rc.GetCode() == K_OUT_OF_MEMORY || rc.GetCode() == K_NO_SPACE) {
+            lastRemainBytes_ = 0;
+        }
+        lastRc_ = rc;
+        failedIds_.insert(keys.begin(), keys.end());
+        return false;
+    }
+    failedIds_.insert(rsp.failed_object_keys().begin(), rsp.failed_object_keys().end());
+    size_t completed = 0;
+    for (const auto &key : keys) {
+        if (failedIds_.count(key) == 0) {
+            successIds_.insert(key);
+            ++completed;
+        }
+    }
+    if (progress_) {
+        progress_->Deal(completed);
+    }
+    if (rsp.remain_bytes() != UINT64_MAX) {
+        UpdateBatchFeedback(rsp.remain_bytes(), rsp.limit_rate(), false);
+    }
+    return true;
+}
+
 Status MigrateDataHandler::MigrateDataInBatches(std::vector<std::string> &needMigrateDataIds)
 {
     RETURN_OK_IF_TRUE(needMigrateDataIds.empty());
@@ -282,6 +369,22 @@ void MigrateDataHandler::AdjustMaxBatchSize(uint64_t size)
     maxBatchSize_ = std::min<uint64_t>(maxBatchSize_, size);
 }
 
+void MigrateDataHandler::UpdateBatchFeedback(uint64_t remainBytes, uint64_t rate, bool probeIfBusy)
+{
+    if (remainBytes != UINT64_MAX) {
+        AdjustMaxBatchSize(remainBytes);
+        lastRemainBytes_ = remainBytes;
+    }
+    if (!probeIfBusy && rate == 0) {
+        // PrepareTransportSend probes a busy target only if there is another Append batch.
+        selfHealAttempted_ = false;
+        limiter_.UpdateRate(0);
+        return;
+    }
+    Status rateStatus = TryUpdateRate(rate);
+    LOG_IF_ERROR(rateStatus, FormatString("[Migrate Data] Rate update failed for %s", remoteApi_->Address()));
+}
+
 bool MigrateDataHandler::IsRemoteLackResources() const
 {
     constexpr uint64_t minRemianBytes = 1024ul * 1024ul;
@@ -300,6 +403,10 @@ Status MigrateDataHandler::AddObjectDataLocked(const ObjectKV &objectKV)
 {
     const auto &objectKey = objectKV.GetObjKey();
     const auto &entry = objectKV.GetObjEntry();
+    if (entry->IsAppend()) {
+        skipIds_.emplace(objectKey);
+        return Status::OK();
+    }
     if (entry->stateInfo.IsCacheInvalid() || entry->IsInvalid()) {
         (void)skipIds_.emplace(objectKey);
         return Status::OK();
@@ -571,15 +678,10 @@ void MigrateDataHandler::HandleMigrationTransportResponse(const Status &status, 
         lastRc_ = status;
         return;
     }
-    AdjustMaxBatchSize(response.remainBytes);
-    if (response.remainBytes != UINT64_MAX) {
-        lastRemainBytes_ = response.remainBytes;
-    }
     successIds_.insert(response.successKeys.begin(), response.successKeys.end());
     failedIds_.insert(response.failedKeys.begin(), response.failedKeys.end());
     skipIds_.insert(response.skipKeys.begin(), response.skipKeys.end());
-    Status rateStatus = TryUpdateRate(response.limitRate);
-    LOG_IF_ERROR(rateStatus, FormatString("[Migrate Data] Rate update failed for %s", remoteApi_->Address()));
+    UpdateBatchFeedback(response.remainBytes, response.limitRate, true);
     ReleaseResources(response.successKeys, response.expiredKeys);
 }
 

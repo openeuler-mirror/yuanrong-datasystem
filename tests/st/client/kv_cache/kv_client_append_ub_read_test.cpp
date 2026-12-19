@@ -567,8 +567,117 @@ protected:
         }
         return {};
     }
-
 };
+
+class KVClientAppendShmUbTopologyTest : public KVClientAppendUbTopologyTest {
+protected:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientAppendUbTopologyTest::SetClusterSetupOptions(opts);
+        opts.workerSpecifyGflagParams[0] =
+            "-ipc_through_shared_memory=true -host_id_env_name=" + std::string(HOST_ID_ENV);
+    }
+
+    void SetUp() override
+    {
+        ASSERT_EQ(setenv(HOST_ID_ENV, "append-source", 1), 0);
+        KVClientAppendUbTopologyTest::SetUp();
+    }
+
+    void TearDown() override
+    {
+        KVClientAppendUbTopologyTest::TearDown();
+        (void)unsetenv(HOST_ID_ENV);
+    }
+
+private:
+    static constexpr char HOST_ID_ENV[] = "DS_APPEND_SCALE_IN_HOST_ID";
+};
+
+TEST_F(KVClientAppendShmUbTopologyTest, LEVEL1_ScaleInFallsBackToUbOnBoundWorker)
+{
+    constexpr uint32_t source = 0;
+    constexpr uint32_t target = 1;
+    constexpr char draining[] = "worker.RestoreScaleIn.beforeCheckAsyncTasksThreadCreation";
+    const auto key = KeyOwnedBy(source);
+    ASSERT_FALSE(key.empty());
+    const auto fresh = KeyOwnedBy(source);
+    ASSERT_FALSE(fresh.empty());
+    ASSERT_NE(key, fresh);
+    std::unique_ptr<KVClient> writer;
+    ASSERT_NO_FATAL_FAILURE(NewClient(writer, "64", REQUEST_TIMEOUT_MS, source));
+    DS_ASSERT_OK(writer->Append(key, "A", {}));
+    ASSERT_EQ(AccessTransportTracker::ToString(), "SHM");
+
+    // Hold the source after SHM admission closes and before it publishes EXITING or starts migration.
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, source, draining, "1*pause()"));
+    {
+        Raii resume([&] { (void)cluster_->ClearInjectAction(WORKER, source, draining); });
+        VoluntaryScaleDownInject(source);
+        DS_ASSERT_OK(AwaitCount(draining));
+        DS_ASSERT_OK(writer->Append(key, "B", {}));
+        ASSERT_EQ(AccessTransportTracker::ToString(), "UB");
+        DS_ASSERT_OK(writer->Append(key, "C", {}));
+        ASSERT_EQ(AccessTransportTracker::ToString(), "UB");
+
+        // Count only the new key. It must reach the draining source before the target creates it.
+        constexpr char create[] = "worker.Create.begin";
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, source, create, "call()"));
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, target, create, "call()"));
+        DS_ASSERT_OK(writer->Append(fresh, "X", {}));
+        ExpectCount(create, 1, source);
+        ExpectCount(create, 1, target);
+    }
+    writer.reset();
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(1, 25));
+    std::unique_ptr<KVClient> reader;
+    ASSERT_NO_FATAL_FAILURE(NewClient(reader, "64", REQUEST_TIMEOUT_MS, target));
+    ASSERT_NO_FATAL_FAILURE(ExpectUbValue(*reader, key, "ABC"));
+    ASSERT_NO_FATAL_FAILURE(ExpectUbValue(*reader, fresh, "X"));
+}
+
+TEST_F(KVClientAppendUbTopologyTest, LEVEL1_ScaleInPullsAppendByUbWithTcpFallback)
+{
+    constexpr uint32_t source = 0;
+    constexpr uint32_t target = 1;
+    constexpr size_t objectCount = 33;
+    constexpr size_t fallbackCount = 2;
+    constexpr char notify[] = "WorkerOCServiceImpl.NotifyRemoteGet.afterAdmission";
+    constexpr char pull[] = "worker.before_GetObjectFromRemoteWorkerAndDump";
+    constexpr char ub[] = "worker.Append.pulledByUb";
+    constexpr char tcp[] = "worker.Append.pulledByTcp";
+    std::vector<std::string> keys;
+    std::unique_ptr<KVClient> writer;
+    ASSERT_NO_FATAL_FAILURE(NewClient(writer, "64", REQUEST_TIMEOUT_MS, source));
+    for (size_t i = 0; i < objectCount; ++i) {
+        const auto key = KeyOwnedBy(source);
+        ASSERT_FALSE(key.empty());
+        keys.push_back(key);
+        DS_ASSERT_OK(writer->Append(key, "AB", {}));
+        DS_ASSERT_OK(writer->Append(key, std::to_string(i), {}));
+    }
+    writer.reset();
+    for (const auto *point : { notify, pull, ub, tcp }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, target, point, "call()"));
+    }
+    const auto failTwoWrites = std::to_string(fallbackCount) + "*return()";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, source, GATHER_WRITE_ERROR, failTwoWrites));
+    VoluntaryScaleDownInject(source);
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(1, 25));
+    ExpectCount(notify, 1, target);
+    ExpectCount(pull, 2, target);
+    ExpectCount(ub, objectCount - fallbackCount, target);
+    ExpectCount(tcp, fallbackCount, target);
+
+    std::unique_ptr<KVClient> reader;
+    ASSERT_NO_FATAL_FAILURE(NewClient(reader, "64", REQUEST_TIMEOUT_MS, target));
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto value = "AB" + std::to_string(i);
+        ASSERT_NO_FATAL_FAILURE(ExpectUbValue(*reader, keys[i], value));
+        DS_ASSERT_OK(reader->Append(keys[i], "EF", {}));
+        ASSERT_NO_FATAL_FAILURE(ExpectUbValue(*reader, keys[i], value + "EF"));
+    }
+}
 
 TEST_F(KVClientAppendUbTopologyTest, LEVEL1_RemoteUbReadUsesSizeReportedByQag)
 {

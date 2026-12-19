@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -238,12 +238,12 @@ protected:
         }, WAIT_SEC, K_OK));
     }
 
-    Status AwaitWorkerPoint(uint32_t worker, const char *point)
+    Status AwaitWorkerPoint(uint32_t worker, const char *point, uint64_t expected = 1)
     {
         return cluster_->WaitForExpectedResult([&] {
             uint64_t count = 0;
             RETURN_IF_NOT_OK(cluster_->GetInjectActionExecuteCount(WORKER, worker, point, count));
-            return count == 0 ? Status(K_TRY_AGAIN, point) : Status::OK();
+            return count < expected ? Status(K_TRY_AGAIN, point) : Status::OK();
         }, WAIT_SEC, K_OK);
     }
 
@@ -251,16 +251,52 @@ protected:
     {
         ScopedRequestContext scope;
         GetRequestContext()->reqTimeoutDuration.Init(RPC_TIMEOUT_MS);
-        worker::WorkerRemoteMasterOCApi api(workers_[owner], workers_[owner]);
+        HostPort address;
+        RETURN_IF_NOT_OK(cluster_->GetWorkerAddr(owner, address));
+        worker::WorkerRemoteMasterOCApi api(address, address);
         RETURN_IF_NOT_OK(api.Init());
         master::PureQueryMetaReqPb request;
-        request.set_address(workers_[owner].ToString());
+        request.set_address(address.ToString());
         request.add_object_keys(key);
         master::PureQueryMetaRspPb response;
         RETURN_IF_NOT_OK(api.PureQueryMeta(request, response));
         CHECK_FAIL_RETURN_STATUS(response.query_metas_size() == 1, K_NOT_FOUND, "Append directory missing");
         meta = response.query_metas(0).meta();
         return Status::OK();
+    }
+
+    void PrepareAppendForRecovery(const ShmPeer &source, uint32_t initialTtl, uint32_t updatedTtl,
+                                  ObjectMetaPb &original)
+    {
+        const auto key = FindKeyOwnedBy(TARGET_WORKER);
+        ASSERT_FALSE(key.empty());
+        AppendParam param;
+        param.ttlSecond = initialTtl;
+        AppendReservation first;
+        DS_ASSERT_OK(ReserveAndUpload(source, key, "AB", param, first));
+        DS_ASSERT_OK(Publish(source, key, "AB", first, param));
+        DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, original));
+        ASSERT_TRUE(original.is_append());
+        ASSERT_NE(original.version(), 0u);
+        ASSERT_EQ(original.primary_address(), workers_[SOURCE_WORKER].ToString());
+        ASSERT_EQ(original.ttl_second(), initialTtl);
+
+        AppendReservation second;
+        param.isUpdateTtl = updatedTtl != initialTtl;
+        param.ttlSecond = updatedTtl;
+        DS_ASSERT_OK(ReserveAndUpload(source, key, "CD", param, second));
+        DS_ASSERT_OK(Publish(source, key, "CD", second, param));
+        if (param.isUpdateTtl) {
+            ObjectMetaPb refreshed;
+            DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, refreshed));
+            ASSERT_EQ(refreshed.version(), original.version());
+            if (updatedTtl == 0) {
+                ASSERT_EQ(refreshed.ttl_second(), 0U);
+            } else {
+                ASSERT_GE(refreshed.ttl_second(), updatedTtl);
+            }
+            original.set_ttl_second(updatedTtl);
+        }
     }
 
     Status CheckExactSize(const ShmPeer &peer, const std::string &key, uint64_t expected)
@@ -383,6 +419,54 @@ protected:
         std::string value;
         DS_ASSERT_OK(contender->Get(key, value));
         EXPECT_EQ(value, ambiguous ? "A" : "AB");
+    }
+
+    void PrepareAppendBatch(const std::string &key, const std::string &second)
+    {
+        ShmPeer source;
+        ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, source));
+        AppendParam param;
+        param.initialCapacityBytes = 8;
+        param.maxTotalSizeBytes = 8;
+        param.ttlSecond = 60;
+        param.isUpdateTtl = true;
+        AppendReservation first;
+        AppendReservation gap;
+        AppendReservation earlier;
+        AppendReservation later;
+        DS_ASSERT_OK(ReserveAndUpload(source, key, "AB", param, first));
+        DS_ASSERT_OK(Publish(source, key, "AB", first, param));
+        {
+            ScopedRequestContext scope;
+            ApiDeadlineGuard deadline(RPC_TIMEOUT_MS);
+            constexpr int gapTimeoutMs = 500;
+            DS_ASSERT_OK(ReserveSuffix(*source.rpc, source.context, key, 2, param, gapTimeoutMs, gap));
+        }
+        DS_ASSERT_OK(ReserveAndUpload(source, key, "CD", param, earlier));
+        DS_ASSERT_OK(ReserveAndUpload(source, key, "EF", param, later));
+        DS_ASSERT_OK(Publish(source, key, "EF", later, param));
+        DS_ASSERT_OK(Publish(source, key, "CD", earlier, param));
+        DS_ASSERT_OK(AppendSuffixes(source, second, { "1", "234" }));
+        source.connection->Teardown();
+    }
+
+    void CheckCompactedAppend(const std::string &key, const ObjectMetaPb &original)
+    {
+        ObjectMetaPb migrated;
+        DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, migrated));
+        EXPECT_EQ(migrated.version(), original.version());
+        EXPECT_EQ(migrated.primary_address(), workers_[TARGET_WORKER].ToString());
+        EXPECT_EQ(migrated.data_size(), original.data_size());
+        EXPECT_EQ(migrated.ttl_second(), original.ttl_second());
+        ShmPeer target;
+        ASSERT_NO_FATAL_FAILURE(InitPeer(TARGET_WORKER, target));
+        QueryAndGetRspPb response;
+        DS_ASSERT_OK(ReadLocations(target, key, response));
+        ASSERT_EQ(response.results_size(), 1);
+        const auto &info = response.results(0).data_result().shm_info();
+        ASSERT_EQ(info.append_record_size(), 1);
+        EXPECT_EQ(info.append_record(0).offset(), 0u);
+        EXPECT_EQ(info.append_record(0).data_size(), 6u);
     }
 
     HostPort workers_[2];
@@ -529,6 +613,285 @@ TEST_F(AppendSyncDeleteTest, LEVEL1_ClaimedOldPublishCannotRefreshRecreatedAppen
     DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, meta));
     EXPECT_EQ(meta.version(), replacementVersion);
     EXPECT_EQ(meta.ttl_second(), 0U);
+}
+
+TEST_F(AppendTopologyTest, LEVEL1_MetadataOwnerRestartRebuildsAppendDirectory)
+{
+    constexpr char push[] = "WorkerRemote.PushMetadataToMaster";
+    constexpr uint32_t initialTtl = 120;
+    constexpr uint32_t refreshedTtl = 240;
+    const std::string expected = "ABCD";
+    ShmPeer source;
+    ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, source));
+    std::vector<ObjectMetaPb> originals;
+    ASSERT_NO_FATAL_FAILURE(PrepareAppendForRecovery(source, 0, 0, originals.emplace_back()));
+    ASSERT_NO_FATAL_FAILURE(PrepareAppendForRecovery(source, initialTtl, initialTtl, originals.emplace_back()));
+    ASSERT_NO_FATAL_FAILURE(PrepareAppendForRecovery(source, initialTtl, refreshedTtl, originals.emplace_back()));
+    ASSERT_NO_FATAL_FAILURE(PrepareAppendForRecovery(source, 0, refreshedTtl, originals.emplace_back()));
+    ASSERT_NO_FATAL_FAILURE(PrepareAppendForRecovery(source, initialTtl, 0, originals.emplace_back()));
+
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, push, "call()"));
+    Raii clear([&] { (void)cluster_->ClearInjectAction(WORKER, SOURCE_WORKER, push); });
+    DS_ASSERT_OK(cluster_->KillWorker(TARGET_WORKER));
+    DS_ASSERT_OK(cluster_->StartNode(WORKER, TARGET_WORKER, ""));
+    DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, TARGET_WORKER, WAIT_SEC));
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(2, WAIT_SEC));
+    DS_ASSERT_OK(AwaitWorkerPoint(SOURCE_WORKER, push));
+
+    std::unique_ptr<KVClient> reader;
+    ASSERT_NO_FATAL_FAILURE(InitRouted(TARGET_WORKER, reader));
+    for (const auto &original : originals) {
+        const auto &key = original.object_key();
+        SCOPED_TRACE(key);
+        ObjectMetaPb restored;
+        DS_ASSERT_OK(cluster_->WaitForExpectedResult([&] {
+            return ReadDirectory(TARGET_WORKER, key, restored);
+        }, WAIT_SEC, K_OK));
+        ASSERT_TRUE(restored.is_append());
+        EXPECT_EQ(restored.version(), original.version());
+        EXPECT_EQ(restored.primary_address(), original.primary_address());
+        EXPECT_EQ(restored.data_size(), expected.size());
+        if (original.ttl_second() == refreshedTtl) {
+            EXPECT_GE(restored.ttl_second(), refreshedTtl);
+        } else {
+            EXPECT_EQ(restored.ttl_second(), original.ttl_second());
+        }
+
+        std::string value;
+        DS_ASSERT_OK(reader->Get(key, value));
+        EXPECT_EQ(value, expected);
+        AppendParam renew;
+        renew.isUpdateTtl = true;
+        renew.ttlSecond = original.ttl_second();
+        DS_ASSERT_OK(reader->Append(key, "EF", renew));
+        DS_ASSERT_OK(reader->Get(key, value));
+        EXPECT_EQ(value, expected + "EF");
+    }
+}
+
+TEST_F(AppendTopologyTest, LEVEL1_ScaleOutAndMasterExitKeepTheAppendDataWorker)
+{
+    constexpr int added = 2;
+    constexpr size_t keyCount = 64;
+    ShmPeer source;
+    ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, source));
+    std::vector<ObjectMetaPb> directories;
+    for (size_t i = 0; i < keyCount; ++i) {
+        const auto key = NewObjectKey();
+        DS_ASSERT_OK(AppendSuffixes(source, key, { "AB" }));
+        WorkerEntry owner;
+        ASSERT_NO_FATAL_FAILURE(GetMetaLocationById(key, { SOURCE_WORKER, TARGET_WORKER }, owner));
+        DS_ASSERT_OK(ReadDirectory(owner.index, key, directories.emplace_back()));
+    }
+
+    const HostPort newWorker("127.0.0.1", GetFreePort());
+    DS_ASSERT_OK(cluster_->AddNode(newWorker.ToString()));
+    DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, added, WAIT_SEC));
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(3, WAIT_SEC));
+    ASSERT_NO_FATAL_FAILURE(ObtainTokens());
+    ASSERT_NO_FATAL_FAILURE(InitWorkersInfoMap({ SOURCE_WORKER, TARGET_WORKER, added }));
+    for (const auto &original : directories) {
+        const auto &key = original.object_key();
+        WorkerEntry owner;
+        ASSERT_NO_FATAL_FAILURE(GetMetaLocationById(key, { SOURCE_WORKER, TARGET_WORKER, added }, owner));
+        if (owner.index != added) {
+            continue;
+        }
+        ObjectMetaPb moved;
+        DS_ASSERT_OK(ReadDirectory(added, key, moved));
+        EXPECT_TRUE(moved.is_append());
+        EXPECT_EQ(moved.version(), original.version());
+        EXPECT_EQ(moved.primary_address(), workers_[SOURCE_WORKER].ToString());
+        DS_ASSERT_OK(AppendSuffixes(source, key, { "C" }));
+        VoluntaryScaleDownInject(added);
+        ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(2, WAIT_SEC));
+        std::unique_ptr<KVClient> reader;
+        ASSERT_NO_FATAL_FAILURE(InitRouted(TARGET_WORKER, reader));
+        std::string value;
+        DS_ASSERT_OK(reader->Get(key, value));
+        EXPECT_EQ(value, "ABC");
+        return;
+    }
+    FAIL() << "No Append directory moved to the joining worker";
+}
+
+TEST_F(AppendTopologyTest, LEVEL1_ScaleInCompactsAppendWithoutBlockingGet)
+{
+    const auto key = FindKeyOwnedBy(SOURCE_WORKER);
+    ASSERT_FALSE(key.empty());
+    const auto second = FindKeyOwnedBy(SOURCE_WORKER);
+    ASSERT_FALSE(second.empty());
+    ASSERT_NE(key, second);
+    ASSERT_NO_FATAL_FAILURE(PrepareAppendBatch(key, second));
+    ObjectMetaPb original;
+    DS_ASSERT_OK(ReadDirectory(SOURCE_WORKER, key, original));
+    ASSERT_EQ(original.primary_address(), workers_[SOURCE_WORKER].ToString());
+    std::unique_ptr<KVClient> reader;
+    ASSERT_NO_FATAL_FAILURE(InitRouted(TARGET_WORKER, reader));
+    constexpr std::pair<const char *, uint64_t> expectedCalls[] = {
+        { "worker.Append.pushedByTcp", 1 },
+        { "WorkerOCServiceImpl.NotifyRemoteGet.afterAdmission", 0 },
+        { PULL_REMOTE, 0 },
+    };
+    constexpr char frozen[] = "worker.Append.beforeHandoff";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, frozen, "1*pause()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, "worker.Append.afterHandoff",
+                                           "1*return(K_RPC_UNAVAILABLE)"));
+    const auto start = std::chrono::steady_clock::now();
+    VoluntaryScaleDownInject(SOURCE_WORKER);
+    std::string value;
+    {
+        Raii resume([&] { (void)cluster_->ClearInjectAction(WORKER, SOURCE_WORKER, frozen); });
+        DS_ASSERT_OK(AwaitWorkerPoint(SOURCE_WORKER, frozen));
+        EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+        DS_ASSERT_OK(reader->Get(key, value));
+        EXPECT_EQ(value, "ABEFCD");
+        for (const auto &call : expectedCalls) {
+            DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, TARGET_WORKER, call.first, "call()"));
+        }
+    }
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(1, WAIT_SEC));
+    for (const auto &[point, expected] : expectedCalls) {
+        uint64_t count = 0;
+        DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, TARGET_WORKER, point, count));
+        EXPECT_EQ(count, expected) << point;
+    }
+    ASSERT_NO_FATAL_FAILURE(CheckCompactedAppend(key, original));
+    DS_ASSERT_OK(reader->Append(key, "GH", {}));
+    DS_ASSERT_OK(reader->Get(key, value));
+    EXPECT_EQ(value, "ABEFCDGH");
+    EXPECT_EQ(reader->Append(key, "I", {}).GetCode(), K_OUT_OF_RANGE);
+    DS_ASSERT_OK(reader->Append(second, "5", {}));
+    DS_ASSERT_OK(reader->Get(second, value));
+    EXPECT_EQ(value, "12345");
+}
+
+class AppendTcpScaleInTest : public AppendTopologyTest {
+protected:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        AppendTopologyTest::SetClusterSetupOptions(opts);
+        for (auto worker : { SOURCE_WORKER, TARGET_WORKER }) {
+            opts.workerSpecifyGflagParams[worker] = "-ipc_through_shared_memory=false -host_id_env_name=";
+        }
+    }
+
+    void InitAppendKeys(KVClient &client, const std::vector<std::string> &keys, const AppendParam &param)
+    {
+        ASSERT_NE(keys.front(), keys.back());
+        for (const auto &key : keys) {
+            ASSERT_FALSE(key.empty());
+            DS_ASSERT_OK(client.Append(key, "AB", param));
+            ASSERT_EQ(AccessTransportTracker::ToString(), "TCP");
+            ObjectMetaPb meta;
+            DS_ASSERT_OK(ReadDirectory(SOURCE_WORKER, key, meta));
+            ASSERT_EQ(meta.primary_address(), workers_[SOURCE_WORKER].ToString());
+        }
+    }
+
+    void CheckWritesDuringDrain(KVClient &client, const std::vector<std::string> &keys,
+                                std::vector<std::future<Status>> &writes, size_t &frozen)
+    {
+        auto ready = [](std::future<Status> &write) {
+            return write.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        };
+        // The batch order is unspecified. Only the second key in the batch can publish EF immediately.
+        DS_ASSERT_OK(cluster_->WaitForExpectedResult([&] {
+            const bool finished = ready(writes.front()) || ready(writes.back());
+            return finished ? Status::OK() : Status(K_TRY_AGAIN, "Waiting for the unfrozen Append");
+        }, WAIT_SEC, K_OK));
+        frozen = ready(writes.front()) ? 1 : 0;
+        DS_ASSERT_OK(writes[1 - frozen].get());
+        std::string value;
+        DS_ASSERT_OK(client.Get(keys[frozen], value));
+        EXPECT_EQ(value, "AB");
+        DS_ASSERT_OK(client.Get(keys[1 - frozen], value));
+        EXPECT_EQ(value, "ABEF");
+        ASSERT_FALSE(ready(writes[frozen]));
+    }
+};
+
+TEST_F(AppendTcpScaleInTest, LEVEL1_ScaleInDrainsReservationsAndRedirectsFrozenAppend)
+{
+    constexpr char snapshot[] = "WorkerOCServiceImpl.DrainTopologyScaleInData.beforeSnapshot";
+    constexpr char update[] = "master.UpdateMeta";
+    constexpr char draining[] = "worker.Append.drainingReservations";
+    constexpr char waiting[] = "worker.Append.waitForHandoff";
+    const std::vector<std::string> keys{ FindKeyOwnedBy(SOURCE_WORKER), FindKeyOwnedBy(SOURCE_WORKER) };
+    std::unique_ptr<KVClient> client;
+    ASSERT_NO_FATAL_FAILURE(InitRouted(TARGET_WORKER, client));
+    AppendParam param;
+    param.initialCapacityBytes = 8;
+    param.ttlSecond = 60;
+    param.isUpdateTtl = true;
+    ASSERT_NO_FATAL_FAILURE(InitAppendKeys(*client, keys, param));
+
+    std::vector<std::future<Status>> pending;
+    std::vector<std::future<Status>> writes;
+    RaiiPlus resume([&] {
+        (void)cluster_->ClearInjectAction(WORKER, SOURCE_WORKER, snapshot);
+        (void)cluster_->ClearInjectAction(WORKER, TARGET_WORKER, update);
+    });
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, snapshot, "1*pause()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, draining, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, SOURCE_WORKER, waiting, "call()"));
+    VoluntaryScaleDownInject(SOURCE_WORKER);
+    DS_ASSERT_OK(AwaitWorkerPoint(SOURCE_WORKER, snapshot));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, TARGET_WORKER, update, "2*pause()"));
+    for (const auto &key : keys) {
+        pending.emplace_back(std::async(std::launch::async, [&, key] { return client->Append(key, "CD", param); }));
+    }
+    DS_ASSERT_OK(AwaitWorkerPoint(TARGET_WORKER, update, keys.size()));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, SOURCE_WORKER, snapshot));
+    DS_ASSERT_OK(AwaitWorkerPoint(SOURCE_WORKER, draining));
+    for (const auto &key : keys) {
+        writes.emplace_back(std::async(std::launch::async, [&, key] { return client->Append(key, "EF", {}); }));
+    }
+    DS_ASSERT_OK(AwaitWorkerPoint(SOURCE_WORKER, waiting));
+    size_t frozen = 0;
+    ASSERT_NO_FATAL_FAILURE(CheckWritesDuringDrain(*client, keys, writes, frozen));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, TARGET_WORKER, update));
+    resume.ClearAllTask();
+    for (auto &write : pending) {
+        DS_ASSERT_OK(write.get());
+    }
+    DS_ASSERT_OK(writes[frozen].get());
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(1, WAIT_SEC));
+    std::vector<std::string> values;
+    DS_ASSERT_OK(client->Get({ keys[frozen], keys[1 - frozen] }, values));
+    EXPECT_EQ(values, (std::vector<std::string>{ "ABCDEF", "ABEFCD" }));
+}
+
+TEST_F(AppendTopologyTest, LEVEL1_ScaleInGetWhilePrimarySwitchReplyPending)
+{
+    const auto key = FindKeyOwnedBy(TARGET_WORKER);
+    ASSERT_FALSE(key.empty());
+    ShmPeer source;
+    ASSERT_NO_FATAL_FAILURE(InitPeer(SOURCE_WORKER, source));
+    DS_ASSERT_OK(AppendSuffixes(source, key, { "AB", "CD" }));
+    source.connection->Teardown();
+    std::unique_ptr<KVClient> reader;
+    ASSERT_NO_FATAL_FAILURE(InitRouted(TARGET_WORKER, reader));
+
+    constexpr char committed[] = "OCMetadataManager.ReplacePrimary.beforeReply";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, TARGET_WORKER, committed, "1*pause()"));
+    std::string value;
+    {
+        Raii resume([&] { (void)cluster_->ClearInjectAction(WORKER, TARGET_WORKER, committed); });
+        VoluntaryScaleDownInject(SOURCE_WORKER);
+        DS_ASSERT_OK(AwaitWorkerPoint(TARGET_WORKER, committed));
+        ObjectMetaPb meta;
+        DS_ASSERT_OK(ReadDirectory(TARGET_WORKER, key, meta));
+        ASSERT_EQ(meta.primary_address(), workers_[TARGET_WORKER].ToString());
+        // Read through SHM before another operation can activate the staged copy.
+        DS_ASSERT_OK(reader->Get(key, value));
+        EXPECT_EQ(AccessTransportTracker::ToString(), "SHM");
+        EXPECT_EQ(value, "ABCD");
+    }
+    ASSERT_NO_FATAL_FAILURE(WaitAllMembersJoinClusterTopology(1, WAIT_SEC));
+    DS_ASSERT_OK(reader->Append(key, "EF", {}));
+    DS_ASSERT_OK(reader->Get(key, value));
+    EXPECT_EQ(value, "ABCDEF");
 }
 
 TEST_F(AppendTopologyTest, ShmGetRelocatesAppendAfterDirectoryLookup)

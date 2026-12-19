@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "datasystem/common/object_cache/object_append_state.h"
+#include "datasystem/common/object_cache/object_base.h"
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/protos/master_object.pb.h"
@@ -65,6 +67,12 @@ public:
         RecoveredContentSaver recoveredContentSaver = nullptr);
 
     ~MetaDataRecoveryManager() = default;
+
+    // The caller holds the entry lock and passes the object's Append state.
+    static bool CanReportAppendMeta(const ObjectInterface &object, const ObjectAppendState &append)
+    {
+        return object.IsPublished() && object.stateInfo.IsPrimaryCopy() && !append.IsFrozen();
+    }
 
     /**
      * @brief Recover metadata for object keys and return aggregated summary for later restart-flow decisions.

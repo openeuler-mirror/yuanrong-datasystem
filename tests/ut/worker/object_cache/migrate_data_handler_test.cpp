@@ -428,6 +428,46 @@ protected:
     std::shared_ptr<SelectionStrategy> strategy_;
 };
 
+TEST_F(MigrateDataHandlerTest, AppendProbesOnZeroRateAndStopsBeforeNextBatchOnOom)
+{
+    constexpr uint64_t mib = 1024UL * 1024;
+    constexpr uint64_t batchBytes = 2 * mib;
+    constexpr uint32_t objectCount = 7;  // Three full batches and one unsent key.
+    std::vector<ImmutableString> keys;
+    ASSERT_NO_FATAL_FAILURE(CreateObjects("append-pressure", mib, objectCount, keys));
+    BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&object_cache::NodeSelector::TryGetAvailableMemory, (_, _))
+        .WillOnce(DoAll(SetArgReferee<1>(batchBytes), Return(Status::OK())));
+    size_t calls = 0;
+    BINEXPECT_CALL(&WorkerRemoteWorkerOCApi::MigrateDataProbe, (_, _, _))
+        .WillOnce(Invoke([&](MigrateDataReqPb &, MigrateDataRspPb &rsp, int) {
+            EXPECT_EQ(calls, 2U);
+            rsp.set_limit_rate(2 * batchBytes);
+            return Status::OK();
+        }));
+    MigrateDataHandler handler(type_, "127.0.0.1:18888", keys, objectTable_, remoteApi_, strategy_, nullptr);
+    std::string accepted;
+    const auto result = handler.MigrateAppends([&](const auto &batch, auto &, bool, NotifyRemoteGetRspPb &rsp) {
+        ++calls;
+        EXPECT_EQ(batch.size(), 2U);
+        if (calls == 3) {
+            accepted = batch.front();
+            rsp.add_failed_object_keys(batch.back());
+            rsp.set_remain_bytes(0);
+        } else {
+            rsp.set_remain_bytes(calls == 1 ? UINT64_MAX : batchBytes);
+        }
+        rsp.set_limit_rate(0);
+        return Status::OK();
+    });
+    EXPECT_EQ(calls, 3U);
+    EXPECT_EQ(result.status.GetCode(), K_NO_SPACE);
+    EXPECT_EQ(result.targetRemainBytes, 0U);
+    EXPECT_EQ(result.successIds.count(accepted), 1U);
+    EXPECT_EQ(result.successIds.size(), objectCount - 2);
+    EXPECT_EQ(result.failedIds.size(), 2U);
+}
+
 TEST_F(MigrateDataHandlerTest, TestMigrateDataMeetsNoSpaceError)
 {
     LOG(INFO) << "Test migrate data meets no space error";
