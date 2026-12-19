@@ -41,6 +41,7 @@
 #include "datasystem/common/object_cache/provider_ub_failure_detail.h"
 #include "datasystem/common/object_cache/urma_fallback_tcp_limiter.h"
 #include "datasystem/common/object_cache/hixl_object_info.h"
+#include "datasystem/common/iam/tenant_auth_manager.h"
 #include "datasystem/common/object_cache/hixl_source_table.h"
 #include "datasystem/common/object_cache/ub_health_summary_codec.h"
 #include "datasystem/common/object_cache/shm_guard.h"
@@ -1197,6 +1198,7 @@ Status WorkerWorkerOCServiceImpl::FillHixlReadLocation(const std::string &object
                                                        SafeObjType &entry, GetObjectRemoteRspPb &rsp)
 {
     const bool validReader = !reader.client_id().empty() && reader.physical_device_id() >= 0;
+    RETURN_IF_NOT_OK(transfer::CheckHixlTenant(TenantAuthManager::ExtractTenantId(objectKey)));
     CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested() && validReader, K_NOT_SUPPORTED, "Invalid HIXL reader");
     if (writeLocked && entry->IsSpilled()) {
         ReadObjectKV kv(ReadKey(objectKey), entry);

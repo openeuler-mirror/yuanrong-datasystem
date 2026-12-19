@@ -101,6 +101,10 @@ public:
      */
     static std::string ConstructNamespaceUriWithTenantId(const std::string &tenantId, const std::string &objectKey);
 
+    // Client RPCs carry raw keys. Only the authenticated tenant may supply the namespace.
+    static Status AppendClientObjectUri(const std::string &tenantId, const std::string &rawKey,
+                                        std::vector<std::string> &uris);
+
     /**
      * @brief Construct namespace URI by token and object key.
      * @param[in] token Token to be authenticated.

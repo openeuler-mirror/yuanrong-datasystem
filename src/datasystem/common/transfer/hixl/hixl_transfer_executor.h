@@ -21,8 +21,25 @@
 
 namespace datasystem {
 namespace transfer {
-enum class HixlMode { FabricMem, BufferPool };
+enum class HixlMode { FabricMem, BufferPool, RoceDirect };
+inline const char *HixlModeName(HixlMode mode)
+{
+    switch (mode) {
+        case HixlMode::FabricMem: return "fabric_mem";
+        case HixlMode::BufferPool: return "buffer_pool";
+        case HixlMode::RoceDirect: return "roce_direct";
+    }
+    return "unknown";
+}
+
 enum class HixlOp { Read, Write };
+// Only compare registration counters within the same listener instance: a restart can reuse an endpoint.
+constexpr unsigned HIXL_EPOCH_COUNTER_BITS = 24;
+inline bool SameHixlListener(uint64_t first, uint64_t second)
+{
+    return (first >> HIXL_EPOCH_COUNTER_BITS) == (second >> HIXL_EPOCH_COUNTER_BITS);
+}
+
 using HixlDeadline = std::chrono::steady_clock::time_point;
 using HixlSegments = std::vector<DsHixlTransferDesc>;
 using HixlDeviceBinder = std::function<Status(int32_t)>;
@@ -61,7 +78,7 @@ public:
     Status Init();
     Status AllocateHostArena(int32_t arenaDevice, size_t bytes, void *&address);
     Status RegisterMemory(void *address, size_t bytes);
-    Status UnregisterMemory(void *address);
+    Status UnregisterMemories(std::vector<void *> &addresses);
     Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
     HixlTransferResult Execute(const HixlTransferTask &task);
     Status Shutdown();
@@ -81,16 +98,21 @@ private:
     struct Connection {
         std::shared_timed_mutex mutex;
         bool connected = false;
+        std::atomic<bool> needsReconnect{ false };
         uint64_t registrationEpoch = 0;
+        uint64_t localEpoch = 0;
     };
     Status InitEngine(int32_t device);
-    Status CheckAndConnect(const HixlTransferTask &task, std::shared_lock<std::shared_timed_mutex> &lease);
+    Connection &GetConnection(const std::string &endpoint);
+    Status CheckAndConnect(const HixlTransferTask &task, Connection &connection,
+                           std::shared_lock<std::shared_timed_mutex> &lease);
     Status RefreshConnection(const HixlTransferTask &task, Connection &connection);
+    Status DisconnectClientLinks();
+    Status UnregisterRegion(void *address, bool &disconnect);
+    Status RebuildClientEngine();
     Status RegisterRegion(uintptr_t address, size_t size, int32_t allocationDevice, bool *backingAdopted);
     Status ReleaseRegion(uintptr_t address, Region &region);
-    bool Covers(uintptr_t address, size_t bytes) const;
     HixlTransferResult TransferSync(const HixlTransferTask &task);
-    HixlTransferResult TransferBufferPool(const HixlTransferTask &task);
 
     const HixlOptions options_;
     const DsHixlApi &api_;
@@ -103,8 +125,8 @@ private:
     std::atomic<uint64_t> registrationEpoch_{ 0 };
     std::mutex connectionsMutex_;
     std::map<std::string, std::unique_ptr<Connection>> connections_;
-    std::timed_mutex temporaryRegistrations_;
     std::atomic<bool> quarantined_{ false };
+    std::atomic<bool> rebuildPending_{ false };
     bool ready_ = false;
 };
 }  // namespace transfer

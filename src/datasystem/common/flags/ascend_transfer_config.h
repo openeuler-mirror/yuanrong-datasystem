@@ -57,10 +57,22 @@ inline AscendTransferType ParseAscendTransferType(std::string_view name)
 
 inline bool UsesHixl(AscendTransferType type)
 {
-    return type == AscendTransferType::HCCS_FABRIC_MEM || type == AscendTransferType::HCCS_BUFFER_POOL;
+    return type == AscendTransferType::ROCE || type == AscendTransferType::HCCS_FABRIC_MEM
+           || type == AscendTransferType::HCCS_BUFFER_POOL;
+}
+
+inline bool SupportsBoundDeviceShm(AscendTransferType type)
+{
+    return type == AscendTransferType::ROCE || type == AscendTransferType::HCCS_BUFFER_POOL;
 }
 
 AscendTransferType WorkerAscendType();
+
+inline Status CheckHixlTenant(std::string_view tenant)
+{
+    CHECK_FAIL_RETURN_STATUS(tenant.empty(), K_NOT_SUPPORTED, "HiXL device transfers require the default tenant");
+    return Status::OK();
+}
 
 template <typename UInt>
 bool ParseAscendUnsigned(std::string_view text, UInt &value)

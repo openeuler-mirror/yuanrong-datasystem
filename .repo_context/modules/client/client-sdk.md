@@ -675,25 +675,22 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   the public C++ API and descriptor ownership rules do not change.
 - Synchronous `MGetH2D` keeps the caller-owned `DeviceBlobList` input read-only and uses request-scoped non-owning
   `H2DObjectView` entries for local/remote source grouping; async calls retain their existing owning state copy.
-  Same-node H2D prepares flat pointer/reference arrays without copying `DeviceBlobList::blobs`, while RH2D uses one
-  flat backing allocation for all `P2pScatterEntry` destination pointers and sizes in a source group.
-- Synchronous `MSetD2H` filters existing objects with request-scoped non-owning `D2HObjectView`/descriptor references
-  and moves the selected Buffer owners instead of deep-copying `DeviceBlobList::blobs`; async calls build the same
-  views from `AsyncMSetD2HState`'s owning copy. The D2H composer and ACL/CUDA resource managers consume these refs,
-  while local/remote `MultiPublish` serializes protobuf `blob_sizes` directly from them with pre-reserved
-  `RepeatedField` capacity on the ordinary D2H path. Synchronous HCCS writes group keys by placement and run
-  independent Worker groups concurrently under the request deadline. Routed HCCS reads and writes hash the same
-  tenant-qualified key (token tenant from registration, otherwise request or client tenant), while RPCs keep the raw key.
-  Synchronous HCCS placement is independent of enableLocalCache. If topology supplies no same-node candidates,
-  a bound SHM channel establishes locality for either same-node policy, including FabricMem (still HiXL I/O).
-  HCCS writes retain membership and connection filters but ignore UB port isolation. MultiPublish keeps original
-  request indexes through NX skips and retries so each key retains its own blob sizes.
-  Asynchronous writes use the bound Worker. HeteroClient builds its Ascend options from the first bound Worker
-  registration before heartbeat startup, without binding an NPU. Missing HCCS mode parameters fail initialization.
-  Re-registration compares the effective type, active mode parameter and HIXL CS setting against that snapshot and publishes
-  `INVALID` for device I/O while they differ. Non-NPU clients ignore advertised RoCE. Host clients do not initialize HIXL.
-  `PreRegisterDeviceMemory` validates ranges, connection and effective mode before accessing ACL. Only BufferPool
-  registers memory; local copy, RoCE and FabricMem log the skip and succeed without binding a device.
+  The client rejects unsupported device transfers instead of falling back to ordinary Get/Create.
+- Device writes and reads (synchronous and asynchronous) route by key only for `PREFERRED_META_OWNER`;
+  otherwise the request targets the bound worker. HiXL device operations are default-tenant only; named
+  tenant requests are rejected before device initialization, including SHM and asynchronous variants.
+  `MSetD2H` publishes the ordered blob sizes for `GetMetaInfo`; the read layout need only match the total byte size.
+  ROCE and BufferPool use the registered bound SHM channel for local copies; other groups use HiXL.
+  Remote ROCE and BufferPool reads and writes require caller-managed device-memory pre-registration.
+  Device I/O validates descriptor bounds and lengths, not registration coverage; HiXL reports transfer errors.
+  ROCE and BufferPool reads map resident data on the bound SHM session and use local H2D copy (FFTS by default).
+  Forwarded locations pointing back to that session are re-queried there in one batch to acquire valid FD metadata.
+  Their original counted references are returned independently of remote DMA completion; they were not submitted.
+  Mixed reads submit remote HiXL batches until the first admission wait, then run local copies outside the
+  scheduler mutex. If all batches fit, local copies run before joining. Both paths finish before returning.
+  HeteroClient builds its options from the bound Worker's initial registration without binding an NPU.
+  A changed configuration on re-registration invalidates device I/O. RoCE and BufferPool register
+  device ranges explicitly; NONE and FabricMem skip registration after validating the call.
   `GetWithTransport` dispatches both HCCS read APIs in `hixl_device_client.cpp`. For `PREFERRED_META_OWNER`,
   `RouteGetWithHixlTransport` groups keys using one ring snapshot and issues one concurrent Get per group.
   Both same-node policies use `BondGetWithHixlTransport`, which sends the whole batch to the bound Worker without

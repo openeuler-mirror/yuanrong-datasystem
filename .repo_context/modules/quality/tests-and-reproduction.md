@@ -175,6 +175,27 @@ bash build.sh -t run_python
 bash build.sh -t run_example
 ```
 
+- To qualify ordinary Worker-style host memory for direct RoCE, run the two-process memfd test on an Ascend host
+  with CANN/HIXL. Set `HIXL_SERVER_ENGINE` and `HIXL_CLIENT_ENGINE` to reachable engine endpoints and
+  `HIXL_SERVER_DEVICE_ID` / `HIXL_CLIENT_DEVICE_ID` to the logical devices. It checks WRITE at the mapped host
+  address and READ back into cleared HBM, without a relay pool. This is a same-host check, not cross-node or
+  failure-quiescence coverage.
+
+```bash
+bazel test //tests/ut/device/ascend:hixl_rh2d_smoke_test \
+  --test_env=HIXL_SERVER_ENGINE --test_env=HIXL_CLIENT_ENGINE \
+  --test_env=HIXL_SERVER_DEVICE_ID --test_env=HIXL_CLIENT_DEVICE_ID \
+  --test_arg=--gtest_also_run_disabled_tests \
+  --test_filter=HixlRh2dSmokeTest.DISABLED_RoceWriteReadSharedMemfd --test_output=errors
+```
+
+- On an Ascend test cluster, run `DevObjectHeteroRH2DTwoSetWorkersTest.DISABLED_RoceDirectRoutedRoundTrip` in
+  `//tests/st/device:dev_object_hetero_rh2d_test` with disabled tests enabled and `DS_TEST_ASCEND_TRANSFER_TYPE=ROCE`.
+  The fixture uses worker devices 7, 5 and 3. Configure the SDK and workers for the same CS or non-CS RoCE
+  path. For both sync and async calls it verifies `[3,5]` to `[4,4]` data, one publish and Get per target,
+  and no publish or Get at the bound worker when both targets are remote. A second writer binds to a data worker
+  and mixes SHM and HiXL in one batch, checking the round trip, NX acknowledgements and original `[3,5]` blob metadata.
+
 - Run the transfer_engine same-node HIXL D2D smoke suite after building with `-X on` in an Ascend/HIXL environment
   where `build.sh` auto-enabled HIXL:
 

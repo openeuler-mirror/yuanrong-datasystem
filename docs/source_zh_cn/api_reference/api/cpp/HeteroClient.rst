@@ -83,9 +83,9 @@ HeteroClient
 
     .. cpp:function:: Status PreRegisterDeviceMemory(const std::vector<void *> &devPtrs, const std::vector<uint64_t> &sizes)
 
-        按绑定 Worker 下发的传输类型决定是否注册显存。仅 ``HccsBufferPool`` 实际注册：通过 HIXL 写入的源显存必须预注册，读回的目标显存可选。普通本地拷贝、``ROCE`` 和 ``HccsFabricMem`` 在校验参数、连接和配置后记录跳过原因并返回成功，无需绑定设备。
+        按绑定 Worker 下发的传输类型决定是否注册显存。``ROCE`` 和 ``HccsBufferPool`` 通过 HiXL 写入的源显存及读回的目标显存均须预注册。未启用设备传输或使用 ``HccsFabricMem`` 时，校验参数和连接后返回成功，无需绑定设备。
 
-        ``HccsBufferPool`` 模式下，调用前需设置当前 device，且当前 device 应与后续传输的 ``DeviceBlobList`` 中的 device id 一致。预注册的内存句柄由 HeteroClient 管理，并在 client shutdown 或析构时释放。推荐预注册一块或少量大连续 HBM 目标池，避免把大量离散小块逐个预注册。
+        实际注册前需设置当前 device，且当前 device 应与后续传输的 ``DeviceBlobList`` 中的 device id 一致。预注册的内存句柄由 HeteroClient 管理，并在 client shutdown 或析构时释放。推荐预注册一块或少量大连续 HBM 池。
 
         参数：
             - **devPtrs** - device 内存范围的起始地址列表。

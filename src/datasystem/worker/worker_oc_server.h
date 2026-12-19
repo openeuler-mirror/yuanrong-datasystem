@@ -90,6 +90,7 @@ class JemallocStatsBvar;
 namespace datasystem {
 class BrpcAuthCapture;
 class BrpcAuthService;
+class ShmUnit;
 #ifdef ENABLE_PERF
 class PerfServiceBrpcAdapter;
 #endif
@@ -224,6 +225,7 @@ private:
      * @return Status of the initialization.
      */
     Status InitRpcAndMemoryRuntime();
+    Status StopDeviceMemoryRuntime();
 
     /**
      * @brief Construct and start coordination, topology, metadata, and Worker service components.
@@ -826,6 +828,8 @@ private:
     // resourceManager_ before resetting topologyEngine_; declaration order provides the same fallback ordering.
     std::unique_ptr<cluster::TopologyEngine> topologyEngine_{ nullptr };
     std::shared_ptr<transfer::HixlSession> hixlSession_;
+    std::unique_ptr<ShmUnit> hixlArenaLease_;
+    void *roceArenaBase_ = nullptr;
     std::atomic<bool> topologyRuntimeStarted_{ false };
     std::unique_ptr<MetadataRouteResolver> metadataRouteResolver_{ nullptr };
     std::unique_ptr<object_cache::ObjectEndpointPolicy> objectEndpointPolicy_{ nullptr };

@@ -65,10 +65,16 @@ if (BUILD_HETERO AND BUILD_HETERO_NPU)
         target_sources(common_hixl_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/npu/hixl_plugin_loader.cpp)
         target_include_directories(common_hixl_runtime PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/npu/plugin)
         target_compile_definitions(common_hixl_runtime PRIVATE ASCEND_HIXL_AVAILABLE)
+        # Atlas A2/A3 HixlCS (LocalCommRes v1.3) needs Toolkit >= 9.1.0 and HDK >= 25.5.0.
+        # The build gate alone does not establish driver or roce:device support. See Initialize, Table 1:
+        # https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/commlib/hixlug/llmcrv2_42_25.html
+        if (ASCEND_HIXL_VERSION VERSION_GREATER_EQUAL "9.1.0")
+            target_compile_definitions(common_hixl_runtime PRIVATE ASCEND_HIXL_CS_AVAILABLE)
+        endif()
         target_link_libraries(common_hixl_runtime PRIVATE common_ak_sk ${CMAKE_DL_LIBS})
         add_dependencies(common_hixl_runtime ds_hixl_plugin_hash)
     else()
-        message(WARNING "cann_hixl not found or HIXL version is lower than 8.5.2, HCCS transport will be disabled")
+        message(WARNING "HiXL 8.5.2+ not found; Ascend HiXL device transfers (including ROCE) are unavailable")
     endif()
 endif()
 if (BUILD_HETERO)

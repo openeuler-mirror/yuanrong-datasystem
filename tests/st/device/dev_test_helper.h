@@ -450,6 +450,19 @@ public:
     size_t deviceIdx_ = 0;
 
 protected:
+    static void ConfigureBoundDeviceIo(ExternalClusterOptions &opts)
+    {
+        opts.workerGflagParams += " -ascend_transfer_type=HccsBufferPool -ascend_hccs_buffer_pool=4:8";
+        for (uint32_t i = 0; i < opts.numWorkers; ++i) {
+            opts.workerSpecifyGflagParams[i] += " -ascend_device_ids=" + std::to_string(i);
+        }
+        if (ShouldUseAclMock()) {
+            // Local copies use the bound SHM channel; a CPU-only Worker has no remote engine to start.
+            opts.injectActions += (opts.injectActions.empty() ? "" : std::string(";"))
+                                  + "HixlRuntime.BeforeStartWorkerEngine:return(K_OK)";
+        }
+    }
+
     static bool ShouldUseAclMock()
     {
         return DeviceManagerFactory::ProbePhysicalBackend() == DeviceBackend::UNKNOWN;

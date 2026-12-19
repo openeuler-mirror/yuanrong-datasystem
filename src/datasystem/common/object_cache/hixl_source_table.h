@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "datasystem/common/transfer/hixl/hixl_transfer_executor.h"
 #include "datasystem/protos/object_posix.pb.h"
 
 namespace datasystem {
@@ -27,6 +28,13 @@ public:
             *response.add_hixl_sources() = source;
         } else {
             auto *existing = response.mutable_hixl_sources(it->second);
+            if (existing->worker_address() != source.worker_address()
+                || !transfer::SameHixlListener(existing->hixl_registration_epoch(), source.hixl_registration_epoch())) {
+                // Keep both reference owners on the wire so the SDK can return them when it rejects this endpoint.
+                const uint32_t index = response.hixl_sources_size();
+                *response.add_hixl_sources() = source;
+                return index;
+            }
             existing->set_hixl_registration_epoch(std::max(existing->hixl_registration_epoch(),
                                                            source.hixl_registration_epoch()));
         }

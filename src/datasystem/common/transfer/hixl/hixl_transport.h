@@ -6,6 +6,7 @@
 #define DATASYSTEM_COMMON_TRANSFER_HIXL_TRANSPORT_H
 
 #include <condition_variable>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -33,25 +34,31 @@ public:
     Status AllocateHostArena(int32_t arenaDevice, size_t bytes, void *&address);
     Status RegisterMemory(void *address, size_t bytes);
     Status UnregisterMemory(void *address);
+    // Removes completed entries; failed and unprocessed registrations remain with the caller.
+    Status UnregisterMemories(std::vector<void *> &addresses);
     Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
     std::future<HixlTransferResult> Submit(HixlTransferTask task);
     HixlTransferResult Transfer(HixlOp op, HixlEndpointBatches batches, HixlDeadline deadline)
     {
         return ConsumeBatches(op, batches, deadline);
     }
-    HixlTransferResult ConsumeBatches(HixlOp op, HixlEndpointBatches &batches, HixlDeadline deadline);
+    // Run caller-thread work once before waiting for admission or joining submitted DMA.
+    HixlTransferResult ConsumeBatches(HixlOp op, HixlEndpointBatches &batches, HixlDeadline deadline,
+                                      const std::function<void()> &whileInFlight = {});
     bool IsQuarantined() const;
     size_t FabricMemoryBytes() const;
     uint64_t RegistrationEpoch() const;
     Status Shutdown();
 
 private:
+    std::future<HixlTransferResult> Submit(HixlTransferTask task, std::function<void()> &beforeWait);
     std::unique_ptr<HixlTransferExecutor> transferExecutor_;
     std::unique_ptr<ThreadPool> pool_;
     std::mutex mutex_;
     std::mutex shutdownMutex_;
     std::condition_variable available_;
     size_t inFlight_ = 0;
+    size_t pendingDrains_ = 0;
     size_t limit_ = 0;
     bool stopping_ = false;
 };

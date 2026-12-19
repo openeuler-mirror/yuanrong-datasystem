@@ -126,10 +126,9 @@ else()
 endif()
 if (ASCEND_HIXL_FOUND AND ASCEND_HIXL_VERSION AND NOT ASCEND_HIXL_HCCS_SUPPORTED)
     message(WARNING "cann_hixl found, but HIXL version ${ASCEND_HIXL_VERSION} is lower than 8.5.2. "
-        "HccsBufferPool and HccsFabricMem require a build with CANN/HIXL 8.5.2+.")
+        "Ascend HiXL device transfers require a build with CANN/HIXL 8.5.2+.")
 elseif(ASCEND_HIXL_FOUND AND NOT ASCEND_HIXL_VERSION)
-    message(WARNING "cann_hixl found, but HIXL version is unknown. HCCS RH2D will be disabled. "
-        "Build with CANN/HIXL 8.5.2+ to use HccsBufferPool or HccsFabricMem.")
+    message(WARNING "cann_hixl found, but HIXL version is unknown. Ascend HiXL device transfers are disabled.")
 endif()
 if (METADEF_LIBRARY)
     message(STATUS "metadef lib: ${METADEF_LIBRARY}")

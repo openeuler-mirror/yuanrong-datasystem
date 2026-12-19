@@ -10,6 +10,7 @@
 
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/util/status_helper.h"
+#include "datasystem/common/util/strings_util.h"
 #include "datasystem/common/inject/inject_point.h"
 #ifdef USE_NPU
 #include "datasystem/common/device/ascend/acl_device_manager.h"
@@ -34,14 +35,29 @@ std::string_view Env(const char *key)
     return p ? p : "";
 }
 
-HixlMode MemoryMode(AscendTransferType type)
+std::optional<HixlMode> MemoryMode(AscendTransferType type)
 {
-    return type == AscendTransferType::HCCS_FABRIC_MEM ? HixlMode::FabricMem : HixlMode::BufferPool;
+    switch (type) {
+        case AscendTransferType::ROCE: return HixlMode::RoceDirect;
+        case AscendTransferType::HCCS_FABRIC_MEM: return HixlMode::FabricMem;
+        case AscendTransferType::HCCS_BUFFER_POOL: return HixlMode::BufferPool;
+        default: return std::nullopt;
+    }
 }
 
 Status Create(HixlOptions options, std::shared_ptr<HixlSession> &session)
 {
+    LOG(INFO) << "HIXL session init: role=" << (options.client ? "client" : "worker")
+              << " memoryMode=" << HixlModeName(options.mode) << " localIp=" << options.localIp
+              << " devices=[" << VectorToString(options.devices) << "] csEnable=" << options.csEnable;
 #if defined(ASCEND_HIXL_AVAILABLE) && defined(USE_NPU)
+#ifndef ASCEND_HIXL_CS_AVAILABLE
+    CHECK_FAIL_RETURN_STATUS(options.mode != HixlMode::RoceDirect || !options.csEnable, K_NOT_SUPPORTED,
+                             "HiXL CS RoCE requires a build with CANN/HIXL 9.1.0+");
+#endif
+    CHECK_FAIL_RETURN_STATUS(options.mode != HixlMode::RoceDirect || options.csEnable
+                                 || Env("HCCL_INTRA_ROCE_ENABLE") == "1",
+                             K_NOT_SUPPORTED, "HiXL RoCE without CS requires HCCL_INTRA_ROCE_ENABLE=1");
     const DsHixlApi *api;
     RETURN_IF_NOT_OK(HixlPluginLoader::Instance().GetApi(api));
     if (!options.client) {
@@ -54,8 +70,7 @@ Status Create(HixlOptions options, std::shared_ptr<HixlSession> &session)
         }
     }
     auto bind = [](int32_t id) { return acl::AclDeviceManager::Instance()->SetDeviceIdx(id); };
-    auto candidate = std::shared_ptr<HixlSession>(
-        new HixlSession{ options, HixlTransport(options, *api, bind), -1 });
+    auto candidate = std::make_shared<HixlSession>(std::move(options), *api, bind);
     if (candidate->options.client) {
         RETURN_IF_NOT_OK(ClientPhysicalDevice(candidate->options.devices.front(), candidate->physicalDevice));
     }
@@ -92,15 +107,16 @@ Status ClientPhysicalDevice(int32_t logicalDevice, int32_t &physicalDevice)
 Status ResolveDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device, AscendTransferType &active)
 {
     active = AscendTransferType::NONE;
-    if (workerType == AscendTransferType::NONE || (!usesNpu && workerType == AscendTransferType::ROCE)) {
-        return Status::OK();
-    }
-    CHECK_FAIL_RETURN_STATUS(workerType != AscendTransferType::INVALID, K_NOT_SUPPORTED,
-                             "Bound worker Ascend configuration changed; reinitialize the client");
+    CHECK_FAIL_RETURN_STATUS(UsesHixl(workerType), K_NOT_SUPPORTED, "Bound worker does not advertise a usable HiXL mode");
     CHECK_FAIL_RETURN_STATUS(usesNpu, K_NOT_SUPPORTED, "Configured Ascend transfer requires an available NPU backend");
     CHECK_FAIL_RETURN_STATUS(device >= 0, K_INVALID, "Ascend device operation requires a valid logical NPU ID");
     active = workerType;
     return Status::OK();
+}
+
+bool MatchesWorkerHixlMode(const std::optional<HixlOptions> &options, AscendTransferType workerType)
+{
+    return options && MemoryMode(workerType) == options->mode;
 }
 
 Status BuildClientHixlOptions(const AscendTransferConfig &config, std::optional<HixlOptions> &options)
@@ -111,13 +127,13 @@ Status BuildClientHixlOptions(const AscendTransferConfig &config, std::optional<
     if (!UsesHixl(config.type)) {
         return Status::OK();
     }
-    HixlOptions value{ MemoryMode(config.type), true, {}, std::string(Env("DS_HIXL_D2RH_LOCAL_IP")), {} };
+    HixlOptions value{ *MemoryMode(config.type), true, {}, std::string(Env("DS_HIXL_D2RH_LOCAL_IP")), {} };
     if (value.mode == HixlMode::BufferPool) {
         CHECK_FAIL_RETURN_STATUS(!config.bufferPool.empty(), K_NOT_SUPPORTED,
                                  "Worker did not advertise ascend_hccs_buffer_pool; upgrade the worker");
         RETURN_IF_NOT_OK(ValidateAscendBufferPool(config.bufferPool));
         value.bufferPool = config.bufferPool;
-    } else {
+    } else if (value.mode == HixlMode::FabricMem) {
         CHECK_FAIL_RETURN_STATUS(config.aicpuUnfold.has_value(), K_NOT_SUPPORTED,
                                  "Worker did not advertise hixl_fabric_mem_enable_aicpu_unfold; upgrade the worker");
         value.aicpuUnfold = *config.aicpuUnfold;
@@ -162,8 +178,9 @@ void ReleaseClientHixl(std::shared_ptr<HixlSession> session)
 
 Status ReadWorkerHixlConfig(AscendTransferType type, const std::string &ip, uint64_t capacityMiB, HixlOptions &out)
 {
-    CHECK_FAIL_RETURN_STATUS(UsesHixl(type), K_INVALID, "Expected a HIXL Ascend transfer type");
-    HixlOptions options{ MemoryMode(type), false, {}, ip, {} };
+    const auto mode = MemoryMode(type);
+    CHECK_FAIL_RETURN_STATUS(mode.has_value(), K_INVALID, "Expected a HIXL Ascend transfer type");
+    HixlOptions options{ *mode, false, {}, ip, {} };
     RETURN_IF_NOT_OK(ParseAscendDevices(FLAGS_ascend_device_ids, options.devices));
     if (options.mode == HixlMode::FabricMem) {
         options.registerOwnerOnly = FLAGS_ascend_fabric_mem_register_owner_only;
@@ -173,7 +190,7 @@ Status ReadWorkerHixlConfig(AscendTransferType type, const std::string &ip, uint
         CHECK_FAIL_RETURN_STATUS(capacityMiB != 0 && capacityMiB % alignment == 0, K_INVALID,
                                  FormatString("HccsFabricMem: shared_memory_size_mb=%llu MiB for %zu devices must be "
                                               "a positive multiple of %llu MiB", capacityMiB, count, alignment));
-    } else {
+    } else if (options.mode == HixlMode::BufferPool) {
         options.bufferPool = FLAGS_ascend_hccs_buffer_pool;
         RETURN_IF_NOT_OK(ValidateAscendBufferPool(options.bufferPool));
     }

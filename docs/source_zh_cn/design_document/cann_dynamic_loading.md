@@ -128,8 +128,7 @@ sequenceDiagram
     Note over Manager,Transport: fork 后执行卸载再初始化
 ```
 
-`ascend_transfer_type=ROCE` 使用 `RemoteH2DManager`。`HccsFabricMem` 与 `HccsBufferPool`
-使用 `common/transfer/hixl` 的 `HixlTransport`；需要的插件不可用时返回初始化错误。
+`HeteroClient::MSetD2H/MGetH2D` 的 `ROCE`、`HccsFabricMem` 与 `HccsBufferPool` 使用 `common/transfer/hixl` 的 `HixlTransport`；需要的插件不可用时返回初始化错误。下述旧策略层的生命周期不适用于这两个接口。
 
 初始化流程先启动心跳线程，再初始化 ACL 和 transport。卸载流程停止线程、清理通信与内存映射、执行
 `DisconnectAll`，最后执行 ACL finalize。fork 子进程复用同一套 `Uninit` 和 `Init` 流程。现有生命周期

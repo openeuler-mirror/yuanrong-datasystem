@@ -212,9 +212,9 @@ def batch_data_check(out_data_blob_list, test_value):
             check_ptr_content(info.dev_ptr, test_value)
 
 
-def should_pre_register_device_memory() -> bool:
-    """Whether this benchmark run should pre-register get-side device memory."""
-    return args.pre_register_device_memory and mode in ["get", "all"]
+def should_pre_register_device_memory(direction: str) -> bool:
+    """Warmup issues both a set and a get, regardless of the measured direction."""
+    return args.pre_register_device_memory and (not args.no_warmup or mode in [direction, "all"])
 
 
 def prepare_multi_buffer_lists(all_data_blob_lists):
@@ -271,12 +271,19 @@ def prepare_hbm_data(test_value, thread_number, key_num, blob_nums_per_key, blob
     from yr.datasystem.hetero_client import Blob, DeviceBlobList
 
     logging.info(f"[Dev {device_id}]Start prepare data")
+    total_size = thread_number * key_num * blob_nums_per_key * blob_size
+    source_base = None
+    if should_pre_register_device_memory("set"):
+        source_base = acl_malloc_device(total_size)
+        client.pre_register_device_memory([source_base], [total_size])
+    offset = 0
     for _ in range(thread_number):
         in_data_blob_list = []
         for _ in range(key_num):
             tmp_batch_list = []
             for _ in range(blob_nums_per_key):
-                dev_ptr = acl_malloc_device(blob_size)
+                dev_ptr = acl_malloc_device(blob_size) if source_base is None else source_base + offset
+                offset += blob_size
                 acl.rt.memcpy(dev_ptr, blob_size, acl.util.bytes_to_ptr(test_value.encode()), blob_size, 1)
                 blob = Blob(dev_ptr, blob_size)
                 tmp_batch_list.append(blob)
@@ -285,8 +292,7 @@ def prepare_hbm_data(test_value, thread_number, key_num, blob_nums_per_key, blob
         all_in_data_blob_list.append(in_data_blob_list)
 
     # prepare HBM data and get from datasystem
-    if should_pre_register_device_memory():
-        total_size = thread_number * key_num * blob_nums_per_key * blob_size
+    if should_pre_register_device_memory("get"):
         base_ptr = acl_malloc_device(total_size)
         client.pre_register_device_memory([base_ptr], [total_size])
         pre_registered_get_buffers.append((base_ptr, total_size))
@@ -413,7 +419,7 @@ def run_worker_benchmark(
         all_in_data_blob_list.extend(in_data_blob_list)
         all_out_data_blob_list.extend(out_data_blob_list)
     metrics_data["pre_registered_get_memory_bytes"] = sum(size for _, size in pre_registered_get_buffers)
-    if should_pre_register_device_memory():
+    if pre_registered_get_buffers:
         logging.info(
             f"[Dev {device_id}]Prepared {len(pre_registered_get_buffers)} pre-registered get buffer(s), "
             f"total size={metrics_data['pre_registered_get_memory_bytes']}")
@@ -849,8 +855,7 @@ if __name__ == "__main__":
     parser.add_argument("--perf-path", type=str, default=PERF_RESULT_FILENAME,
                         help=f"Output path for datasystem perf log records (Default {PERF_RESULT_FILENAME})")
     parser.add_argument("--pre-register-device-memory", action="store_true", dest="pre_register_device_memory",
-                        help="Pre-allocate one large get-side device memory range per blob config, pre-register it "
-                             "with datasystem client, and use slices of that range as MGetH2D destination blobs.")
+                        help="Pre-register the device buffers used by MSetD2H and MGetH2D, including warmup.")
     args = parser.parse_args()
     init_file(args.perf_path)
 
@@ -886,6 +891,6 @@ if __name__ == "__main__":
                 f"Perf conf : num_processes: {CONFIG['num_processes']} | thread_num: {CONFIG['thread_number']} | "
                 f"key_num: {CONFIG['key_num']} | blob_nums: {CONFIG['blob_nums']} | blob_sizes: {CONFIG['blob_sizes']}"
                 f" | iterations: {CONFIG['iterations']} | total_size: {total_size} MB"
-                f" | pre_register_device_memory: {should_pre_register_device_memory()}")
+                f" | pre_register_device_memory: {args.pre_register_device_memory}")
 
             run_benchmark(**CONFIG)

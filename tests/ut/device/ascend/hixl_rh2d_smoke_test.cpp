@@ -17,9 +17,8 @@
 /**
  * Description: HIXL RH2D smoke test.
  *
- * Confirms cann_hixl is linked correctly and the environment can pull a host buffer on a "server" into device memory on
- * a "client" via HIXL's public API directly (i.e. no datasystem RemoteH2DManager/AclDeviceManager paths are exercised).
- * HIXL_RH2D_MODE selects HCCS or RoCE independently from the HIXL buffer-pool option.
+ * Exercises HIXL directly in separate client and server processes. The read-only test supports multiple link modes.
+ * The direct RoCE test writes to a sealed shared memfd, clears the client HBM, and reads the bytes back.
  */
 
 #include <gtest/gtest.h>
@@ -37,6 +36,10 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <linux/memfd.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -50,6 +53,7 @@ namespace {
 constexpr int32_t kDefaultServerDeviceId = 0;
 constexpr int32_t kDefaultClientDeviceId = 1;
 constexpr size_t kBufferSize = 4096;
+constexpr uint8_t kWritePattern = 0xA7;
 constexpr int32_t kDefaultHixlTimeoutMs = 10000;
 constexpr const char *kServerDeviceIdEnv = "HIXL_SERVER_DEVICE_ID";
 constexpr const char *kClientDeviceIdEnv = "HIXL_CLIENT_DEVICE_ID";
@@ -77,6 +81,8 @@ enum class ServerStatus : int32_t {
     REGISTER_HOST_MEM_FAILED,
     CLIENT_DONE_SIGNAL_MISSING,
     PUBLISH_READY_FAILED,
+    MEMFD_MAPPING_FAILED,
+    VERIFY_WRITE_FAILED,
 };
 
 enum class ClientStatus : int32_t {
@@ -147,6 +153,10 @@ const char *ServerStatusName(ServerStatus status)
             return "client done signal missing";
         case ServerStatus::PUBLISH_READY_FAILED:
             return "failed to publish ready state";
+        case ServerStatus::MEMFD_MAPPING_FAILED:
+            return "failed to create sealed shared memfd mapping";
+        case ServerStatus::VERIFY_WRITE_FAILED:
+            return "remote write did not update mapped host bytes";
         default:
             return "unknown";
     }
@@ -173,7 +183,7 @@ const char *ClientStatusName(ClientStatus status)
         case ClientStatus::HIXL_CONNECT_FAILED:
             return "Hixl::Connect failed";
         case ClientStatus::HIXL_TRANSFER_FAILED:
-            return "Hixl::TransferSync(READ) failed";
+            return "Hixl::TransferSync failed";
         case ClientStatus::VERIFY_MISMATCH:
             return "device buffer verification mismatch";
         case ClientStatus::VERIFY_COPY_FAILED:
@@ -467,7 +477,20 @@ std::map<hixl::AscendString, hixl::AscendString> CreateHixlOptions(Rh2dMode mode
     return options;
 }
 
-ServerStatus ServerProcessMain(const std::string &serverEngine, int32_t serverDeviceId, Rh2dMode mode,
+void *MapHostBuffer()
+{
+    int fd = syscall(SYS_memfd_create, "hixl-smoke", MFD_ALLOW_SEALING);
+    if (fd < 0) {
+        return MAP_FAILED;
+    }
+    ScopeExit closeFile([&]() { CloseFd(fd); });
+    if (ftruncate(fd, kBufferSize) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0) {
+        return MAP_FAILED;
+    }
+    return mmap(nullptr, kBufferSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+}
+
+ServerStatus ServerProcessMain(const std::string &serverEngine, int32_t serverDeviceId, Rh2dMode mode, bool memfdWriteRead,
                                HixlSmokePipes *pipes)
 {
     CloseFd(pipes->ready[0]);
@@ -481,13 +504,26 @@ ServerStatus ServerProcessMain(const std::string &serverEngine, int32_t serverDe
     ScopeExit resetDevice([&]() { (void)aclrtResetDevice(serverDeviceId); });
 
     void *rawHostBuf = nullptr;
-    aclStatus = aclrtMallocHost(&rawHostBuf, kBufferSize);
-    if (aclStatus != ACL_ERROR_NONE) {
-        LogAclFailure("server aclrtMallocHost", aclStatus);
-        return ServerFail(pipes->ready[1], ServerStatus::MALLOC_HOST_FAILED);
+    if (memfdWriteRead) {
+        rawHostBuf = MapHostBuffer();
+        if (rawHostBuf == MAP_FAILED) {
+            return ServerFail(pipes->ready[1], ServerStatus::MEMFD_MAPPING_FAILED);
+        }
+    } else {
+        aclStatus = aclrtMallocHost(&rawHostBuf, kBufferSize);
+        if (aclStatus != ACL_ERROR_NONE) {
+            LogAclFailure("server aclrtMallocHost", aclStatus);
+            return ServerFail(pipes->ready[1], ServerStatus::MALLOC_HOST_FAILED);
+        }
     }
     auto *hostBuf = static_cast<uint8_t *>(rawHostBuf);
-    ScopeExit freeHost([&]() { (void)aclrtFreeHost(rawHostBuf); });
+    ScopeExit freeHost([&]() {
+        if (memfdWriteRead) {
+            (void)munmap(rawHostBuf, kBufferSize);
+        } else {
+            (void)aclrtFreeHost(rawHostBuf);
+        }
+    });
     for (size_t i = 0; i < kBufferSize; ++i) {
         hostBuf[i] = static_cast<uint8_t>(i & 0xFFU);
     }
@@ -535,11 +571,15 @@ ServerStatus ServerProcessMain(const std::string &serverEngine, int32_t serverDe
         LOG(ERROR) << "server failed to read client done signal";
         return ServerStatus::CLIENT_DONE_SIGNAL_MISSING;
     }
+    if (memfdWriteRead && !std::all_of(hostBuf, hostBuf + kBufferSize, [](uint8_t b) { return b == kWritePattern; })) {
+        return ServerStatus::VERIFY_WRITE_FAILED;
+    }
     return ServerStatus::SUCCESS;
 }
 
 ClientStatus ClientProcessMain(const std::string &serverEngine, const std::string &clientEngine, int32_t clientDeviceId,
-                               uint64_t serverHostAddr, int32_t hixlTimeoutMs, Rh2dMode mode, int doneWriteFd)
+                               uint64_t serverHostAddr, int32_t hixlTimeoutMs, Rh2dMode mode, bool memfdWriteRead,
+                               int doneWriteFd)
 {
     ScopeExit notifyServerDone([&]() {
         (void)WriteI32(doneWriteFd, 1);
@@ -592,6 +632,20 @@ ClientStatus ClientProcessMain(const std::string &serverEngine, const std::strin
     ScopeExit disconnect([&]() { (void)engine.Disconnect(hixl::AscendString(serverEngine.c_str()), hixlTimeoutMs); });
 
     hixl::TransferOpDesc op{reinterpret_cast<uintptr_t>(devBuf), serverHostAddr, kBufferSize};
+    if (memfdWriteRead) {
+        if (aclrtMemset(devBuf, kBufferSize, kWritePattern, kBufferSize) != ACL_ERROR_NONE) {
+            return ClientStatus::VERIFY_COPY_FAILED;
+        }
+        const auto write = engine.TransferSync(hixl::AscendString(serverEngine.c_str()), hixl::WRITE, {op},
+                                               hixlTimeoutMs);
+        if (write != hixl::SUCCESS) {
+            LogHixlFailure("client Hixl::TransferSync(WRITE)", write);
+            return ClientStatus::HIXL_TRANSFER_FAILED;
+        }
+        if (aclrtMemset(devBuf, kBufferSize, 0, kBufferSize) != ACL_ERROR_NONE) {
+            return ClientStatus::VERIFY_COPY_FAILED;
+        }
+    }
     const auto readStatus =
         engine.TransferSync(hixl::AscendString(serverEngine.c_str()), hixl::READ, {op}, hixlTimeoutMs);
 
@@ -608,8 +662,9 @@ ClientStatus ClientProcessMain(const std::string &serverEngine, const std::strin
     }
 
     for (size_t i = 0; i < kBufferSize; ++i) {
-        if (verify[i] != static_cast<uint8_t>(i & 0xFFU)) {
-            LOG(ERROR) << "verify mismatch at index=" << i << ", expected=" << static_cast<int>(i & 0xFFU)
+        const auto expected = memfdWriteRead ? kWritePattern : static_cast<uint8_t>(i & 0xFFU);
+        if (verify[i] != expected) {
+            LOG(ERROR) << "verify mismatch at index=" << i << ", expected=" << static_cast<int>(expected)
                        << ", actual=" << static_cast<int>(verify[i]);
             return ClientStatus::VERIFY_MISMATCH;
         }
@@ -633,20 +688,13 @@ int WaitChild(pid_t pid)
     return kWaitChildFailed;
 }
 
-}  // namespace
-
-class HixlRh2dSmokeTest : public ::testing::Test {};
-
-// Server process owns a host buffer with a known byte pattern. Client process pulls it into local HBM via
-// TransferSync(READ). The descriptor shape is identical across all test modes.
-TEST_F(HixlRh2dSmokeTest, DISABLED_OneSidedReadFromHostMemory)
+void RunSmoke(Rh2dMode mode, bool memfdWriteRead)
 {
     const std::string serverEngine = EnvOrDefault(kServerEngineEnv, kDefaultServerEngine);
     const std::string clientEngine = EnvOrDefault(kClientEngineEnv, kDefaultClientEngine);
     const int32_t serverDeviceId = EnvIntOrDefault(kServerDeviceIdEnv, kDefaultServerDeviceId, 0);
     const int32_t clientDeviceId = EnvIntOrDefault(kClientDeviceIdEnv, kDefaultClientDeviceId, 0);
     const int32_t hixlTimeoutMs = EnvIntOrDefault(kHixlTimeoutMsEnv, kDefaultHixlTimeoutMs, 1);
-    const Rh2dMode mode = ParseRh2dMode();
     const auto savedRoceEnv = CaptureEnv(kRoceForceEnv);
     ConfigureLinkEnv(mode);
     ScopeExit restoreRoceEnv([&]() { RestoreEnv(kRoceForceEnv, savedRoceEnv); });
@@ -658,7 +706,7 @@ TEST_F(HixlRh2dSmokeTest, DISABLED_OneSidedReadFromHostMemory)
     pid_t serverPid = fork();
     ASSERT_GE(serverPid, 0) << "fork server failed: " << std::strerror(errno);
     if (serverPid == 0) {
-        const ServerStatus status = ServerProcessMain(serverEngine, serverDeviceId, mode, &pipes);
+        const ServerStatus status = ServerProcessMain(serverEngine, serverDeviceId, mode, memfdWriteRead, &pipes);
         ExitChild(status);
     }
 
@@ -695,7 +743,7 @@ TEST_F(HixlRh2dSmokeTest, DISABLED_OneSidedReadFromHostMemory)
         CloseFd(pipes.ready[0]);
         const ClientStatus status =
             ClientProcessMain(serverEngine, clientEngine, clientDeviceId, serverReady.hostAddr, hixlTimeoutMs,
-                              mode, pipes.done[1]);
+                              mode, memfdWriteRead, pipes.done[1]);
         ExitChild(status);
     }
     CloseFd(pipes.ready[0]);
@@ -712,3 +760,14 @@ TEST_F(HixlRh2dSmokeTest, DISABLED_OneSidedReadFromHostMemory)
     EXPECT_EQ(finalClientStatus, StatusCode(ClientStatus::SUCCESS))
         << "client process reported failure code: " << ClientStatusName(finalClientStatus);
 }
+
+TEST(HixlRh2dSmokeTest, DISABLED_OneSidedReadFromHostMemory)
+{
+    RunSmoke(ParseRh2dMode(), false);
+}
+
+TEST(HixlRh2dSmokeTest, DISABLED_RoceWriteReadSharedMemfd)
+{
+    RunSmoke(Rh2dMode::ROCE, true);
+}
+}  // namespace

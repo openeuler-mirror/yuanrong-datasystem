@@ -332,6 +332,17 @@ Status ArenaGroup::FdToPointer(int fd, std::pair<void *, uint64_t> &ptrMmapSz) c
     return Status::OK();
 }
 
+Status ArenaGroup::GetMappedRanges(std::vector<std::pair<void *, uint64_t>> &ranges) const
+{
+    CHECK_FAIL_RETURN_STATUS(!destroyed_.load(), K_NOT_READY, "ArenaGroup destroyed");
+    ranges.clear();
+    ranges.reserve(fdPointerTable_.size());
+    for (const auto &entry : fdPointerTable_) {
+        ranges.push_back(entry.second);
+    }
+    return Status::OK();
+}
+
 void ArenaGroup::GetArenaGroupStat(ShmMemStat &stat)
 {
     if (destroyed_) {
@@ -390,9 +401,10 @@ std::vector<int> ArenaGroup::GetAllFds()
     return fds;
 }
 
-ArenaManager::ArenaManager(bool populate, bool scaling, ssize_t decayMs, std::optional<SharedArenaBacking> backing)
+ArenaManager::ArenaManager(bool populate, bool scaling, ssize_t decayMs, std::optional<SharedArenaBacking> backing,
+                           bool exactHostSize)
     : numArenas_(0), populate_(populate), scaling_(scaling), decayMs_(decayMs), destroyed_(false),
-      backing_(std::move(backing))
+      backing_(std::move(backing)), exactHostSize_(exactHostSize)
 {
     arenas_.resize(ARENAS_INIT_SIZE);
     Jemalloc::Init(&ArenaManager::AllocHook, &ArenaManager::DestroyHook, &ArenaManager::CommitHook);
@@ -488,7 +500,8 @@ Status ArenaManager::ComputeArenaParams(CacheType type, uint64_t maxSize, ArenaP
         static_cast<uint64_t>(static_cast<long double>(std::numeric_limits<uint64_t>::max()) * rate) > maxSize,
         K_RUNTIME_ERROR, "mmapSize overflow.");
     const bool external = type == CacheType::MEMORY && backing_.has_value();
-    const bool useExactMmapSize = external || populate_ || IsFastTransportEnabled() || IsRemoteH2DEnabled()
+    const bool useExactMmapSize = (type == CacheType::MEMORY && exactHostSize_) || external
+                                  || populate_ || IsFastTransportEnabled() || IsRemoteH2DEnabled()
                                   || FLAGS_enable_huge_tlb || type == CacheType::UB_TRANSPORT;
     uint64_t mmapSize = useExactMmapSize ? maxSize : static_cast<uint64_t>(maxSize / rate);
     if (!external && FLAGS_enable_huge_tlb) {

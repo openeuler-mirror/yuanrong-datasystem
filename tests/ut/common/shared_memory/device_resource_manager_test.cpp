@@ -111,7 +111,7 @@ TEST_F(MemMgrBaseTest, ExternalHostBackingSplitsCapacityAndReleasesEachAllocatio
     std::shared_ptr<memory::ArenaGroup> group;
     EXPECT_EQ(allocator->CreateArenaGroup(15 * MB, group).GetCode(), K_INVALID);
     EXPECT_TRUE(sizes->empty());
-    DS_ASSERT_OK(allocator->CreateArenaGroup("tenant", 16 * MB, group));
+    DS_ASSERT_OK(allocator->CreateArenaGroup(DEFAULT_TENANT_ID, 16 * MB, group));
     EXPECT_EQ(*sizes, (std::vector<size_t>{ 8 * MB, 8 * MB }));
     const auto fds = group->GetAllFds();
     ASSERT_EQ(fds.size(), 2u);
@@ -121,9 +121,9 @@ TEST_F(MemMgrBaseTest, ExternalHostBackingSplitsCapacityAndReleasesEachAllocatio
     {
         auto owner = std::make_shared<ShmOwner>();
         ShmUnit slice, standalone;
-        DS_ASSERT_OK(owner->AllocateMemory("tenant", 4096, false));
+        DS_ASSERT_OK(owner->AllocateMemory(DEFAULT_TENANT_ID, 4096, false));
         DS_ASSERT_OK(owner->DistributeMemory(32, slice));
-        DS_ASSERT_OK(standalone.AllocateMemory("tenant", 32, false));
+        DS_ASSERT_OK(standalone.AllocateMemory(DEFAULT_TENANT_ID, 32, false));
         EXPECT_EQ(owner->GetDeviceId(), 5);
         EXPECT_EQ(slice.GetDeviceId(), owner->GetDeviceId());
         EXPECT_EQ(standalone.GetDeviceId(), 2);

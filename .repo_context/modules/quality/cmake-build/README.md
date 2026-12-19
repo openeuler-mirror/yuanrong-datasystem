@@ -232,7 +232,7 @@ Rules for updating baselines:
     package validation.
   - `ASCEND_HIXL_FOUND` means basic HIXL headers and libraries were found. HCCS RH2D is gated separately by
     `ASCEND_HIXL_HCCS_SUPPORTED`, which requires detected HIXL version `8.5.2+`; lower versions skip
-    `hixl_transport.cpp` and `libds_hixl_plugin.so` while retaining hetero, default ROCE builds, and the vendored
+    the HiXL plugin while retaining other hetero builds and the vendored
     `p2p-transfer` dependency. When enabled, the core targets depend on the generated plugin hash header but not on the
     HIXL link libraries; only the plugin target owns those link items. The
     transfer_engine Ascend backend uses CANN/HIXL `9.1.0+` as its fully supported baseline and is disabled during

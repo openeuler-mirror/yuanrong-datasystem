@@ -149,6 +149,8 @@ public:
      */
     Status FdToPointer(int fd, std::pair<void *, uint64_t> &ptrMmapSz) const;
 
+    Status GetMappedRanges(std::vector<std::pair<void *, uint64_t>> &ranges) const;
+
     /**
      * @brief Get Arena statistics view.
      * @param[out] shmMemStat Shared memory statistics.
@@ -230,7 +232,7 @@ private:
 class ArenaManager {
 public:
     ArenaManager(bool populate, bool scaling, ssize_t decayMs,
-                 std::optional<SharedArenaBacking> backing = std::nullopt);
+                 std::optional<SharedArenaBacking> backing = std::nullopt, bool exactHostSize = false);
 
     /**
      * @brief Init ArenaManager.
@@ -511,6 +513,7 @@ private:
     WaitPost destroyWaitPost_;
     uint64_t maxTenantSize_ = 0;
     const std::optional<SharedArenaBacking> backing_;
+    const bool exactHostSize_;
 
     SharedMutex registerMutex_;
     std::unordered_map<CacheType, AllocatorFuncRegister> funcRegisterList_;

@@ -29,6 +29,7 @@ typedef enum DsHixlResult {
     DS_HIXL_INVALID_ARGUMENT = 1,
     DS_HIXL_NOT_SUPPORTED = 2,
     DS_HIXL_RUNTIME_ERROR = 3,
+    DS_HIXL_NOT_CONNECTED = 4,
 } DsHixlResult;
 
 #define DS_HIXL_MEMORY_DEVICE 0U

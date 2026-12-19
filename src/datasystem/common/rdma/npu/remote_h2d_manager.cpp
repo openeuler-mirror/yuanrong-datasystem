@@ -114,7 +114,7 @@ Status RemoteH2DManager::InitClientRoce(int32_t device)
 
 bool RemoteH2DManager::IsRemoteH2DEnabled()
 {
-    return clientDeviceId_.load() >= 0 || transfer::WorkerAscendType() == transfer::AscendTransferType::ROCE;
+    return clientDeviceId_.load() >= 0;
 }
 
 Status RemoteH2DManager::SetDeviceIdx(std::optional<int32_t> specifiedDevId)

@@ -90,7 +90,7 @@ private:
                                       const std::vector<uint32_t> &shmIndexMapping,
                                       std::shared_ptr<ShmUnit> &shmUnit);
 
-    Status FillMultiCreateShmUnits(const MultiCreateReqPb &req, const std::string &tenantId,
+    Status FillMultiCreateShmUnits(const MultiCreateReqPb &req, const std::vector<std::string> &objectKeys,
                                    const ClientKey &clientId,
                                    const std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
                                    const std::vector<uint32_t> &shmIndexMapping,
@@ -118,31 +118,30 @@ private:
      * @brief Helper function to allocate aggregated memory for objects creation.
      * @param[in] req The multi create request.
      * @param[in] resp Existence mask from the pre-allocation lookup.
-     * @param[in] tenantId The tenant id.
+     * @param[in] firstObjectKey First key in the authenticated namespace.
      * @param[out] shmOwners The allocated shared memory chunks.
      * @param[out] shmIndexMapping The object key to shmOwners index mapping.
      * @return Status of the call.
      */
     Status AggregateAllocateHelper(const MultiCreateReqPb &req, const MultiCreateRspPb &resp,
-                                   const std::string &tenantId, std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
+                                   const std::string &firstObjectKey, std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
                                    std::vector<uint32_t> &shmIndexMapping);
 
     /**
      * @brief The implementation of MultiCreate.
      * @param[in] req The MultiCreate request.
-     * @param[in] tenantId The tenant id.
+     * @param[in] objectKeys Keys in the authenticated namespace.
      * @param[out] resp The MultiCreate response.
      * @return Status of the call.
      */
-    Status MultiCreateImpl(const MultiCreateReqPb &req, const std::string &tenantId, MultiCreateRspPb &resp);
+    Status MultiCreateImpl(const MultiCreateReqPb &req, const std::vector<std::string> &objectKeys, MultiCreateRspPb &resp);
 
     /**
      * @brief Check existence of object.
-     * @param[in] req The MultiCreate request.
-     * @param[in] tenantId The tenant id.
+     * @param[in] objectKeys Keys in the authenticated namespace.
      * @param[in] resp The MultiCreate response.
      */
-    void CheckExistence(const MultiCreateReqPb &req, const std::string &tenantId, MultiCreateRspPb &resp);
+    void CheckExistence(const std::vector<std::string> &objectKeys, MultiCreateRspPb &resp);
 
     std::atomic<uint64_t> shmIdCounter{0};
     TbbCreatingAllocationTable creatingAllocations_;

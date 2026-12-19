@@ -52,9 +52,25 @@ Status HixlTransport::RegisterMemory(void *address, size_t bytes)
 
 Status HixlTransport::UnregisterMemory(void *address)
 {
+    std::vector<void *> addresses{ address };
+    return UnregisterMemories(addresses);
+}
+
+Status HixlTransport::UnregisterMemories(std::vector<void *> &addresses)
+{
+    RETURN_OK_IF_TRUE(addresses.empty());
     std::unique_lock<std::mutex> lock(mutex_);
+    Raii resume([&] {
+        if (!lock.owns_lock()) {
+            lock.lock();
+        }
+        --pendingDrains_;
+        available_.notify_all();
+    });
+    ++pendingDrains_;
     available_.wait(lock, [this] { return inFlight_ == 0; });
-    return transferExecutor_->UnregisterMemory(address);
+    lock.unlock();
+    return transferExecutor_->UnregisterMemories(addresses);
 }
 
 Status HixlTransport::GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const
@@ -64,11 +80,23 @@ Status HixlTransport::GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevi
 
 std::future<HixlTransferResult> HixlTransport::Submit(HixlTransferTask task)
 {
+    std::function<void()> noWork;
+    return Submit(std::move(task), noWork);
+}
+
+std::future<HixlTransferResult> HixlTransport::Submit(HixlTransferTask task, std::function<void()> &beforeWait)
+{
     std::unique_lock<std::mutex> lock(mutex_);
     if (!pool_ || stopping_) {
         return Completed(Status(K_NOT_READY, "HIXL transfer pool unavailable"));
     }
-    if (!available_.wait_until(lock, task.deadline, [this] { return stopping_ || inFlight_ < limit_; })) {
+    const auto hasCapacity = [this] { return pendingDrains_ == 0 && inFlight_ < limit_; };
+    if (!hasCapacity() && beforeWait) {
+        lock.unlock();
+        std::exchange(beforeWait, {})();
+        lock.lock();
+    }
+    if (!available_.wait_until(lock, task.deadline, [&] { return stopping_ || hasCapacity(); })) {
         return Completed(Status(K_RPC_DEADLINE_EXCEEDED, "HIXL admission deadline expired"));
     }
     if (stopping_) {
@@ -86,12 +114,13 @@ std::future<HixlTransferResult> HixlTransport::Submit(HixlTransferTask task)
         });
     } catch (const std::exception &e) {
         --inFlight_;
-        available_.notify_one();
+        available_.notify_all();
         return Completed(Status(K_RUNTIME_ERROR, e.what()));
     }
 }
 
-HixlTransferResult HixlTransport::ConsumeBatches(HixlOp op, HixlEndpointBatches &batches, HixlDeadline deadline)
+HixlTransferResult HixlTransport::ConsumeBatches(HixlOp op, HixlEndpointBatches &batches, HixlDeadline deadline,
+                                                  const std::function<void()> &whileInFlight)
 {
     std::vector<std::future<HixlTransferResult>> pending;
     pending.reserve(batches.size());
@@ -103,10 +132,14 @@ HixlTransferResult HixlTransport::ConsumeBatches(HixlOp op, HixlEndpointBatches 
             }
         }
     });
+    auto localWork = whileInFlight;
     for (auto &batch : batches) {
         batch.second.completed = false;
         pending.emplace_back(Submit({ op, batch.first, std::move(batch.second.segments), deadline,
-                                      batch.second.registrationEpoch }));
+                                      batch.second.registrationEpoch }, localWork));
+    }
+    if (localWork) {
+        localWork();
     }
     HixlTransferResult batch{ Status::OK() };
     auto endpoint = batches.begin();

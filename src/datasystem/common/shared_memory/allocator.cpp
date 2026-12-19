@@ -133,10 +133,12 @@ Status Allocator::InitUBTransportMemory(uint64_t size)
 }
 
 Status Allocator::Init(uint64_t shmSize, bool populate, bool scaling, ssize_t decayMs,
-                       int objectThreshold, int streamThreshold, std::optional<SharedArenaBacking> backing)
+                       int objectThreshold, int streamThreshold, std::optional<SharedArenaBacking> backing,
+                       bool exactHostSize)
 {
     if (arenaManager_) {
-        CHECK_FAIL_RETURN_STATUS(!backing, K_NOT_READY, "Cannot replace the backing of an initialized host allocator");
+        CHECK_FAIL_RETURN_STATUS(!backing && !exactHostSize, K_NOT_READY,
+                                 "Cannot change the mapping policy of an initialized host allocator");
         return Status::OK();
     }
     if (backing) {
@@ -147,7 +149,7 @@ Status Allocator::Init(uint64_t shmSize, bool populate, bool scaling, ssize_t de
         RETURN_IF_NOT_OK(ValidateSharedMemoryPopulateFlags(populate));
     }
     RETURN_IF_NOT_OK(InitSharedMemory(shmSize, objectThreshold, streamThreshold));
-    arenaManager_ = std::make_unique<ArenaManager>(populate, scaling, decayMs, std::move(backing));
+    arenaManager_ = std::make_unique<ArenaManager>(populate, scaling, decayMs, std::move(backing), exactHostSize);
     arenaManager_->Init();
     return Status::OK();
 }
@@ -496,6 +498,15 @@ Status Allocator::FdToPointer(const ArenaGroupKey &key, int fd, std::pair<void *
     std::shared_ptr<ArenaGroup> arenaGroup;
     RETURN_IF_NOT_OK(arenaManager_->GetArenaGroup(key, arenaGroup));
     return arenaGroup->FdToPointer(fd, ptrMmapSz);
+}
+
+Status Allocator::GetArenaInfo(const ArenaGroupKey &key, std::vector<std::pair<void *, uint64_t>> &ranges) const
+{
+    ranges.clear();
+    RETURN_RUNTIME_ERROR_IF_NULL(arenaManager_);
+    std::shared_ptr<ArenaGroup> group;
+    RETURN_IF_NOT_OK(arenaManager_->GetArenaGroup(key, group));
+    return group->GetMappedRanges(ranges);
 }
 
 Status Allocator::GetMemStat(ShmMemStat &shmMemStat)
