@@ -712,6 +712,8 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   its own reachable IPv4 via `DS_HIXL_D2RH_LOCAL_IP`. Endpoint selection does not probe the network or select a replica.
   Only the HIXL engines consume the relay-pool specification. FabricMem and BufferPool transfers not using SHM
   group descriptors by **target engine endpoint**. `MultiPublish` follows the confirmed copy in both paths.
+- Python multi-buffer reads and writes query the calling thread's current device once per call.
+  The caller must ensure every address across all keys belongs to that device; the SDK does not check individual pointers.
 - Python exposes `CoordinatorServiceDiscovery`. When a
   `KVClient` or `HeteroClient` is constructed with the discovery wrapper, the Python layer passes the native `IServiceDiscovery`
   object from the wrapper's public `native_discovery` property into the native client constructor so the C++

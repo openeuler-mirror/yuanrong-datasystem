@@ -134,6 +134,13 @@ TEST(HixlConfigurationTest, WorkerValidatesRawCapacityBeforeStartingEngines)
     ASSERT_TRUE(inject::Set(hook, "return(K_OK)").IsOk());
     FLAGS_ascend_transfer_type = "HccsFabricMem";
     FLAGS_ascend_hccs_buffer_pool = "ignored";
+    for (const char *empty : { "", "  " }) {
+        FLAGS_ascend_device_ids = empty;
+        HixlOptions options{};
+        const auto rc = ReadWorkerHixlConfig(AscendTransferType::HCCS_FABRIC_MEM, "127.0.0.1", 0, options);
+        EXPECT_EQ(rc.GetCode(), K_INVALID);
+        EXPECT_NE(rc.GetMsg().find("non-empty device list"), std::string::npos);
+    }
     FLAGS_ascend_device_ids = "0,1";
     std::shared_ptr<HixlSession> owner;
     auto start = [&](uint64_t mib) { return StartWorkerHixl(WorkerAscendType(), "127.0.0.1", mib, owner); };
@@ -155,9 +162,11 @@ TEST(HixlConfigurationTest, WorkerValidatesRawCapacityBeforeStartingEngines)
     EXPECT_EQ(start(3072).GetMsg(), missingPool.GetMsg());
     FLAGS_ascend_hccs_buffer_pool = "4:8";
     EXPECT_TRUE(start(3072).IsOk());
-    for (const char *bad : { "", "1,", ",1", "1,,2", "1,1", "-1", "0,x" }) {
+    for (const char *bad : { "1,", ",1", "1,,2", "1,1", "-1", "0,x" }) {
         FLAGS_ascend_device_ids = bad;
-        EXPECT_EQ(StartWorkerHixl(AscendTransferType::HCCS_BUFFER_POOL, "127.0.0.1", 64, owner).GetCode(), K_INVALID);
+        const auto rc = StartWorkerHixl(AscendTransferType::HCCS_BUFFER_POOL, "127.0.0.1", 64, owner);
+        EXPECT_EQ(rc.GetCode(), K_INVALID);
+        EXPECT_NE(rc.GetMsg().find("distinct nonnegative"), std::string::npos);
     }
     FLAGS_ascend_device_ids.clear();
     EXPECT_EQ(WorkerAscendType(), AscendTransferType::NONE);

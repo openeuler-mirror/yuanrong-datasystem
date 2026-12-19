@@ -87,6 +87,8 @@ inline Status ValidateAscendBufferPool(std::string_view spec)
 
 inline Status ParseAscendDevices(std::string_view list, std::vector<int32_t> &devices)
 {
+    CHECK_FAIL_RETURN_STATUS(list.find_first_not_of(" \t\r\n") != list.npos, K_INVALID,
+                             "ascend_device_ids requires a non-empty device list");
     std::vector<int32_t> parsed;
     size_t end;
     do {

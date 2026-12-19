@@ -5,8 +5,9 @@ yr.datasystem.hetero_client.HeteroClient.mset_d2h
 
     将 device 的数据写入到 host 中。若 device 的 blob 中存在多个内存地址时，会自动将数据拼接后写入 host。
 
+    仅写入不存在的 key。已存在的 key 会被跳过，不会覆盖，其内容和长度保持不变。即使所有 key 都已存在，调用也会成功返回 ``None``，不返回被跳过的 key 列表。
+
     若 host 的 key 不再使用，可调用 delete 接口删除。
-    mset_d2h 成功的数据是immutable的，不要对已存在的key set新值，否则新值不会生效。   
 
     参数：
         - **keys** (list) - host 的 key 列表。约束：传入的key的数量 `<=10000`。

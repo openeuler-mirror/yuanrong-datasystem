@@ -282,11 +282,11 @@ class HeteroClient:
     ) -> list:
         """Get host objects directly into multiple device buffers per key.
 
-        The device holding every destination address is discovered from the calling thread's
-        current device context (the ACL context the caller, e.g. a vLLM rank worker, binds
-        beforehand), so it does not need to be passed in. All addresses in one call must still
-        reside on the same device. In HCCS mode the destination lengths define the split
-        for each key and must add up to the stored byte count.
+        The caller must ensure that every destination address across all keys belongs to the
+        calling thread's current device. The SDK queries the current device once and does not
+        check individual addresses. For buffers on different devices, bind each device and
+        issue a separate call. In HCCS mode the destination lengths define the split for
+        each key and must add up to the stored byte count.
 
         Args:
             keys(list): Keys in the host. The number of keys cannot exceed 30,000.
@@ -348,6 +348,10 @@ class HeteroClient:
         the device automatically combines data and writes the data to the host.
         If the key of the host is no longer used, you can call the delete interface to delete it.
 
+        Only missing keys are written. Existing keys are skipped; their contents and lengths
+        remain unchanged. If all keys already exist, the call still succeeds and returns
+        ``None``. Skipped keys are not reported.
+
         Args:
             keys(list): The data list of string type. Constraint: The number of keys cannot exceed 10,000.
             data_blob_list(list): The list of data info.
@@ -379,10 +383,14 @@ class HeteroClient:
     ) -> None:
         """Write multiple device buffers per key directly into host objects.
 
-        The device holding every source address is discovered from the calling thread's
-        current device context (the ACL context the caller, e.g. a vLLM rank worker, binds
-        beforehand), so it does not need to be passed in. All addresses in one call must still
-        reside on the same device.
+        Only missing keys are written. Existing keys are skipped; their contents and lengths
+        remain unchanged. If all keys already exist, the call still succeeds and returns
+        ``None``. Skipped keys are not reported.
+
+        The caller must ensure that every source address across all keys belongs to the
+        calling thread's current device. The SDK queries the current device once and does not
+        check individual addresses. For buffers on different devices, bind each device and
+        issue a separate call.
 
         Args:
             keys(list): Keys to store in the host. The number of keys cannot exceed 30,000.
