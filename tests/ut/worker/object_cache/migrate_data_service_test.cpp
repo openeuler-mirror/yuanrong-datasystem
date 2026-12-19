@@ -1580,14 +1580,19 @@ TEST_F(NotifyRemoteGetMigrationTest, OrdinaryRemoteGetDefersMetadataCleanupAndPr
 TEST_F(NotifyRemoteGetMigrationTest, OrdinaryRemoteGetCleansRegisteredVersionAfterRetryQueryMetaFailure)
 {
     constexpr uint64_t queryMetaVersion = 43;
+    static constexpr char beforeBackoff[] = "TryGetObjectFromRemote.BeforeBackoff";
+    constexpr size_t pullMisses = 6;
     const std::string objectKey = "ordinary-remote-get-query-meta-retry-failure";
     RouteObjectToMaster(objectKey, leavingWorkerAddress_);
     RemoteGetCleanupState state;
     auto api = std::make_shared<MigrateTestWorkerMasterOCApi>(leavingWorkerAddress_, localAddress_);
-    api->queryMeta_ = [this, &objectKey, queryMetaVersion,
-                       &state](master::QueryMetaReqPb &, uint64_t, master::QueryMetaRspPb &rsp,
-                               std::vector<RpcMessage> &) {
-        if (state.queryMetaCalls++ > 0) {
+    api->queryMeta_ = [this, &objectKey, queryMetaVersion, &state](master::QueryMetaReqPb &req, uint64_t,
+                                                                   master::QueryMetaRspPb &rsp,
+                                                                   std::vector<RpcMessage> &) {
+        EXPECT_FALSE(req.skip_add_location());
+        const size_t misses = state.queryMetaCalls++;
+        EXPECT_EQ(inject::GetExecuteCount(beforeBackoff), misses > 0 ? misses - 1 : 0);
+        if (misses >= pullMisses) {
             return Status(K_RPC_PEER_DEAD, "query meta retry failed");
         }
         auto queryMeta = MakeQueryMeta();
@@ -1606,15 +1611,19 @@ TEST_F(NotifyRemoteGetMigrationTest, OrdinaryRemoteGetCleansRegisteredVersionAft
     };
     workerMasterApiManager_->SetDefaultApi(api);
     auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
-    request->GetObjects().emplace(objectKey, GetObjInfo{});
+    GetReqPb getReq;
+    getReq.add_object_keys(objectKey);
+    DS_ASSERT_OK(request->Init("", getReq, nullptr, nullptr, nullptr, ClientKey::Intern("retry-client")));
     ScopedRequestContext requestContext;
     GetRequestContext()->reqTimeoutDuration.Init(REMOTE_GET_CLEANUP_TIMEOUT_MS);
     DS_ASSERT_OK(inject::Set("worker.remote_get_failed", "return(K_WORKER_PULL_OBJECT_NOT_FOUND)"));
     Raii clearInject([]() { (void)inject::Clear("worker.remote_get_failed"); });
+    DS_ASSERT_OK(inject::Set(beforeBackoff, "call()"));
+    Raii clearBackoff([]() { (void)inject::Clear(beforeBackoff); });
 
     DS_ASSERT_OK(impl_->TryGetObjectFromRemote(0, request, { ReadKey(objectKey) }));
 
-    EXPECT_EQ(state.queryMetaCalls, 2U);
+    EXPECT_EQ(state.queryMetaCalls, pullMisses + 1);
     EXPECT_EQ(state.removeMetaCalls, 1U);
     EXPECT_EQ(state.removedVersion, queryMetaVersion);
     EXPECT_EQ(state.removeCause, master::RemoveMetaReqPb::ROLLBACK_UNACK);

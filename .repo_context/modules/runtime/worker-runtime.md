@@ -318,6 +318,9 @@
     immediately instead of rebuilding the same dead peer's RPC stub until the configured request timeout expires.
     Background reconciliation and metadata push paths retain their bounded stub-rebuild retry because those operations
     are idempotent and must tolerate a restarting metadata owner.
+  - `TryGetObjectFromRemote` retries after releasing object locks. When the pending key count stays unchanged,
+    consecutive retries wait 0, 1, 2, 4, then at most 5 ms. A smaller pending set resets the delay. Each wait
+    preserves the 100 ms cleanup budget and the Worker checks the remaining time again before retrying.
   - `DeleteObjectsMetaUnacked`, used by remote-Get failure paths that retained an exact `QueryMeta` version, sends
     `RemoveMetaReqPb::ROLLBACK_UNACK`. The metadata owner removes the requester location only when that version still
     matches and the location remains `UNACK`; an `ACK`, a newer version, or a missing location is an idempotent no-op,

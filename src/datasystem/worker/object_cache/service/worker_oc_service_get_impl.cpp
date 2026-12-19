@@ -1224,6 +1224,8 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
     std::unordered_set<std::string> failedIds;
     std::unordered_set<std::string> cleanupIds;
     std::unordered_map<std::string, uint64_t> failedKeyVersions;
+    static constexpr int64_t retryDelaysMs[] = { 0, 1, 2, 4, 5 };
+    size_t backoffStep = 0;
     Status status;
 
     do {
@@ -1237,6 +1239,19 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
         }
         int64_t remainTimeMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();
         INJECT_POINT_NO_RETURN("TryGetObjectFromRemote.NoRetry", [&remainTimeMs] { remainTimeMs = 0; });
+        if (needRetryIds.size() < needRemoteGetIds.size()) {
+            backoffStep = 0;
+        } else if (status.GetCode() != K_OUT_OF_MEMORY && remainTimeMs > REMOTE_GET_CLEANUP_HEADROOM_MS) {
+            // Let invalidations acquire the object locks released by this attempt before retrying the same keys.
+            const int64_t delayMs = retryDelaysMs[backoffStep];
+            backoffStep = std::min(backoffStep + 1, std::size(retryDelaysMs) - 1);
+            if (delayMs > 0) {
+                const int64_t budgetMs = remainTimeMs - REMOTE_GET_CLEANUP_HEADROOM_MS;
+                INJECT_POINT_NO_RETURN("TryGetObjectFromRemote.BeforeBackoff");
+                SleepCurrentFor(std::chrono::milliseconds(std::min(delayMs, budgetMs)));
+                remainTimeMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();
+            }
+        }
         // If we meets OOM, never try get again because there is no space for us to save the objects.
         if (status.GetCode() == K_OUT_OF_MEMORY || remainTimeMs <= REMOTE_GET_CLEANUP_HEADROOM_MS) {
             // Budget exhausted while some keys are still pending retry (remote persistently
