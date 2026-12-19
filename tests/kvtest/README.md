@@ -2,6 +2,8 @@
 
 独立的 datasystem KVClient 性能测试工具，支持 Writer/Reader 角色分离、Cache 模式、Benchmark Set/Get 模式、多节点部署、K8s 自动发现。同时提供 Worker/Coordinator 独立部署测试程序（coordinator_test / worker_test）和外部服务发现模拟（mock_jf_server.py），用于验证独立集成部署与服务发现对接流程。
 
+跨节点文件系统验收使用 `deploy_client.py fs-check`。示例覆盖裸进程 SSH 与 Kubernetes Pod 内的现有 Linux FUSE 挂载。参见[分布式 Agent 文件系统基准设计与运行示例](docs/agent-filesystem-benchmark.md)。
+
 ## 编译与运行
 
 ```bash

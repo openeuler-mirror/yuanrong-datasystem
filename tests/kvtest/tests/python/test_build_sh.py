@@ -190,9 +190,12 @@ class TestKvtestPackage(unittest.TestCase):
             for name in ['kvtest', 'coordinator_test', 'worker_test']:
                 (root / 'build' / name).write_text('binary')
             for name in ['deploy_client.py', 'deploy_common.py', 'deploy_pods.py', 'deploy_jf.py',
-                         'parse_resource.py', 'tools/procmon.py',
-                         'tools/standalone_launcher.py', 'VERSION',
-                         'config/config.json.example', 'config/deploy.json.example']:
+                         'fs_bench.py', 'fs_check.py', 'fs_report.py', 'log_collect.py',
+                         'parse_resource.py', 'tools/procmon.py', 'tools/fs_fixture.py',
+                         'tools/fs_mount_probe.py', 'tools/fs_workload.py',
+                         'tools/build_redis_afs.sh', 'tools/standalone_launcher.py', 'VERSION',
+                         'config/config.json.example', 'config/config.cuda.json.example',
+                         'config/deploy.json.example']:
                 shutil.copy2(KVTEST_DIR / name, root / name)
             runtime = root / 'build/lib/libjemalloc.so.2'
             runtime.write_text('profiling runtime')
@@ -211,6 +214,10 @@ class TestKvtestPackage(unittest.TestCase):
                     self.assertEqual((root / 'output' / name).read_text(),
                                      'binary' if enabled else 'replacement')
                 self.assertTrue((root / 'output/standalone_launcher.py').is_file())
+                for name in ['fs_bench.py', 'fs_check.py', 'fs_report.py', 'log_collect.py']:
+                    self.assertTrue((root / 'output' / name).is_file())
+                for name in ['fs_fixture.py', 'fs_mount_probe.py', 'fs_workload.py', 'build_redis_afs.sh']:
+                    self.assertTrue((root / 'output' / 'tools' / name).is_file())
                 result = subprocess.run(
                     ['python3', str(root / 'output/deploy_client.py'), 'deploy', '--help'],
                     cwd=root, capture_output=True, text=True)
