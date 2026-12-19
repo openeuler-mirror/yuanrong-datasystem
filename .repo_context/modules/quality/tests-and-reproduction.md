@@ -542,9 +542,7 @@ DS_URMA_DEV_NAME=<device> \
   - `test_kv_cache_client.py`
   - `test_sc_client.py`
   - `test_device_oc_client.py`
-  - `test_ds_tensor_client.py`: NPU-only tensor paths require `BUILD_HETERO_NPU=on` with ACL/torch_npu or MindSpore
-    dependencies; GPU tensor coverage requires `BUILD_HETERO_GPU=on`, PyTorch, and a usable CUDA device, then runs real
-    CUDA tensors through DsTensorClient D2H/H2D paths.
+  - `test_hetero_client_multi_buffer.py` covers Python argument validation and native call forwarding.
   - `prefetch_tests/test_multi_key_prefetch.py`
 - `scripts/build_cmake.sh` runs Python tests by:
   - extracting the packaged tarball under `output`;

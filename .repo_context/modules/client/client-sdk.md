@@ -533,7 +533,7 @@ companion. The source currently implements the following consolidation boundary:
     input order, keys that were absent from the connected worker and whose `MultiPublish` result was confirmed
     successful. Existing local keys are excluded, and ambiguous RPC failures do not report unconfirmed keys. The async
     and Python result surfaces are unchanged.
-  - Python package `yr.datasystem` lazily exposes public SDK symbols, `DsTensorClient`, and optional transfer-engine
+  - Python package `yr.datasystem` lazily exposes public SDK symbols and optional transfer-engine
     bindings so importing `TransferEngine` alone does not eagerly load `libds_client_py` or its `libbrpc` dependency.
   - Client-direct pipeline RH2D serializes manager registration and response application, while independent worker
     batch-get RPCs fan out through the client-owned Get RPC pool after registration completes. The pool is passed
@@ -655,7 +655,6 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   - `object_client.py`
   - `stream_client.py`
   - `hetero_client.py`
-  - `ds_tensor_client.py`
   - `util.py`
 
 ### Verified Python layering
@@ -664,9 +663,6 @@ handler. Clearing the Router handler synchronously excludes later callback acces
 - `libds_client_py` is populated by `src/datasystem/pybind_api/pybind_register*.cpp`.
 - `pybind_register_cluster_query.cpp` exposes internal query functions and converts already-projected native results to
   Python dictionaries. `cli/query.py` owns only argument validation, JSON serialization, and exit codes.
-- `DsTensorClient` is a Python-side convenience layer built on top of `HeteroClient` and tensor pointer extraction.
-  The former page-attention-specific APIs and `PageAttnUtils` binding have been removed; callers use the remaining
-  generic D2H, H2D, and D2D tensor operations.
 - Python `HeteroClient` exposes synchronous `mget_h2d_from_multi_buffers` and `mset_d2h_from_multi_buffers` fast paths
   for callers that already own per-key device address and size arrays. The pybind boundary builds request-local
   `DeviceBlobList` descriptors directly from the nested Python lists, without first materializing nested C++ address
@@ -1020,7 +1016,6 @@ handler. Clearing the Router handler synchronously excludes later callback acces
     it definitely unsent. Get admission and the Client-local CQE-status-`4` sender circuit remain independent. The
     transport reconcile thread restores a quarantined target only after an exact Client-to-Worker UB WRITE probe and
     current topology-incarnation fencing succeed.
-  - Python `DsTensorClient` depends on `HeteroClient`; tensor features are not an independent transport stack.
 - Useful debug points:
   - `src/datasystem/client/object_cache/object_client_impl.cpp`
   - `src/datasystem/client/service_discovery.cpp`
@@ -1218,7 +1213,6 @@ handler. Clearing the Router handler synchronously excludes later callback acces
 ## Open Questions
 
 - Should service discovery be documented as a C++-only advanced entrypoint for now, since Python constructors do not currently expose it directly?
-- Should `DsTensorClient` live in this module document permanently, or split into a future hetero/transfer-engine focused document once that area is deepened?
 
 ## Coordinator Set admission redirects
 

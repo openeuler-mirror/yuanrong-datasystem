@@ -33,8 +33,6 @@ __all__ = [
     "FutureTimeoutException",
     "Blob",
     "DeviceBlobList",
-    "DsTensorClient",
-    "CopyRange",
     "MetaInfo",
     "Future",
     "CoordinatorServiceDiscovery",
@@ -66,8 +64,6 @@ _LAZY_EXPORTS = {
     "CoordinatorServiceDiscovery": ("yr.datasystem.service_discovery", "CoordinatorServiceDiscovery"),
     "CoordinatorServiceDiscoveryOptions": ("yr.datasystem.service_discovery", "CoordinatorServiceDiscoveryOptions"),
     "ServiceAffinityPolicy": ("yr.datasystem.service_discovery", "ServiceAffinityPolicy"),
-    "DsTensorClient": ("yr.datasystem.ds_tensor_client", "DsTensorClient"),
-    "CopyRange": ("yr.datasystem.ds_tensor_client", "CopyRange"),
 }
 _LAZY_EXPORTS.update(_STREAM_EXPORTS)
 

@@ -7,7 +7,6 @@ Python
    :hidden:
    :maxdepth: 1
 
-   yr.datasystem.DsTensorClient
    yr.datasystem.hetero_client.HeteroClient
    yr.datasystem.hetero_client.Blob
    yr.datasystem.hetero_client.DeviceBlobList
@@ -27,45 +26,6 @@ Python
    yr.datasystem.stream_client.Producer
    yr.datasystem.stream_client.Consumer
    yr.datasystem.stream_client.SubconfigType
-
-Tensor接口
------------------
-
-.. list-table::
-   :header-rows: 0
-   :widths: 30 70
-  
-   * - :doc:`yr.datasystem.DsTensorClient.init <yr.datasystem.DsTensorClient.init>`
-     - 初始化数据系统客户端。
-   * - :doc:`yr.datasystem.DsTensorClient.mset_d2h <yr.datasystem.DsTensorClient.mset_d2h>` 
-     - 将 device 的数据写入到 host 中。
-   * - :doc:`yr.datasystem.DsTensorClient.mget_h2d <yr.datasystem.DsTensorClient.mget_h2d>`
-     - 从 host 中获取数据并写入 device 中。
-   * - :doc:`yr.datasystem.DsTensorClient.async_mset_d2h <yr.datasystem.DsTensorClient.async_mset_d2h>`
-     - 将 device 的数据写入到 host 中的异步接口。
-   * - :doc:`yr.datasystem.DsTensorClient.async_mget_h2d <yr.datasystem.DsTensorClient.async_mget_h2d>`
-     - 从 host 中获取数据并写入 device 中的异步接口。
-   * - :doc:`yr.datasystem.DsTensorClient.delete <yr.datasystem.DsTensorClient.delete>`
-     - 删除 host 中的 key。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_send <yr.datasystem.DsTensorClient.dev_send>`
-     - 将 device 上的 Tensor 缓存作为数据系统的异构对象发送。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_recv <yr.datasystem.DsTensorClient.dev_recv>`
-     - 接收数据系统的异构对象，并将数据写入 tensors。
-   * - :doc:`yr.datasystem.DsTensorClient.exist <yr.datasystem.DsTensorClient.exist>`
-     - 检查给定 key 在数据系统中是否存在。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_mset <yr.datasystem.DsTensorClient.dev_mset>`
-     - 通过数据系统缓存 device 上的数据。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_mget <yr.datasystem.DsTensorClient.dev_mget>`
-     - 获取 device 中的数据，并写入到 Tensor 中。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_mget_into_tensor <yr.datasystem.DsTensorClient.dev_mget_into_tensor>`
-     - 从 device 中获取多个 key 的数据，并根据复制范围写入到单个目标 Tensor 的指定位置。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_local_delete <yr.datasystem.DsTensorClient.dev_local_delete>`
-     - 从数据系统删除本节点上此 key 的元数据，不再管理此 key 对应的 device 内存。
-   * - :doc:`yr.datasystem.DsTensorClient.dev_delete <yr.datasystem.DsTensorClient.dev_delete>`
-     -  从数据系统删除此 key 的元数据，不再管理此 key 对应的 device 内存。
-   * - :doc:`yr.datasystem.DsTensorClient.async_dev_delete <yr.datasystem.DsTensorClient.async_dev_delete>`
-     -  从数据系统删除此 key 的元数据的异步接口，删除成功后不再管理此 key 对应的 device 内存。
-
 
 异构对象接口
 -----------------
