@@ -690,8 +690,9 @@ Status ArenaManager::DestroyAllArenaGroup()
 
 void ArenaManager::SetReleaseableTenant(const ArenaGroupKey &key)
 {
-    // The worker preallocates the default external host pool for reuse until shutdown.
-    if (backing_ && key.type == CacheType::MEMORY && key.tenantId == DEFAULT_TENANT_ID) {
+    // Peers retain the registered address of the default host pool until shutdown.
+    if (key.type == CacheType::MEMORY && key.tenantId == DEFAULT_TENANT_ID
+        && (backing_ || (IsUrmaEnabled() && IsRegisterWholeArenaEnabled()))) {
         return;
     }
 

@@ -915,6 +915,22 @@ TEST_F(UrmaObjectClientTest, InvalidFastTransportMemSizeCheck)
     ASSERT_EQ(status.GetCode(), StatusCode::K_INVALID);
 }
 
+TEST_F(UrmaObjectClientTest, FirstWriteAndRemoteGetWithoutWarmup)
+{
+    DS_ASSERT_OK(inject::Set(CLIENT_WARMUP_SKIP, "call()"));
+    std::shared_ptr<KVClient> writer;
+    std::shared_ptr<KVClient> reader;
+    InitTestKVClient(0, writer);
+    InitTestKVClient(1, reader);
+
+    const auto key = NewObjectKey();
+    const std::string value(UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes + 1, 'a');
+    DS_ASSERT_OK(writer->Set(key, value));
+    std::string actual;
+    DS_ASSERT_OK(reader->Get(key, actual));
+    EXPECT_EQ(actual, value);
+}
+
 TEST_F(UrmaObjectClientTest, UrmaRemoteGetSmall)
 {
     std::shared_ptr<ObjectClient> client1;
