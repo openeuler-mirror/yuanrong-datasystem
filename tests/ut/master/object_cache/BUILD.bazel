@@ -55,6 +55,10 @@ ds_cc_test(
     name = "master_dev_oc_manager_test",
     srcs = ["master_dev_oc_manager_test.cpp"],
     deps = [
+        "//tests/common/binmock:binmock",
+        "//src/datasystem/common/eventloop:common_event_loop",
+        "//src/datasystem/common/rpc:rpc_server_stream_base",
+        "//src/datasystem/common/util:request_context",
         "//src/datasystem/worker:add_miss_libs_fixme",
         "//src/datasystem/common/immutable_string",
         "//src/datasystem/common/inject:common_inject",
