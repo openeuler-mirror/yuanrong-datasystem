@@ -293,7 +293,6 @@ include/datasystem/
 python/yr/datasystem/
 - BUILD.bazel
 - __init__.py
-- ds_tensor_client.py
 - hetero_client.py
 - kv_client.py
 - object_client.py
@@ -479,7 +478,6 @@ tests/
   - test_cli_stop.py
   - test_cli_up.py
   - test_device_oc_client.py
-  - test_ds_tensor_client.py
   - test_dsbench.py
   - test_hetero_client_multi_buffer.py
   - test_kv_cache_client.py
@@ -731,7 +729,6 @@ example/
   - object.xml
   - stream.xml
 - python/
-  - ds_tensor_client_example.py
   - hetero_client_example.py
   - kv_client_example.py
   - object_client_example.py
