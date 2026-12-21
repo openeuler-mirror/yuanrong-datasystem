@@ -172,9 +172,12 @@ Status WorkerDeviceOcManager::ProcessGetDeviceObjectRequest(
 
     TimerQueue::TimerImpl timer;
     auto traceID = Trace::Instance().GetTraceID();
+    auto rpcDeadline = GetRequestContext()->reqTimeoutDuration;
     RETURN_IF_NOT_OK(TimerQueue::GetInstance()->AddTimer(
         std::min<int64_t>(subTimeout, remainingTimeMs),
-        [this, subTimeout, request, traceID]() {
+        [this, subTimeout, request, traceID, rpcDeadline]() {
+            ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
+            GetRequestContext()->reqTimeoutDuration = rpcDeadline;
             TraceGuard traceGuard = Trace::Instance().SetTraceNewID(traceID);
             LOG(ERROR) << "The device get request times out, the sub timeout: " << subTimeout
                        << " clientId: " << request->clientId_ << ", satisfied num: " << request->numSatisfiedObjects_

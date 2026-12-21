@@ -255,9 +255,12 @@ private:
         // If no result is found, add a subscription request.
         TimerQueue::TimerImpl timer;
         const auto &traceID = Trace::Instance().GetTraceID();
+        auto rpcDeadline = GetRequestContext()->reqTimeoutDuration;
         RETURN_IF_NOT_OK(TimerQueue::GetInstance()->AddTimer(
             std::min<int64_t>(subTimeout, remainingTimeMs),
-            [this, request, doneRequestCallBack, traceID, subTimeout]() {
+            [request, doneRequestCallBack, traceID, subTimeout, rpcDeadline]() {
+                ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
+                GetRequestContext()->reqTimeoutDuration = rpcDeadline;
                 TraceGuard traceGuard = Trace::Instance().SetTraceNewID(traceID);
                 LOG(ERROR) << "The device request times out, the sub timeoutMs: " << subTimeout
                            << ", clientId: " << request->clientId_ << ", deviceId: " << request->deviceId_

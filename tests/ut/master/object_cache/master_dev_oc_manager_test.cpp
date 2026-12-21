@@ -17,12 +17,19 @@
 /**
  * Description: Test master device object manager class.
  */
+#include <chrono>
+#include <future>
 #include <string>
+#include <thread>
 
 #include "ut/common.h"
+#include "../../../common/binmock/binmock.h"
+#include "datasystem/common/eventloop/timer_queue.h"
 #include "datasystem/common/immutable_string/immutable_string.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/rpc/rpc_server_stream_base.h"
 #include "datasystem/common/util/random_data.h"
+#include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/master/object_cache/device/master_dev_oc_manager.h"
 #include "datasystem/master/object_cache/device/master_dev_oc_directory.h"
@@ -36,6 +43,12 @@ namespace ut {
 constexpr int ABNORMAL_EXIT_CODE = -2;
 class MasterDevOcManagerTest : public CommonTest {
 public:
+    void TearDown() override
+    {
+        RELEASE_STUBS
+        CommonTest::TearDown();
+    }
+
     RandomData randomData_;
 };
 
@@ -209,6 +222,91 @@ void SetGetP2PMetaReqPb(GetP2PMetaReqPb &req, std::string objectKey, std::string
 {
     auto deviceMeta = req.add_dev_obj_meta();
     SetDeviceObjectMetaPb(*deviceMeta, objectKey, clientId, deviceId);
+}
+
+static void CheckP2PTimeoutPreservesDeadline(int64_t subTimeoutMs)
+{
+    using testing::_;
+    ASSERT_TRUE(TimerQueue::GetInstance()->Initialize());
+    ScopedRequestContext caller(ScopedRequestContext::IsolatedTask{});
+    constexpr int64_t rpcTimeoutMs = 30000;
+    GetRequestContext()->reqTimeoutDuration.Init(rpcTimeoutMs);
+    MasterDevOcManager manager;
+    manager.Init();
+    GetP2PMetaReqPb req;
+    SetGetP2PMetaReqPb(req, "missing", "receiver", 0);
+    req.set_sub_timeout(subTimeoutMs);
+    std::function<void()> callback;
+    if (subTimeoutMs > 0) {
+        BINEXPECT_CALL(&TimerQueue::AddTimer, (_, _, _))
+            .WillOnce(testing::DoAll(testing::SaveArg<1>(&callback), testing::Return(Status::OK())));
+    }
+    std::promise<std::pair<GetP2PMetaRspPb, Status>> promise;
+    auto reply = promise.get_future();
+    auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetP2PMetaRspPb, GetP2PMetaReqPb>>(
+        req, std::move(promise));
+    DS_ASSERT_OK(rpc->Read(req));
+    DS_ASSERT_OK(manager.ProcessGetP2PMetaRequest(req, rpc));
+    if (subTimeoutMs > 0) {
+        ASSERT_TRUE(callback);
+        std::this_thread::sleep_for(std::chrono::milliseconds(subTimeoutMs));
+        std::thread timerThread([callback] {
+            auto *fallback = GetRequestContext();
+            ASSERT_TRUE(fallback->isFallbackContext);
+            fallback->reqTimeoutDuration.Init(rpcTimeoutMs);
+            callback();
+            EXPECT_EQ(GetRequestContext(), fallback);
+            EXPECT_GT(fallback->reqTimeoutDuration.CalcRealRemainingTime(), 0);
+        });
+        timerThread.join();
+    }
+    ASSERT_EQ(reply.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_EQ(reply.get().second.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_GT(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime(), 0);
+}
+
+TEST_F(MasterDevOcManagerTest, ImmediateP2PTimeoutPreservesCallerDeadline)
+{
+    CheckP2PTimeoutPreservesDeadline(0);
+}
+
+TEST_F(MasterDevOcManagerTest, DeferredP2PTimeoutPreservesFallbackDeadline)
+{
+    CheckP2PTimeoutPreservesDeadline(1);
+}
+
+TEST_F(MasterDevOcManagerTest, DeviceSubscriptionTimerIgnoresExpiredThreadDeadline)
+{
+    using testing::_;
+    ASSERT_TRUE(TimerQueue::GetInstance()->Initialize());
+    MasterDevOcManager manager;
+    manager.Init();
+    constexpr int64_t rpcTimeoutMs = 30000;
+    constexpr int64_t subTimeoutMs = 1000;
+    GetDataInfoReqPb req;
+    req.set_object_key("missing");
+    req.set_client_id("receiver");
+    req.set_sub_timeout(subTimeoutMs);
+    std::promise<std::pair<GetDataInfoRspPb, Status>> promise;
+    auto reply = promise.get_future();
+    auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetDataInfoRspPb, GetDataInfoReqPb>>(
+        req, std::move(promise));
+    DS_ASSERT_OK(rpc->Read(req));
+    std::function<void()> callback;
+    BINEXPECT_CALL(&TimerQueue::AddTimer, (_, _, _))
+        .WillOnce(testing::DoAll(testing::SaveArg<1>(&callback), testing::Return(Status::OK())));
+    ScopedRequestContext timerThread(ScopedRequestContext::IsolatedTask{});
+    GetRequestContext()->reqTimeoutDuration.Init(0);
+    {
+        ScopedRequestContext caller(ScopedRequestContext::IsolatedTask{});
+        GetRequestContext()->reqTimeoutDuration.Init(rpcTimeoutMs);
+        DS_ASSERT_OK(manager.ProcessGetDataInfoRequest(req, rpc));
+    }
+    ASSERT_TRUE(callback);
+    callback();
+    EXPECT_LE(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime(), 0);
+    ASSERT_EQ(reply.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_EQ(reply.get().second.GetCode(), K_NOT_FOUND);
 }
 
 void SetPutP2PmetaReq(PutP2PMetaReqPb &req, std::string objectKey, std::string clientId, int deviceId)

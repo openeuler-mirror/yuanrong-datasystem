@@ -197,8 +197,12 @@ Status MasterDevOcManager::ProcessGetP2PMetaRequest(
                 return DirectRespOrAddTimer<GetP2PMetaRequest>(
                     request,
                     [timer, subTimeout, this](std::shared_ptr<GetP2PMetaRequest> req) {
-                        int64_t elapsed = timer.ElapsedMilliSecond();
-                        GetRequestContext()->reqTimeoutDuration.Init(subTimeout - elapsed);
+                        ScopedRequestContext context;
+                        const int64_t subRemaining = subTimeout - static_cast<int64_t>(timer.ElapsedMilliSecond());
+                        auto &deadline = GetRequestContext()->reqTimeoutDuration;
+                        if (subRemaining < deadline.CalcRealRemainingTime()) {
+                            deadline.Init(subRemaining);
+                        }
                         return objectGetP2PMetaReqSubscriptionTable_->ReturnGetP2PMetaRequest(std::move(req));
                     },
                     subTimeout);

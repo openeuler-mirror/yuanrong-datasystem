@@ -49,6 +49,7 @@
 #include "datasystem/cluster/membership/membership_endpoint_view.h"
 #include "datasystem/cluster/routing/placement_facade.h"
 #include "datasystem/cluster/runtime/topology_snapshot_state.h"
+#include "datasystem/common/eventloop/timer_queue.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
@@ -1082,6 +1083,22 @@ public:
         CommonTest::TearDown();
     }
 
+    void StartSubscriptionGet(GetReqPb &req, int64_t rpcTimeoutMs, std::shared_ptr<GetRequest> &request,
+                              std::future<std::pair<GetRspPb, Status>> &reply)
+    {
+        std::promise<std::pair<GetRspPb, Status>> promise;
+        reply = promise.get_future();
+        auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetRspPb, GetReqPb>>(req, std::move(promise));
+        DS_ASSERT_OK(rpc->Read(req));
+        request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        DS_ASSERT_OK(request->Init("", req, impl_->memoryRefTable_, rpc, std::make_shared<ThreadPool>(1, 1, "get_test"),
+                                   ClientKey::Intern("reader")));
+        BINEXPECT_CALL(&WorkerOcServiceGetImpl::TryGetObjectFromRemote, (_, _, _)).WillOnce(Return(Status::OK()));
+        ScopedRequestContext caller(ScopedRequestContext::IsolatedTask{});
+        GetRequestContext()->reqTimeoutDuration.Init(rpcTimeoutMs);
+        DS_ASSERT_OK(impl_->getProc_->ProcessGetObjectRequest(req.sub_timeout(), request));
+    }
+
     void AddObject(const std::string &objectKey, uint64_t version = 1, uint64_t dataSize = 1024)
     {
         auto obj = std::make_unique<ObjCacheShmUnit>();
@@ -1275,6 +1292,97 @@ private:
     memory::Allocator *allocator_{ nullptr };
     uint32_t savedArenaPerTenant_{ 0 };
 };
+
+static void CaptureSubscriptionTimer(std::function<void()> &callback)
+{
+    ASSERT_TRUE(TimerQueue::GetInstance()->Initialize());
+    BINEXPECT_CALL(&TimerQueue::AddTimer, (_, _, _))
+        .WillOnce(testing::DoAll(testing::SaveArg<1>(&callback), Return(Status::OK())));
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, GetTimerReturnsPartialHitDespiteExpiredThreadDeadline)
+{
+    DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+    constexpr int64_t rpcTimeoutMs = 30000;
+    constexpr int64_t subTimeoutMs = 1000;
+    constexpr size_t bytes = 64;
+    AddTransferableObject("hit", bytes);
+    GetReqPb req;
+    req.add_object_keys("hit");
+    req.add_object_keys("missing");
+    req.set_sub_timeout(subTimeoutMs);
+    std::future<std::pair<GetRspPb, Status>> reply;
+    std::shared_ptr<GetRequest> request;
+    std::function<void()> callback;
+    CaptureSubscriptionTimer(callback);
+    ScopedRequestContext timerThread(ScopedRequestContext::IsolatedTask{});
+    GetRequestContext()->reqTimeoutDuration.Init(0);
+    ASSERT_NO_FATAL_FAILURE(StartSubscriptionGet(req, rpcTimeoutMs, request, reply));
+    ASSERT_TRUE(callback);
+    ASSERT_EQ(request->GetReadyCount(), 1u);
+    ASSERT_EQ(request->GetNotReadyCount(), 1u);
+    callback();
+    EXPECT_LE(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime(), 0);
+    ASSERT_EQ(reply.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    auto [response, status] = reply.get();
+    DS_ASSERT_OK(status);
+    ASSERT_EQ(response.payload_info_size(), 1);
+    EXPECT_EQ(response.payload_info(0).object_key(), "hit");
+    EXPECT_EQ(response.payload_info(0).data_size(), bytes);
+    ASSERT_EQ(response.objects_size(), 1);
+    EXPECT_EQ(response.objects(0).object_key(), "missing");
+    EXPECT_EQ(response.objects(0).data_size(), -1);
+}
+
+TEST_F(WorkerOcServiceImplTest, GetTimerDoesNotRestartExpiredRpcDeadline)
+{
+    constexpr int64_t rpcTimeoutMs = 100;
+    constexpr int64_t subTimeoutMs = 1000;
+    GetReqPb req;
+    req.add_object_keys("missing");
+    req.set_sub_timeout(subTimeoutMs);
+    std::future<std::pair<GetRspPb, Status>> reply;
+    std::shared_ptr<GetRequest> request;
+    std::function<void()> callback;
+    CaptureSubscriptionTimer(callback);
+    ScopedRequestContext timerThread(ScopedRequestContext::IsolatedTask{});
+    GetRequestContext()->reqTimeoutDuration.Init();
+    ASSERT_NO_FATAL_FAILURE(StartSubscriptionGet(req, rpcTimeoutMs, request, reply));
+    ASSERT_TRUE(callback);
+    std::this_thread::sleep_for(std::chrono::milliseconds(rpcTimeoutMs));
+    callback();
+    EXPECT_GT(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime(), 0);
+    ASSERT_EQ(reply.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_EQ(reply.get().second.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+}
+
+TEST_F(WorkerOcServiceImplTest, DeviceGetTimerIgnoresExpiredThreadDeadline)
+{
+    constexpr int64_t rpcTimeoutMs = 30000;
+    constexpr int64_t subTimeoutMs = 1000;
+    WorkerDeviceOcManager manager(impl_.get());
+    GetDeviceObjectReqPb req;
+    std::promise<std::pair<GetDeviceObjectRspPb, Status>> promise;
+    auto reply = promise.get_future();
+    auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetDeviceObjectRspPb, GetDeviceObjectReqPb>>(
+        req, std::move(promise));
+    std::function<void()> callback;
+    CaptureSubscriptionTimer(callback);
+    BINEXPECT_CALL(&WorkerDeviceOcManager::TryGetDeviceObjectFromRemote, (_, _, _)).WillOnce(Return(Status::OK()));
+    ScopedRequestContext timerThread(ScopedRequestContext::IsolatedTask{});
+    GetRequestContext()->reqTimeoutDuration.Init(0);
+    {
+        ScopedRequestContext caller(ScopedRequestContext::IsolatedTask{});
+        GetRequestContext()->reqTimeoutDuration.Init(rpcTimeoutMs);
+        DS_ASSERT_OK(manager.ProcessGetDeviceObjectRequest({ "missing" }, rpc, subTimeoutMs,
+                                                           ClientKey::Intern("reader")));
+    }
+    ASSERT_TRUE(callback);
+    callback();
+    EXPECT_LE(GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime(), 0);
+    ASSERT_EQ(reply.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    DS_ASSERT_OK(reply.get().second);
+}
 
 #ifdef BUILD_PIPLN_H2D
 TEST_F(WorkerOcServiceImplWithAllocatorTest, Rh2dFullQueueLeavesBothRefilledObjectsUnlocked)

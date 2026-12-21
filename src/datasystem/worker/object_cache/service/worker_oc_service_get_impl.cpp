@@ -656,13 +656,16 @@ Status WorkerOcServiceGetImpl::ProcessGetObjectRequest(int64_t subTimeout, std::
 
     point.RecordAndReset(PerfKey::WORKER_PROCESS_GET_ADD_TIMER);
     auto timer = std::make_unique<TimerQueue::TimerImpl>();
+    auto rpcDeadline = GetRequestContext()->reqTimeoutDuration;
     auto traceContext = Trace::Instance().GetContext();
     auto weakThis = weak_from_this();
     // For exclusive connections: inform parent that an async child is deployed
     request->GetServerApi()->SetRequestInProgress();
     RETURN_IF_NOT_OK(TimerQueue::GetInstance()->AddTimer(
         std::min<int64_t>(subTimeout, remainingTimeMs),
-        [weakThis, subTimeout, request, traceContext, remainingTimeMs]() {
+        [weakThis, subTimeout, request, traceContext, remainingTimeMs, rpcDeadline]() {
+            ScopedRequestContext context(ScopedRequestContext::IsolatedTask{});
+            GetRequestContext()->reqTimeoutDuration = rpcDeadline;
             TraceGuard traceGuard = Trace::Instance().SetTraceContext(traceContext);
             LOG(ERROR) << "The get request times out, the sub timeout: " << subTimeout
                        << ", remainingTimeMs: " << remainingTimeMs << ", clientId: " << request->GetClientId()
