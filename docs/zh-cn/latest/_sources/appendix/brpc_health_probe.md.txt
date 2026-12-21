@@ -19,7 +19,7 @@ livenessProbe:
   httpGet:
     path: /health
     port: 31501
-  initialDelaySeconds: 10   # 给 worker + etcd 初始化留时间
+  initialDelaySeconds: 10   # 给 Worker 和 Coordinator 初始化留时间
   periodSeconds: 10
   failureThreshold: 3
 ```

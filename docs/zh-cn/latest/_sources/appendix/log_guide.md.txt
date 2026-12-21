@@ -6,7 +6,7 @@ openYuanrong datasystem 的日志分为以下类型：
 
 1. **运行日志**：记录客户端、服务端运行时的日志信息，包括 INFO、WARNING、ERROR、FATAL；更细粒度调试可通过 `VLOG` 与 gflags（如 `--v`）控制。
 2. **访问日志**：记录每一次访问客户端/服务端的请求，每个请求一条日志，用于定界上游是否访问客户端/服务端（需开启 `log_monitor`）。
-3. **请求第三方日志（request_out）**：记录 Worker 访问第三方组件的请求，每个请求一条日志，可用于定界 openYuanrong datasystem 是否成功访问该外部组件；当前实现中 **主要接入 ETCD gRPC**（需开启 `log_monitor`）。
+3. **请求第三方日志（request_out）**：记录 Worker 访问第三方组件的请求，每个请求一条日志，可用于定界 openYuanrong datasystem 是否成功访问该外部组件（需开启 `log_monitor`）。
 4. **资源日志**：定时输出 Worker 运行时关键资源信息，包括共享内存、Spill 磁盘、线程池、队列、流缓存相关统计等（需 `log_monitor` 且 `log_monitor_exporter=harddisk`）。
 5. **流缓存指标日志（sc_metrics）**：流缓存运行数据（需开启 `log_monitor`）。
 6. **容器/进程相关日志**：容器运行日志，管理和监控worker进程的生命周期。
@@ -29,7 +29,7 @@ openYuanrong datasystem 的日志分为以下类型：
 | 1 | datasystem_worker | `/path/yr_datasystem/logs/{log_filename}.INFO.log`（及 `.WARNING`、`.ERROR` 等轮转文件） | Worker 运行日志；`log_filename` 由部署配置决定，示例常为 `datasystem_worker` |
 | 2 | datasystem_worker | `/path/yr_datasystem/logs/access.log` | 访问 Worker POSIX 等接口的日志 |
 | 3 | datasystem_worker | `/path/yr_datasystem/logs/resource.log` | Worker 资源使用日志；默认关闭，由 `log_monitor` 控制 |
-| 4 | datasystem_worker | `/path/yr_datasystem/logs/request_out.log` | 访问第三方（当前主要为 ETCD）接口日志 |
+| 4 | datasystem_worker | `/path/yr_datasystem/logs/request_out.log` | 访问第三方接口日志 |
 | 5 | datasystem_worker | `/path/yr_datasystem/logs/sc_metrics.log` | 流缓存运行数据；由 `log_monitor` 控制是否开启 |
 | 6 | datasystem_worker | `/path/yr_datasystem/logs/container.log` | 容器运行日志，管理和监控worker进程的生命周期 |
 | 7 | datasystem_worker | `/path/yr_datasystem/logs/{log_filename}_operation.log` | 操作审计日志；记录 Init/Shutdown、构建 Commit、配置初始化快照及运行时 flag 变更（`UpdateConfig` 或配置文件热更新） |
@@ -62,13 +62,13 @@ Branch 仅写入普通运行日志，不写入 operation 日志。构建系统�
 | 1 | 运行日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| message |
 | 2 | 访问日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| status_code \| action \| cost \| data size \| request param\| response param |
 | 3 | 访问第三方日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| status_code \| action \| cost \| data size \| request param\| response param |
-| 4 | 资源日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| shm info \| spill disk info \| client nums \| object nums \| object total datasize \| ETCDrequest success rate \| OBSrequest success rate \| Master AsyncTask threadpool \| stream nums \| remote stream push success rate \| scLocalCache info \| Cache Hit Info \| brpc stream leak count \| deferred cleanup queue size \| spill IO stats \| object copy watermark |
+| 4 | 资源日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| shm info \| spill disk info \| client nums \| object nums \| object total datasize \| OBSrequest success rate \| Master AsyncTask threadpool \| stream nums \| remote stream push success rate \| scLocalCache info \| Cache Hit Info \| brpc stream leak count \| deferred cleanup queue size \| spill IO stats \| object copy watermark \| schema=2 |
 | 5 | 流缓存数据日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| sc_metric |
 | 6 | 容器运行日志 | Time \| level \| filename \| pod_name \| pid:tid \| trace_id \| cluster_name \| message |
 
 资源日志的正文保持原有数值列格式，按 `res_metrics.def` 的枚举顺序输出已注册且启用指标的原始值，不增加指标名、标题或版本字段。组间以 ` | ` 分隔，组内多个数值以 `/` 分隔。上表列出全部指标组，未注册或未启用的组会整列省略，不保留占位空列，后续列的位置随之前移，读取时需按当前实际启用的指标组解析。
 
-`resource.log` 与 `kv_resource.log` 共用指标启用条件：`etcd_address` 为空时省略 ETCD 请求成功率指标；Spill 未启用时省略 `spill_hard_disk`、`spill_io_stats`；`eviction_strategy=clock` 时省略 `object_copy_watermark`。原 OC/SC RPC 框架内部线程池的八个失效指标已删除。
+`resource.log` 与 `kv_resource.log` 共用指标启用条件：Spill 未启用时省略 `spill_hard_disk`、`spill_io_stats`；`eviction_strategy=clock` 时省略 `object_copy_watermark`。原 OC/SC RPC 框架内部线程池的八个失效指标已删除。
 
 ### 日志字段
 
@@ -83,7 +83,7 @@ Branch 仅写入普通运行日志，不写入 operation 日志。构建系统�
 | cluster_name | 128 | 输出日志的组件名，最大长度为128，超出长度则截断。示例：ds-worker |
 | Message | 1024 | 自定义消息内容 |
 | status_code | 5 | 该请求的状态，不同消息类型状态值不一样。SDK/datasystem_worker 访问日志，0表示成功，其他表示失败 |
-| action | 64 | 表示该请求所访问的接口名称。约定前缀：SDK接口：DS_KV_CLIENT、DS_OBJECT_CLIENT，Worker接口：DS_OBJECT_POSIX，ETCD：DS_ETCD，HTTP请求：POST {url path} |
+| action | 64 | 表示该请求所访问的接口名称。约定前缀：SDK接口：DS_KV_CLIENT、DS_OBJECT_CLIENT，Worker接口：DS_OBJECT_POSIX，HTTP请求：POST {url path} |
 | cost | 16 | 记录该请求所花费的时间。单位：us |
 | datasize | 16 | 记录Publish请求接收到的Payload大小 |
 | request param | 2560 | 记录该请求的关键请求参数，最大长度2048。请参考“关键请求参数”表格 |
@@ -93,7 +93,6 @@ Branch 仅写入普通运行日志，不写入 operation 日志。构建系统�
 | client nums | 5 | 记录已和worker成功建立连接的Client数。最大值为10000 | 
 | object nums | 9 | 记录worker已缓存对象数。按照1亿对象限制数量 | 
 | object total datasize | 13 | 记录worker已缓存对象的大小。按照1T限制大小，长度 13 Byte | 
-| ETCDrequest success rate | 6 | 请求成功率，单位 %,保留3位有效数字 | 
 | OBSrequest success rate | 6 | 请求成功率，单位 %,保留3位有效数字 | 
 | Master AsyncTask threadpool | 21 | threadpool使用信息，格式为：idleNum/currentTotalNum/MaxThreadNum/waitingTaskNum/rate |
 | stream nums | 9 | 记录本节点流的个数。本节点上的流：在本节点存在producer或者consumer |
@@ -124,7 +123,6 @@ Branch 仅写入普通运行日志，不写入 operation 日志。构建系统�
 
 | 外部组件 | 请求类型 | 关键请求参数 | 描述 |
 |------|--------|----------|------|
-| ETCD | GRPC | key | 将Key字段获取并打印。|
 
 ### 资源快照日志（kv_resource.log）字段
 
@@ -139,7 +137,6 @@ Branch 仅写入普通运行日志，不写入 operation 日志。构建系统�
 | `shared_memory` | `memory_usage`、`physical_memory_usage`、`total_limit`、`worker_share_memory_usage` | 共享内存使用 |
 | `spill_hard_disk` | `space_usage`、`physical_space_usage`、`total_limit`、`worker_spill_hard_disk_usage` | Spill 磁盘使用 |
 | `active_client_count` / `object_count` / `object_size` | （标量） | Client 数 / 对象数 / 对象总大小 |
-| `etcd_request_success_rate` | 见 schema | ETCD 请求成功率 |
 | `master_async_tasks_thread_pool` | 线程池五元组 | Master 异步任务线程池 |
 | `oc_hit_num` | 命中统计五元组 | 缓存命中统计 |
 | `brpc_stream_leak_count` | （标量） | brpc stream 有意泄漏计数 |
@@ -308,4 +305,4 @@ Worker 使用 `--urma_log_threshold_us`，C++ Client 使用 `KVClientConfig::Bui
 `KVClient::Init` 时生效，后续实例共享该值，不支持热更新。
 回退旧版本前删除新增 Worker 参数；使用新 Builder 方法需配套新 SDK。
 
-对象元数据退出 ETCD 后，resource.log 删除队列位置列，后续列前移；按位置解析的外部消费方需同步升级。kv_resource.log 的 v0 表示 JSON 结构版本，指标组为可选字段集合，消费方必须容忍组缺失；本次移除队列组，不改变 JSON 结构版本。仓库资源分析脚本兼容含队列列与不含队列列的日志。
+对象元数据退出 ETCD 后，resource.log 删除队列位置列，后续列前移；按位置解析的外部消费方需同步升级。kv_resource.log 的 v0 表示 JSON 结构版本，指标组为可选字段集合，消费方必须容忍组缺失；本次移除队列组，不改变 JSON 结构版本。当前版本的文本记录以 `schema=2` 结尾，OBS 成功率是可选列。仓库资源分析脚本也可读取历史格式。

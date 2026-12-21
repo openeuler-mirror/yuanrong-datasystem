@@ -4,15 +4,13 @@
     1. 启用多集群功能之后，如果集群B上有节点正在主动缩容或扩容，集群A上的节点a在此时删除设置在集群B上的数据可能会导致a节点coredump
 
     2. 启用多集群功能之后，集群第一次启动和扩容的场景，node_dead_timeout_s - node_timeout_s内部分请求可能会失败，之后集群可以自动恢复正常
-    
-    3. 启用多集群功能之后，集群第一次启动的场景，偶现worker在etcd中的状态一直是recover，且无法恢复成ready
 
 ## 二、`docker` 容器内 `dscli` 当前工作目录如果在挂载目录下，启动会失败
 
 数据系统启动过程中，会修改临时创建的 unix domain socket 的文件权限。但在容器中这个操作可能会被阻止。如果 `dscli start` 如果没有指定 `-d` 工作目录，会默认在当前路径下创建 `datasystem/uds` 来存放临时 socket 文件。又由于 `docker` 容器默认用户命名空间隔离，如果 `dscli` 在挂载路径下执行，您可能会遇到如下的启动错误。
 
 ```
-[root@efdb9297de57 yuanrong-datasystem]# dscli start -w --worker_address "127.0.0.1:31501" --etcd_address "127.0.0.1:2379"
+[root@efdb9297de57 yuanrong-datasystem]# dscli start -w --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"
 [INFO] Log directory configured at: /workspace/yuanrong-datasystem/datasystem/logs
 [INFO] Starting worker service with PID: 3757
 [ERROR] [  FAILED  ] Worker exited with code 255
