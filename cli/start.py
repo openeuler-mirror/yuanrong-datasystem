@@ -305,6 +305,8 @@ class Command(BaseCommand):
                     numactl_opts,
                     jemalloc_prof_conf=args.jemalloc_prof_conf,
                 )
+            else:
+                raise ValueError("Provide a configuration file or service arguments to start")
         except Exception as e:
             self.logger.error(f"Start failed: {e}")
             return self.FAILURE
