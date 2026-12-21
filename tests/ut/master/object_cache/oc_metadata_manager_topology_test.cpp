@@ -1063,6 +1063,55 @@ TEST_F(OCMetadataManagerTopologyTest, TopologyGiveUpSelectsOnlyActiveAcknowledge
     EXPECT_EQ(response.need_data_ids_size(), 0);
 }
 
+TEST_F(OCMetadataManagerTopologyTest, TopologyGiveUpRetryConfirmsCurrentPrimaryWithExtraReplica)
+{
+    localExiting_.store(false);
+    cluster::TopologyState topology;
+    topology.members = {
+        cluster::Member{ { std::string(MEMBER_ID_SIZE, 'a'), LOCAL_ADDRESS }, cluster::MemberState::ACTIVE, { 0 } },
+        cluster::Member{ { std::string(MEMBER_ID_SIZE, 'b'), TARGET_ADDRESS }, cluster::MemberState::ACTIVE, { 1 } },
+        cluster::Member{ { std::string(MEMBER_ID_SIZE, 'c'), SURVIVOR_ADDRESS }, cluster::MemberState::ACTIVE, { 2 } },
+    };
+    cluster::TopologySnapshotState snapshots;
+    DS_ASSERT_OK(PublishHandoffTopology(topology, snapshots));
+    cluster::MembershipEndpointView membership(snapshots);
+    OCMetadataManager manager(rocksStore_.get(), nullptr, LOCAL_ADDRESS, nullptr, &membership, LOCAL_ADDRESS,
+                              &localExiting_, "workerId");
+    DS_ASSERT_OK(manager.objectStore_->Init());
+    manager.notifyWorkerManager_ = std::make_unique<OCNotifyWorkerManager>(manager.objectStore_, &manager);
+    const std::string key = "topology_retry_with_extra_replica";
+    InsertVersionedRequesterLocation(manager, key, QUERY_META_OBJECT_VERSION, AckState::ACK);
+    std::string primary;
+    {
+        auto &shard = manager.GetShardFor(key);
+        bthread::RWLockWrGuard lock(shard.mutex);
+        TbbMetaTable::accessor accessor;
+        ASSERT_TRUE(shard.table.find(accessor, key));
+        auto &meta = accessor->second;
+        meta.locations[SURVIVOR_ADDRESS] = AckState::ACK;
+        // Assign the primary to the second replica so the extra copy is always visited first.
+        const auto firstReplica = std::find_if(meta.locations.begin(), meta.locations.end(),
+                                               [](const auto &location) { return location.first != LOCAL_ADDRESS; });
+        ASSERT_NE(firstReplica, meta.locations.end());
+        primary = firstReplica->first == TARGET_ADDRESS ? SURVIVOR_ADDRESS : TARGET_ADDRESS;
+        meta.meta.set_primary_address(primary);
+    }
+    const std::string sourceLocation = std::string(LOCAL_ADDRESS) + "_" + key;
+    DS_ASSERT_OK(rocksStore_->Put(LOCATION_TABLE, sourceLocation, "0"));
+    const std::unordered_set<std::string> keys{ key };
+    BINEXPECT_CALL(&OCNotifyWorkerManager::SendChangePrimaryCopy, (testing::Eq(primary), testing::Eq(keys), testing::_))
+        .WillOnce(testing::DoAll(testing::SetArgReferee<2>(keys), testing::Return(Status::OK())));
+    RemoveMetaRspPb response;
+    DS_ASSERT_OK(manager.RemoveMeta(MakeTopologyGiveUpRequest(key, QUERY_META_OBJECT_VERSION), response));
+    ASSERT_EQ(response.success_ids_size(), 1);
+    EXPECT_EQ(response.success_ids(0), key);
+    EXPECT_EQ(response.failed_ids_size(), 0);
+    EXPECT_EQ(response.need_data_ids_size(), 0);
+    ExpectPrimaryState(manager, key, false, primary, QUERY_META_OBJECT_VERSION);
+    EXPECT_TRUE(HasLocation(manager, key, SURVIVOR_ADDRESS));
+    EXPECT_FALSE(HasPersistedKey(LOCATION_TABLE, sourceLocation));
+}
+
 TEST_F(OCMetadataManagerTopologyTest, TopologyGiveUpMissingVersionDoesNotAcknowledgeSource)
 {
     localExiting_.store(false);

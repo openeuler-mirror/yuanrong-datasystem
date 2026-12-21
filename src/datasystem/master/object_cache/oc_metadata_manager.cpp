@@ -1783,7 +1783,9 @@ Status OCMetadataManager::SelectGiveUpPrimaryCandidate(
         }
         bool candidate = true;
         if (versions != nullptr) {
-            candidate = location.second == AckState::ACK;
+            // After ReplacePrimary, a retry can only confirm the current primary, even if Get added another copy.
+            const auto &primary = meta.meta.primary_address();
+            candidate = location.second == AckState::ACK && (primary == address || primary == location.first);
             if (candidate) {
                 RETURN_IF_NOT_OK(IsTopologyMemberActive(location.first, candidate));
             }
