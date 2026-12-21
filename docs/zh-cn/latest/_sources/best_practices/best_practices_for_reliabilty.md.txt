@@ -102,7 +102,7 @@ global:
 ```bash
 dscli start -w \
   --worker_address "127.0.0.1:31501" \
-  --etcd_address "127.0.0.1:2379" \
+  --coordinator_address "127.0.0.1:31511" \
   --l2_cache_type "sfs" \
   --sfs_path "/opt/data/datasystem/sfs-turbo"
 ```
@@ -178,7 +178,7 @@ global:
 ```bash
 dscli start -w \
   --worker_address "127.0.0.1:31501" \
-  --etcd_address "127.0.0.1:2379" \
+  --coordinator_address "127.0.0.1:31511" \
   --l2_cache_type "obs" \
   --obs_access_key "<ak>" \
   --obs_secret_key "<sk>" \

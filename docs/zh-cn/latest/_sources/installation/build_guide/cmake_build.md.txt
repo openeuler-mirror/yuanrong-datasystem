@@ -10,6 +10,7 @@
 |[CANN](#安装-cann非必须)|8.5|（非必须）运行/编译异构相关特性的依赖库|
 |[rdma-core](#安装-rdma-core非必须)|35.1|（非必须）运行/编译RDMA特性的依赖库|
 |[wheel](#安装wheel和setuptools)|0.35.1+|openYuanrong datasystem使用的Python打包工具|
+|auditwheel、patchelf、packaging|见 `scripts/requirements-wheel.txt`|默认 Python 主包的 manylinux 修复与校验|
 |[setuptools](#安装wheel和setuptools)|44.0+|openYuanrong datasystem使用的Python包管理工具|
 |[GCC](#安装编译依赖库)|7.5.0+|用于编译openYuanrong datasystem的C编译器|
 |[G++](#安装编译依赖库)|7.5.0+|用于编译openYuanrong datasystem的C++编译器|
@@ -162,6 +163,28 @@ git clone https://gitcode.com/openeuler/yuanrong-datasystem.git
 
 ### 编译
 
+默认构建会生成主 wheel。请先在仓库根目录安装打包依赖，确保 `auditwheel` 和 `patchelf` 可从 PATH 调用。
+使用 `-P` 指定其他 Python 时，该解释器也需要安装 `packaging`。无需 Python 包时可用 `-P off` 跳过。
+
+```bash
+python3 -m pip install -r scripts/requirements-wheel.txt
+bash build.sh -j 8
+```
+
+在 x86_64 和 aarch64 Linux 上，CMake 和 Bazel 的 `build.sh` 流程使用构建机的 glibc 和架构确定 manylinux 目标。
+脚本调用 auditwheel 修复主包，检查平台标签、插件哈希和 Python 扩展的运行时库搜索路径。
+通过检查的主包直接写入 `output/`，不会上传到 PyPI。Ascend 版本沿用 `openyuanrong-datasystem` 包名，
+运行时需要兼容的 CANN 和驱动。GPU 版本依赖环境中的 CUDA 和 NCCL。部署包内的 SDK wheel 保持原有打包方式。
+
+在与 wheel 对应的 Python 环境中，可用以下命令验证可信构建产物。
+验证脚本使用 Twine 检查元数据，离线安装主包，再检查动态库依赖并尝试导入 KVClient。
+如果包中包含 TransferEngine 扩展，脚本也会尝试导入该扩展。
+
+```bash
+python3 -m pip install twine
+python3 scripts/verify_wheel.py output/openyuanrong_datasystem-*.whl
+```
+
 如果构建环境中没有CANN或者无需使用异构对象的功能，可以通过 `-X` 参数禁用异构对象的编译：
 ```bash
 cd yuanrong-datasystem
@@ -219,3 +242,22 @@ output/
 ```bash
 pip install output/openyuanrong_datasystem-*.whl
 ```
+
+## 从源码嵌入 Host KVClient
+
+父工程将 DataSystem 固定为 Git 子模块，编译 bridge 时链接 `Datasystem::client_static`。
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(Host LANGUAGES CXX)
+
+add_subdirectory(third_party/yuanrong-datasystem/cmake/static-sdk ds-sdk)
+add_library(xllm_yuanrong_store_bridge SHARED bridge.cpp)
+target_link_libraries(xllm_yuanrong_store_bridge PRIVATE Datasystem::client_static)
+```
+
+`bridge.cpp` 直接包含 `<datasystem/kv_client.h>`。需要原生 Linux、C++17 和 libstdc++。父工程可以先定义自己的 protobuf、gflags 和 brpc target。首次 configure 在独立的 DS 构建目录准备第三方库，使用仓库选定的版本、生成工具和补丁。通过 `DS_OPENSOURCE_DIR` 可指定可复用的缓存。配置时用 `DS_STATIC_SDK_JOBS` 或环境变量 `CMAKE_BUILD_PARALLEL_LEVEL` 统一指定并行度，默认 8。
+
+静态 Client 源码与头文件直接来自子模块。DS 从 CMake File API 读取共享库消费者实际使用的归档和链接顺序。构建 bridge 时增量编译 Client。公开 target 随附固定依赖版本的弱 TLS 绑定声明，使这些可选初始化函数在 bridge 内解析。升级相关依赖时应在最终共享库上复核动态符号。独立构建使用编译器默认 libstdc++ ABI，父工程也可在引入子目录前将 `DS_GLIBCXX_USE_CXX11_ABI` 设为 0 或 1。公开 target 为调用 DS 的 bridge 选择匹配的 ABI。
+
+xLLM 负责 bridge 的 C 接口、最终导出白名单、`dlopen` 和 wheel 打包。Host KVClient 及配套依赖静态链接进 bridge，运行时使用平台的系统 C/C++ 运行库。前缀 jemalloc 负责 DS 自有分配，C ABI 两侧各自释放自己分配的对象。

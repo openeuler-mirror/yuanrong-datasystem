@@ -9,7 +9,6 @@
     - [命名空间相关配置](#命名空间相关配置)
     - [资源相关配置](#资源相关配置)
     - [IPC/RPC相关配置](#ipcrpc相关配置)
-    - [ETCD相关配置](#etcd相关配置)
     - [Coordinator相关配置](#coordinator相关配置)
     - [Spill相关配置](#spill相关配置)
     - [Memory Rebalance相关配置](#memory-rebalance相关配置)
@@ -39,7 +38,6 @@
 |-----|------|---------|-------------|
 | [global.imageRegistry](#镜像相关配置) | string | `""` | 镜像仓库 url |
 | [global.images.datasystem](#镜像相关配置) | string | `"yr_datasystem:v0.1"` | 镜像名称和镜像标签 |
-| [global.etcd.etcdAddress](#etcd相关配置) | string | `""` | ETCD 服务端访问地址，openYuanrong datasystem的集群管理依赖ETCD |
 
 **样例**：
 ```yaml
@@ -50,8 +48,8 @@ global:
   images:
     datasystem: "openyuanrong-datasystem:0.5.0"
 
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
+  coordinator:
+    coordinatorAddress: "192.0.2.10:31511"
 ```
 
 部署openYuanrong datasystem请参考：[openYuanrong datasystem Kubernetes部署](../deployment/deploy.md#kubernetes部署worker)。
@@ -70,8 +68,8 @@ global:
   images:
     datasystem: "openyuanrong-datasystem:0.5.0"
 
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
+  coordinator:
+    coordinatorAddress: "192.0.2.10:31511"
 
   resources:
     datasystemWorker:
@@ -89,7 +87,7 @@ global:
 
 > **注意事项：**
 >
-> - openYuanrong datasystem依赖ETCD进行集群管理，请确保部署前ETCD服务处于可用状态。
+> - openYuanrong datasystem依赖Coordinator进行集群管理，请确保部署前Coordinator服务处于可用状态。
 > - openYuanrong datasystem默认占用端口号 `31501`，请确保Kubernetes集群中每个节点的31501端口处于空闲状态，或者通过[global.port.datasystemWorker](#ipcrpc相关配置)更换默认端口号。
 > - 请确保Kubernetes集群中每个节点拥有至少3核4G的资源剩余，或者通过[资源相关配置](#资源相关配置)减少默认的资源需求。
 > - openYuanrong datasystem Pod内容器默认会挂载以下宿主机目录，请确保容器运行用户具备以下目录的可读可写可访问权限（rwx）：
@@ -136,6 +134,31 @@ global:
 | global.resources.datasystemWorker.maxClientNum | int | `200` | openYuanrong datasystem单个DaemonSet最大可同时连接的客户端数 |
 | global.resources.datasystemWorker.sharedMemory | int | `2048` | openYuanrong datasystem单个DaemonSet可使用的共享内存资源大小（以MB为单位），该值的大小必须小于 `global.resources.datasystemWorker.requests.memory` |
 
+#### 元数据容量限制与升级检查
+
+启用 Object Cache 且成功读取有限 cgroup 内存限额时，Worker 自动启用元数据数量限制，无独立开关。
+无内存上限或读取异常时不启用该限制；读取异常会记录 WARNING。仅启用 Stream Cache 时不执行此检查。
+
+以实际 cgroup 普通内存限额为 L、计入该限额的共享内存预算为 S：
+普通页、透明大页及并账的显式大页取 `S = sharedMemory × 1 MiB`；独立记账的显式大页取 `S = 0`。
+显式大页由 `enableHugeTlb` 启用；cgroup v1 独立记账，v2 按挂载选项 `memory_hugetlb_accounting` 判断是否并账。
+
+```text
+对象数量门限 K = floor((L - S - 528 MiB) / 2560 字节)
+启动要求：L ≥ S + 528 MiB + 2560 字节
+```
+
+528 MiB 包含 400 MiB 基础开销和 128 MiB 安全余量，每对象按 2.5 KiB 估算。
+16 GiB 普通内存限额、14 GiB 普通页共享内存对应的对象门限为 622592 条。
+预算不足会导致整个 Worker 启动失败，包括同进程的 Stream Cache。
+估算适用于普通单副本、`enableLocalCache=false` 且数据与权威元数据同 Worker 的部署；这些条件不作为启用开关。
+
+升级前核对每组 Worker 的 `limits.memory` 和 `sharedMemory`，包括 `global.multiSpec` 中的配置。
+重启后按新预算计算门限；恢复的元数据达到或超过门限时，受容量检查的创建请求会返回容量不足，
+删除对象使元数据数量降到门限以下后可恢复准入。
+预算不足时增加容器限额或减少共享内存，重启后检查 `Metadata capacity` 日志及就绪状态，再继续升级。
+需要回退时，按版本兼容要求恢复原镜像及配套配置；回退到引入该功能之前的版本会撤销此项校验。
+
 ### IPC/RPC相关配置
 
 | 配置项 | 类型 | 默认值 | 描述 |
@@ -165,64 +188,36 @@ global:
     udsDir: /home/uds
 ```
 
-### ETCD相关配置
-
-| 配置项 | 类型 | 默认值 | 描述 |
-|-----|------|---------|-------------|
-| global.etcd.etcdAddress | string | `""` | ETCD 服务端访问地址，格式为：ip:port, 例如：127.0.0.1:23456 |
-| global.etcd.enableEtcdAuth | bool | `false` | 是否启用 ETCD 认证 |
-| global.etcd.etcdCa | string | `""` | CA明文证书，使用Base64编码 |
-| global.etcd.etcdCert | string | `""` | 客户端明文证书，使用Base64转码 |
-| global.etcd.etcdKey | string | `""` | 客户端私钥。需进行Base64转码，是否加密取决于是否设置了密码短语 |
-| global.etcd.etcdCertDir | string | `"/home/sn/datasystem/etcd_cert_dir"` | 已加密 etcd 证书的挂载路径，`global.etcd.enableEtcdAuth` 为 `true` 必须指定此参数 |
-| global.etcd.passphraseValue | string | `""` | 密码短语的值，需加密并进行Base64转码 |
-| global.etcd.etcdTargetNameOverride | string | `""` | 设置用于SSL主机名校验的ETCD目标名称覆盖。该配置值应与TLS证书的Subject Alternate Names（主题备用名称）中的DNS内容保持一致 |
-
-**样例**：
-```yaml
-global:
-  # 连接一个无需认证鉴权的ETCD服务
-  etcd:
-    etcdAddress: "127.0.0.1:2379"
-    enableEtcdAuth: false
-    etcdTargetNameOverride: ""
-    etcdCa: ""
-    etcdCert: ""
-    etcdKey: ""
-    etcdCertDir: ""
-    passphraseValue: ""
-```
-
 ### Coordinator相关配置
 
-Coordinator 是 ETCD 的替代协调后端。当配置了 `coordinatorAddress` 时，datasystem-worker 将连接 Coordinator 服务进行集群协调（如节点发现、心跳、拓扑管理等），而不再使用 ETCD。
+Worker 连接 Coordinator 进行节点发现、心跳和拓扑管理。
 
 > **注意事项：**
 >
-> - Coordinator 与 ETCD互斥，同一时间只能选择一个协调后端。当 `coordinatorAddress` 非空时，worker 会优先使用 Coordinator，ETCD 相关配置将被忽略。
 > - Coordinator 服务需独立部署（可通过 dscli 启动，参考 [dscli](../deployment/dscli.md)），Kubernetes Helm Chart 当前不包含 Coordinator 服务的部署模板。
-> - 使用 Coordinator 时，建议将 [global.etcd.etcdAddress](#etcd相关配置) 留空，并保持 [global.etcd.enableEtcdAuth](#etcd相关配置) 为 `false`，以避免不必要的 ETCD 证书挂载。
 
 | 配置项 | 类型 | 默认值 | 描述 |
 |-----|------|---------|-------------|
-| global.coordinator.coordinatorAddress | string | `""` | Coordinator 服务地址，格式为 `host:port`（例如 `127.0.0.1:31511`）。为空时使用 ETCD 作为协调后端（默认） |
+| global.coordinator.coordinatorAddress | string | `""` | Coordinator 服务地址，格式为 `host:port`（例如 `192.0.2.10:31511`），必填。 |
 
 **样例**：
-配置 worker 连接地址为 `127.0.0.1:31511` 的 Coordinator 服务作为协调后端
+将 `192.0.2.10:31511` 替换为所有 Worker 均可访问的 Coordinator 地址。
 ```yaml
 global:
   coordinator:
-    coordinatorAddress: "127.0.0.1:31511"
+    coordinatorAddress: "192.0.2.10:31511"
 ```
 
 ### Spill相关配置
 
+单目录配置保留原路径即可。多目录请使用一个逗号分隔的字符串，例如 `"/mnt/ssd1,/mnt/ssd2"`，并确保每个路径都已挂载到 Worker 容器。
+
 | 配置项 | 类型 | 默认值 | 描述 |
 |-----|------|---------|-------------|
-| global.spill.spillDirectory | string | `""` | 配置缓存溢出功能的本地磁盘路径，为空表示禁用缓存溢出功能。当配置该路径后，溢出的缓存数据将保存在该路径下的 `datasystem_spill_data` 目录下 |
+| global.spill.spillDirectory | string | `""` | 本地 Spill 目录。支持单个路径或逗号分隔的多个路径，留空关闭本地 Spill。文件写入各路径下的 `datasystem_spill_data` 子目录 |
 | global.spill.spillSizeLimit | string | `"0"` | 配置缓存溢出的最大容量（以字节为单位） |
-| global.spill.spillThreadNum | int | `8` | 表示溢出数据写文件的最大并行度，线程数越多会消耗越多的CPU和I/O资源 |
-| global.spill.spillIoMode | string | `"buffered"` | Spill写盘模式。`buffered`使用缓冲I/O；`direct_io_uring`使用异步Direct I/O，不能直接使用Direct I/O的对象会自动回退到缓冲I/O |
+| global.spill.spillThreadNum | int | `8` | 每个 Worker 用来准备驱逐对象写盘的后台线程数。 |
+| global.spill.spillIoMode | string | `"buffered"` | 选择对象写入本地磁盘的方式。默认 `buffered` 使用操作系统的文件缓存。选择 `direct_io_uring` 时，Worker 会尝试绕过文件缓存，异步写入 64 KiB 至 64 MiB 的对象。此范围外的对象仍使用文件缓存。 |
 | global.spill.spillFileMaxSizeMb | int | `200` | 单个溢出文件的最大大小（以MB为单位），对于小于此值的对象，会聚合存储于同一个文件中，对于超过此值的对象，将以单个对象单独存为一个文件 |
 | global.spill.spillFileOpenLimit | int | `512` | 溢出文件的最大打开文件描述符数量。若已打开文件数超过此值，系统将临时关闭部分文件以防止超出系统最大限制。在系统资源有限的情况下，应适当调低此数值 |
 | global.spill.spillEnableReadahead | bool | `true` | 是否启用磁盘预读功能。禁用预读可减少内部 oversized 分范围读的额外读放大 |
@@ -231,6 +226,8 @@ global:
 | global.spill.evictionLowWatermarkRatio | float | `0.8` | 内存占用率低水位（比例 0.0-1.0），后台驱逐运行直至占用率降至该比例及以下。有效范围 0.01-0.99，须小于 evictionHighWatermarkRatio |
 | global.spill.spillHighWatermarkRatio | float | `0.8` | Spill 目录占用率高水位（相对 spill_size_limit 的比例 0.0-1.0）。有效范围 0.02-1.0，须大于 spillLowWatermarkRatio |
 | global.spill.spillLowWatermarkRatio | float | `0.6` | Spill 目录占用率低水位（相对 spill_size_limit 的比例 0.0-1.0）。有效范围 0.01-0.99，须小于 spillHighWatermarkRatio |
+
+启用本地 Spill 后，每个 Worker 固定创建 4 个文件管理器。目录依配置顺序轮流分给管理器 0 至 3，目录不足时循环复用。缓冲 I/O 优先复用可写文件。管理器分到多个目录时，新建文件会在这些目录间轮转，并跳过剩余空间不足以容纳本次写入的目录。每个管理器在 `direct_io_uring` 模式下成功初始化时各有一个 ring，队列深度为 48，最多接受 192 个排队及在途请求，有读请求时为读取预留 8 个槽位。
 
 - **样例1**：
 
@@ -405,7 +402,7 @@ global:
 |-----|------|---------|-------------|
 | global.reliability.clientReconnectWaitS | int | `10` | 客户端断链重连最大等待时间（单位为秒） |
 | global.reliability.clientDeadTimeoutS | int | `120` | 客户端存活检测最大时间间隔（单位为秒） |
-| global.reliability.nodeTimeoutS | int | `60` | 服务端节点超时（秒），并决定 ETCD 心跳间隔 |
+| global.reliability.nodeTimeoutS | int | `60` | 服务端节点超时（秒），并决定 Coordinator 心跳间隔 |
 | global.reliability.nodeDeadTimeoutS | int | `300` | 服务端节点存活检测最大时间间隔（单位为秒），当节点超过存活检测最大时间间隔后仍未恢复心跳，会被标记为死亡节点，该值必须大于 `nodeTimeoutS` |
 | global.reliability.enableReconciliation | bool | `true` | 当节点重启时是否启用对账功能 |
 | global.reliability.livenessProbeTimeoutS | int | `150` | Kubernetes 存活探针超时时间配置（以秒为单位） |
@@ -414,7 +411,7 @@ global:
 
 `startupProbeTimeoutS` 默认值由 60 秒重启对账、300 秒死亡节点判定和 30 秒初始化余量组成。
 
-服务端与 ETCD 的心跳间隔按 `clamp(nodeTimeoutS * 1000 / 3, 100, 5000)`（毫秒）自动计算。
+服务端与 Coordinator 的心跳间隔按 `clamp(nodeTimeoutS * 1000 / 3, 100, 5000)`（毫秒）自动计算。
 新建集群的哈希环固定为每个 Worker 分配 32 个 token；已有集群继续使用 topology 中
 持久化的 token 数。
 死亡节点写保护、隔离和被动缩容始终启用，不再提供关闭开关。

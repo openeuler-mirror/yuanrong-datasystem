@@ -5,6 +5,9 @@ yr.datasystem.hetero_client.HeteroClient.async_mget_h2d
 
     异步接口，从 host 中获取数据并写入 device 中。
 
+    HCCS 模式下使用与 :func:`yr.datasystem.hetero_client.HeteroClient.mget_h2d` 相同的路由策略：
+    仅 ``PREFERRED_META_OWNER`` 按元数据归属分组，其他策略将整批发给绑定 Worker。目标缓冲区和失败 key 均保留输入顺序。
+
     async_mget_h2d 和 mset_d2h/async_mset_d2h 需配套使用。
 
     若 mset_d2h/async_mset_d2h 时将多个内存地址拼接写入了 host 的内存，则在 async_mget_h2d 中自动将 host 内存中的数据拆分成多个内存地址写入 Device。
