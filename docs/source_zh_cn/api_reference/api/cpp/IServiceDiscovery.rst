@@ -30,7 +30,7 @@ IServiceDiscovery
             - **workerIp** - 传出参数。选中的 Worker IP 地址。
             - **workerPort** - 传出参数。选中的 Worker 端口号。
             - **isSameNode** - 传出参数。可选；非空时表示选中的 Worker 是否与客户端位于同一节点。
-            - **isNoAvailableWorker** - 传出参数。可选。内置实现使用 ``RANDOM``，或使用 ``PREFERRED_SAME_NODE`` 且没有同节点 Worker 时，如果全部 Worker 均不可用，则设置为 ``true``。``REQUIRED_SAME_NODE`` 下没有同节点 Worker 时返回 ``K_TRY_AGAIN``，该参数保持 ``false``。
+            - **isNoAvailableWorker** - 可选传出参数。内置实现仅在集群中没有任何就绪 Worker 时设为 ``true``。若其他节点有就绪 Worker，但没有同节点的就绪 Worker，则在 ``REQUIRED_SAME_NODE`` 策略下返回 ``K_TRY_AGAIN``，并将该参数设为 ``false``。
 
         返回：
             操作结果状态码。

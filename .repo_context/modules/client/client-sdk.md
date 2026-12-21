@@ -920,16 +920,11 @@ handler. Clearing the Router handler synchronously excludes later callback acces
     as staging memory. Later `MemoryCopy`, `Publish`, and repeated MSet calls skip source liveness and run the same
     complete transaction on a current route; they never rebuild the removed source endpoint or rebind the caller's
     pointer, latch, and release owner.
-  - `ObjectClientImpl::InitWithServiceDiscovery` keeps a per-Init local exclusion set: a worker
-    whose Init attempt fails with `K_RPC_UNAVAILABLE` or `K_CLIENT_WORKER_DISCONNECT` (or
-    `K_RPC_DEADLINE_EXCEEDED` under the zmq transport, where a post-TCP-probe RPC timeout is the
-    only dead-worker signal) is skipped for the remainder of THAT Init call so the bounded retry
-    switches to a different candidate instead of re-selecting a dead worker still shown READY
-    inside the membership lease window. The set is a function-local `unordered_set<HostPort>`, not a
-    member, so it is cleared when Init returns (no cross-Init persistence, no permanent
-    blacklist); a worker that restarts is selectable in the next Init call and re-enters ordinary routing after a
-    topology refresh. Under `REQUIRED_SAME_NODE` remote fallback is never admitted even when all same-node candidates
-    are excluded.
+  - `ObjectClientImpl::InitWithServiceDiscovery` excludes workers that returned `K_RPC_UNAVAILABLE` or
+    `K_CLIENT_WORKER_DISCONNECT` for the current Init call only. `REQUIRED_SAME_NODE` never falls back to a remote worker.
+    With only remote READY workers, Coordinator discovery marks the retryable selection failure and keeps the ordinary
+    retry interval. If that reason persists at exhaustion and no worker connection was attempted, Init reports
+    `K_NOT_READY` with a host ID diagnostic. An empty READY set retains its separate backoff and generic diagnostic.
   - Routed Set and MSet use the remaining SDK `ApiDeadline` for transport Create and Publish RPCs. brpc delivers the
     selected RPC timeout to the target worker, whose generated unary adapter initializes `reqTimeoutDuration` before
     entering the object-cache handler. Nested request contexts inherit that deadline, so metadata-owner retry loops and

@@ -61,6 +61,7 @@
 #include "datasystem/client/object_cache/routing/broken_filter.h"
 #include "datasystem/client/object_cache/routing/hash_ring_refresher.h"
 #include "datasystem/client/object_cache/routing/worker_router.h"
+#include "datasystem/client/service_discovery_internal.h"
 #include "datasystem/common/device/device_manager_factory.h"
 #include "datasystem/common/device/device_helper.h"
 #include "datasystem/common/device/nvidia/cuda_host_memory.h"
@@ -1106,6 +1107,7 @@ Status ObjectClientImpl::InitWithServiceDiscovery(bool enableHeartbeat)
     // Init() call is fully selectable in the next, and a worker that restarts later
     // is never permanently blacklisted.
     std::unordered_set<HostPort> failedWorkerAddrs;
+    bool workerConnectionAttempted = false;
     auto prepareNextRetry = [&](int32_t intervalMs) -> Status {
         CHECK_FAIL_RETURN_STATUS(++retryTimes < INIT_SELECT_WORKER_TRIES, K_RPC_DEADLINE_EXCEEDED, "Rpc timeout");
         remainTimeMs = static_cast<int32_t>(timer.GetRemainingTimeMs());
@@ -1122,8 +1124,13 @@ Status ObjectClientImpl::InitWithServiceDiscovery(bool enableHeartbeat)
         if (selectRc.GetCode() == K_TRY_AGAIN) {
             auto retryRc = prepareNextRetry(isNoAvailableWorker ? INIT_SELECT_WORKER_NO_WORKER_RETRY_INTERVAL_MS
                                                                 : INIT_SELECT_WORKER_RETRY_INTERVAL_MS);
-            if (isNoAvailableWorker && (retryRc.IsError() || remainTimeMs <= 0)) {
-                return Status(K_NOT_READY, "No available worker is detected.");
+            if (retryRc.IsError() || remainTimeMs <= 0) {
+                if (isNoAvailableWorker) {
+                    return Status(K_NOT_READY, "No available worker is detected.");
+                }
+                if (!workerConnectionAttempted && selectRc.GetExtra() == SAME_NODE_WORKER_MISSING) {
+                    return Status(K_NOT_READY, selectRc.GetMsg());
+                }
             }
             RETURN_IF_NOT_OK(retryRc);
             continue;
@@ -1135,6 +1142,7 @@ Status ObjectClientImpl::InitWithServiceDiscovery(bool enableHeartbeat)
         CHECK_FAIL_RETURN_STATUS(remainTimeMs >= RPC_MINIMUM_TIMEOUT, K_RPC_DEADLINE_EXCEEDED, "Rpc timeout");
         int32_t singleInitTimeoutMs = CalculateConnectAttemptTimeoutMs(connectTimeoutMs_);
         int32_t initTimeoutMs = std::min(remainTimeMs, singleInitTimeoutMs);
+        workerConnectionAttempted = true;
         Status rc = InitWorkerClientAtCurrentAddress(enableHeartbeat, isSameNode, initTimeoutMs);
 
         RETURN_OK_IF_TRUE(rc.IsOk());

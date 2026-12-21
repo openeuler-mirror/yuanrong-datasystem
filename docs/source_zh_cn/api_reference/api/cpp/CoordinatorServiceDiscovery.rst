@@ -33,11 +33,15 @@ CoordinatorServiceDiscovery
 
         从 Coordinator 返回的就绪 Worker 中，按配置的亲和性策略选择一个 Worker。
 
+        使用 ``REQUIRED_SAME_NODE`` 时，若只有其他节点有就绪 Worker，``KVClient::Init()`` 会重试选点。
+        若重试结束时仍未匹配到同节点 Worker，且本次初始化尚未尝试连接 Worker，则返回 ``K_NOT_READY``。
+        请检查本节点 Worker 是否已注册并就绪，以及客户端与 Worker 的 ``host_id`` 是否一致。
+
         参数：
             - **workerIp** - 传出参数。选中的 Worker IP 地址。
             - **workerPort** - 传出参数。选中的 Worker 端口号。
             - **isSameNode** - 传出参数。可选；非空时表示选中的 Worker 是否与客户端位于同一节点。
-            - **isNoAvailableWorker** - 传出参数。可选。使用 ``RANDOM``，或使用 ``PREFERRED_SAME_NODE`` 且没有同节点 Worker 时，如果全部 Worker 均不可用，则设置为 ``true``。``REQUIRED_SAME_NODE`` 下没有同节点 Worker 时返回 ``K_TRY_AGAIN``，该参数保持 ``false``。
+            - **isNoAvailableWorker** - 可选传出参数。仅在集群中没有任何就绪 Worker 时设为 ``true``。若其他节点有就绪 Worker，但没有同节点的就绪 Worker，则在 ``REQUIRED_SAME_NODE`` 策略下返回 ``K_TRY_AGAIN``，并将该参数设为 ``false``。
 
         返回：
             操作结果状态码。

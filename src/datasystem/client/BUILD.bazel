@@ -136,6 +136,9 @@ ds_cc_library(
     srcs = [
         "service_discovery.cpp",
     ],
+    hdrs = [
+        "service_discovery_internal.h",
+    ],
     deps = [
         "//include/datasystem/utils:utils_headers",
         "//src/datasystem/common/coordinator:coordinator_store",

@@ -12,6 +12,7 @@
  */
 #include "datasystem/utils/service_discovery.h"
 
+#include "datasystem/client/service_discovery_internal.h"
 #include "datasystem/common/coordinator/static_coordinator_discovery.h"
 
 #include <algorithm>
@@ -151,6 +152,13 @@ Status SelectWorkerFromPartitions(const std::vector<std::string> &sameHost, cons
     bool pickedSameNode = false;
     if (affinityPolicy == ServiceAffinityPolicy::REQUIRED_SAME_NODE) {
         CHECK_FAIL_RETURN_STATUS(hostAffinityActive, K_INVALID, "Failed to obtain sdk host_id from hostIdEnvName.");
+        if (sameHost.empty() && !other.empty()) {
+            Status status(K_TRY_AGAIN,
+                          "REQUIRED_SAME_NODE: no ready worker matches the client host_id. "
+                          "Check local worker registration and host_id settings.");
+            status.WithExtra(SAME_NODE_WORKER_MISSING);
+            return status;
+        }
         CHECK_FAIL_RETURN_STATUS(!sameHost.empty(), K_TRY_AGAIN, "No available same-node worker is detected.");
         pickedAddr = PickRandomAddr(sameHost, randomData);
         pickedSameNode = true;
