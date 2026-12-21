@@ -12,7 +12,7 @@ yr.datasystem.hetero_client.HeteroClient.mset_d2h_from_multi_buffers
     调用方必须保证本次调用中所有 key 的源地址都属于调用线程当前绑定的设备。SDK 只查询一次当前设备，不逐个校验地址归属。如果源缓冲区分布在多张卡上，请先按设备分组，再分别绑定对应设备并调用本接口。
 
     参数：
-        - **keys** (list) - 待写入 host 的 key 列表，数量不能超过 30000。
+        - **keys** (list) - 待写入 host 的 key 列表，数量不能超过 10000。
         - **addrs** (list) - 二维源 device 地址列表，``addrs[i]`` 对应 ``keys[i]``。
         - **sizes** (list) - 与 ``addrs`` 一一对应的二维内存大小列表，单位为字节。
         - **set_param** (:class:`yr.datasystem.kv_client.SetParam`) - 写入模式、存在性条件、TTL 和缓存类型，默认使用 ``SetParam()``。
