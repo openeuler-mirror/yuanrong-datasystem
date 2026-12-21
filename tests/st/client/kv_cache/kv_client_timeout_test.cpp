@@ -18,19 +18,24 @@
  */
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "common.h"
+#include "datasystem/common/ak_sk/ak_sk_manager.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/object_cache/object_bitmap.h"
+#include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/timer.h"
 #include "datasystem/kv_client.h"
 #include "datasystem/utils/status.h"
+#include "datasystem/worker/object_cache/worker_master_oc_api.h"
 #include "kv_client_common.h"
 
 namespace datasystem {
@@ -44,7 +49,55 @@ public:
         opts.numCoordinators = 1;
         opts.workerGflagParams = FormatString(" -shared_memory_size_mb=500 -v=2");
     }
+
+protected:
+    void CreateKeyWithMissingPrimary(std::string &key)
+    {
+        constexpr uint32_t META_OWNER = 0;
+        DS_ASSERT_OK(FindKeyRoutedToWorker(META_OWNER, "missing_primary_", key));
+        ConnectOptions options;
+        ASSERT_NO_FATAL_FAILURE(InitConnectOpt(META_OWNER, options));
+        static const auto credentials = std::make_shared<AkSkManager>();
+        DS_ASSERT_OK(credentials->SetClientAkSk(options.accessKey, options.secretKey));
+        DS_ASSERT_OK(RpcStubCacheMgr::Instance().Init(100, HostPort(), credentials));
+        // Model the sole ACKed copy left in metadata after its Worker has departed.
+        const HostPort missingPrimary("127.0.0.1", GetFreePort());
+        worker::WorkerRemoteMasterOCApi masterApi(HostPort(options.host, options.port), missingPrimary);
+        DS_ASSERT_OK(masterApi.Init());
+        master::CreateMetaReqPb request;
+        master::CreateMetaRspPb response;
+        request.set_address(missingPrimary.ToString());
+        auto *meta = request.mutable_meta();
+        meta->set_object_key(key);
+        meta->set_data_size(1);
+        meta->set_life_state(static_cast<uint32_t>(ObjectLifeState::OBJECT_PUBLISHED));
+        meta->mutable_config()->set_write_mode(static_cast<uint32_t>(WriteMode::NONE_L2_CACHE));
+        DS_ASSERT_OK(masterApi.CreateMeta(request, response));
+    }
 };
+
+TEST_F(KVClientTimeoutTest, GetReturnsPromptlyWhenOnlyPrimaryHasLeft)
+{
+    constexpr int32_t REQUEST_TIMEOUT_MS = 5'000;
+    constexpr int32_t MAX_GET_LATENCY_MS = 1'000;
+    std::string key;
+    ASSERT_NO_FATAL_FAILURE(CreateKeyWithMissingPrimary(key));
+    std::shared_ptr<KVClient> client;
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(1, client, 60'000, REQUEST_TIMEOUT_MS));
+    std::vector<bool> exists;
+    DS_ASSERT_OK(client->Exist({ key }, exists));
+    ASSERT_EQ(exists.size(), 1U);
+    ASSERT_TRUE(exists.front());
+
+    std::string value;
+    Timer timer;
+    const Status status = client->Get(key, value);
+    const double elapsedMs = timer.ElapsedMilliSecond();
+    LOG(INFO) << "KVClient::Get took " << elapsedMs << " ms with a " << REQUEST_TIMEOUT_MS
+              << " ms request timeout, status " << status.ToString();
+    EXPECT_EQ(status.GetCode(), K_NOT_FOUND) << status.ToString();
+    EXPECT_LT(elapsedMs, MAX_GET_LATENCY_MS);
+}
 
 TEST_F(KVClientTimeoutTest, KVGetShortTimeoutFailsFastWithDeadlineExceeded)
 {

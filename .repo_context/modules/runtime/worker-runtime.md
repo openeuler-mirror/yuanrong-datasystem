@@ -321,6 +321,10 @@
   - `TryGetObjectFromRemote` retries after releasing object locks. When the pending key count stays unchanged,
     consecutive retries wait 0, 1, 2, 4, then at most 5 ms. A smaller pending set resets the delay. Each wait
     preserves the 100 ms cleanup budget and the Worker checks the remaining time again before retrying.
+  - For ordinary non-subscribing Get, `ProcessObjectsNotExistInLocal` stops retrying a failed version when a fresh
+    query still yields a sole primary absent from local membership and the object has no L2 backing. The key completes
+    as `K_NOT_FOUND` and remains eligible for versioned requester rollback. A known but unreachable endpoint keeps its
+    existing error handling. See `KVClientTimeoutTest.GetReturnsPromptlyWhenOnlyPrimaryHasLeft` in `ds_st_kv_cache`.
   - `DeleteObjectsMetaUnacked`, used by remote-Get failure paths that retained an exact `QueryMeta` version, sends
     `RemoveMetaReqPb::ROLLBACK_UNACK`. The metadata owner removes the requester location only when that version still
     matches and the location remains `UNACK`; an `ACK`, a newer version, or a missing location is an idempotent no-op,
