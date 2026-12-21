@@ -91,6 +91,13 @@ Status MemoryKvStore::Put(const std::string &key, const std::string &value, int6
     return Status::OK();
 }
 
+bool MemoryKvStore::HasKeyInRange(const std::string &key, const std::string &rangeEnd) const
+{
+    std::shared_lock lock(mutex_);
+    const auto it = data_.lower_bound(key);
+    return it != data_.end() && (rangeEnd.empty() ? it->first == key : it->first < rangeEnd);
+}
+
 void MemoryKvStore::Range(const std::string &key, const std::string &rangeEnd, std::vector<KeyValueEntry> &kvs,
                           int64_t &revision, int64_t knownModRevision, bool *unchanged)
 {

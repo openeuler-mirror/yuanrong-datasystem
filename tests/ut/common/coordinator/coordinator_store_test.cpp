@@ -421,6 +421,7 @@ TEST_F(CoordinatorIdTest, RawSnapshotReturnsMembershipWithoutTopology)
     coordinator::GetClusterRawSnapshotReqPb request;
     coordinator::GetClusterRawSnapshotRspPb response;
     DS_ASSERT_OK(service.GetClusterRawSnapshot(request, response));
+    EXPECT_FALSE(response.has_workers_registered());
     ASSERT_TRUE(response.topology_kvs().empty());
     ASSERT_EQ(response.membership_kvs_size(), 1);
     ASSERT_EQ(response.membership_kvs(0).key(), putReq.key());
@@ -867,6 +868,9 @@ TEST_F(CoordinatorStoreTest, MemoryKvStoreSupportsPutRangeCasAndDelete)
     int64_t rangeRevision = 0;
     store.Range("/a", "", kvs, rangeRevision);
     ASSERT_EQ(kvs.size(), 1ul);
+    EXPECT_TRUE(store.HasKeyInRange("/a", ""));
+    EXPECT_TRUE(store.HasKeyInRange("/a", "/b"));
+    EXPECT_FALSE(store.HasKeyInRange("/", "/a"));
     ASSERT_EQ(kvs[0].value, "2");
 
     int64_t deleted = 0;

@@ -60,6 +60,8 @@ public:
                int64_t expectedModRevision = COORDINATOR_NO_MOD_REVISION_CHECK,
                int64_t expectedGlobalRevision = COORDINATOR_NO_GLOBAL_REVISION_CHECK);
 
+    bool HasKeyInRange(const std::string &key, const std::string &rangeEnd) const;
+
     /**
      * @brief Range query over [key, rangeEnd).
      * @param[in] key Start key (inclusive).

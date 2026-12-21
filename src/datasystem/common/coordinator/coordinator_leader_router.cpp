@@ -285,7 +285,9 @@ CoordinatorLeaderRouter::CandidateAttemptResult CoordinatorLeaderRouter::TryCand
             return attempt;
         }
         if (attempt.rpc.status.IsOk()) {
-            attempt.rpc.status = Status(K_NOT_READY, "Coordinator leader at " + address + " is recovering");
+            attempt.rpc.status =
+                Status(K_NOT_READY, "Cluster is not ready. There may be no registered workers, or topology recovery "
+                                    "may be in progress. Reported by the Coordinator leader at " + address);
         }
         attempt.recoveryStatus = attempt.rpc.status;
         if (!WaitForRetry(deadline, retryInterval)) {
