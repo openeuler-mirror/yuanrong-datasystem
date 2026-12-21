@@ -687,6 +687,12 @@ Worker collect accepts `--log-dir` to override the remote log directory in both 
 
 Regression entrypoints: `python3 -m unittest discover -s tests/kvtest/tests/python -p test_log_collect.py` plus `test_deploy_worker.py`, `test_deploy_client.py`, and `test_deploy_common.py`. These checks exercise temporary log archives and mocked transport orchestration; they do not substitute for a real large-cluster load test. Collection is an operator tool, outside the request hot path, with no service persistence or recovery format changes.
 
+### kvtest mounted filesystem visibility
+
+`tests/kvtest/deploy_client.py fs-check` uses the existing SSH/kubectl inventory and executes a 4 KiB fsync-and-reopen digest check on two existing Linux FUSE mounts. The controller is `tests/kvtest/fs_check.py`, and the remote POSIX probe is `tests/kvtest/tools/fs_mount_probe.py`. See `tests/kvtest/docs/agent-filesystem-benchmark.md` for example inventories, identity checks, timing boundaries and recovery scope. Run `python3 -m unittest discover -s tests/kvtest/tests/python -p test_fs_check.py` for simulated placement, transport and protocol tests. Real multi-host/kernel mount validation is separate.
+
+The opt-in `--same-node` check requires independent mount IDs on one Linux kernel. `deploy_client.py fs-bench` selects nodes from the same inventory, runs a JSON suite on existing mounts, and writes raw case records and stderr. `fs_report.py` renders those records as HTML. The benchmark scripts are included in the existing kvtest packaging recipe.
+
 ### kvtest synchronized single-interface benchmark
 
 `set_local`, `set_remote`, `get_local`, and `get_remote_direct` use `num_clients` measured processes with

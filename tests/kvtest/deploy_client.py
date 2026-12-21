@@ -114,7 +114,8 @@ class Deployer:
 
     # --- Transport primitives ---
 
-    def run_on(self, node, cmd, check=True, timeout=60, allow_timeout=False):
+    def run_on(self, node, cmd, check=True, timeout=60, allow_timeout=False, *, container=None,
+               log_command=None):
         """Run command on node via SSH, kubectl exec, or local shell.
 
         If allow_timeout is True, return a dummy result instead of raising
@@ -139,14 +140,17 @@ class Deployer:
                         capture_output=True, text=True, timeout=timeout)
         elif transport == 'kubectl':
             ns = self._namespace(node)
-            kubectl_cmd = ['kubectl', 'exec', target, '-n', ns, '--', 'sh', '-c', cmd]
-            log_info(f'  $ {" ".join(kubectl_cmd)}')
+            kubectl_cmd = ['kubectl', 'exec', target, '-n', ns]
+            if container:
+                kubectl_cmd += ['-c', container]
+            kubectl_cmd += ['--', 'sh', '-c', cmd]
+            log_info('  $ ' + ' '.join(kubectl_cmd[:-1] + [log_command or cmd]))
             return _run(kubectl_cmd,
                         check=check, capture_output=True, text=True, timeout=timeout)
         else:
             user = self._user_for(node)
             ssh_cmd = self._build_ssh_cmd(node) + [f'{user}@{target}', cmd]
-            log_info(f'  $ {" ".join(ssh_cmd)}')
+            log_info('  $ ' + ' '.join(ssh_cmd[:-1] + [log_command or cmd]))
             return _run(ssh_cmd,
                         check=check, capture_output=True, text=True, timeout=timeout)
 
@@ -2252,6 +2256,19 @@ def main():
     p.add_argument('deploy_json')
     p.add_argument('config_template', nargs='?', default='config/config.json.example')
 
+    p = sub.add_parser('fs-check', help='Check fsync visibility across two existing Linux FUSE mounts')
+    p.add_argument('deploy_json')
+    p.add_argument('--same-node', action='store_true', help='Use two distinct mounts on one Linux node')
+    p.add_argument('--writer', required=True, type=int, help='Writer instance_id')
+    p.add_argument('--reader', required=True, type=int, help='Reader instance_id')
+    p.add_argument('--timeout', default=10.0, type=float, help='Reader observation deadline in seconds')
+    p.add_argument('--output', required=True, help='New local JSON result file')
+
+    p = sub.add_parser('fs-bench', help='Run a JSON suite against existing filesystem mounts')
+    p.add_argument('deploy_json')
+    p.add_argument('suite_json')
+    p.add_argument('--output', required=True, help='New directory for raw case results')
+
     # gen-config
     p = sub.add_parser('gen-config',
                        help='Generate deploy.json + config.json')
@@ -2273,6 +2290,30 @@ def main():
     # getattr(..., 'config_template', None) returns the actual path or None.
     config_template = getattr(args, 'config_template', None)
     deployer = Deployer(args.deploy_json, config_template)
+
+    if args.command == 'fs-bench':
+        from fs_bench import run_suite
+
+        sys.exit(run_suite(deployer, args.suite_json, args.output))
+
+    if args.command == 'fs-check':
+        from fs_check import run_check
+
+        with open(args.output, 'x') as out:
+            def record_intent(report):
+                json.dump(report, out, indent=2)
+                out.write('\n')
+                out.flush()
+                os.fsync(out.fileno())
+
+            report = run_check(deployer, args.writer, args.reader, args.timeout, record_intent,
+                               same_node=args.same_node)
+        with tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(os.path.abspath(args.output)),
+                                         delete=False) as completed:
+            json.dump(report, completed, indent=2)
+            completed.write('\n')
+        os.replace(completed.name, args.output)
+        sys.exit(0 if report['passed'] else 1)
 
     default_binary = os.path.join(deployer.base_dir, 'kvtest')
     if not os.path.isfile(default_binary):
