@@ -384,6 +384,7 @@ TransportLayer::TransportLayer(std::shared_ptr<Signature> signature, std::shared
                                                   std::move(options.verifiedUbHealthSummaryHook),
                                                   [this] { NotifyReconcile(); },
                                                   std::move(supportsPortHealthVerification));
+    manager_->SetBoundApi(boundWorker_, std::move(options.boundApi));
     rpcDispatcher_ = std::make_shared<WorkerRpcDispatcher>(manager_);
     ConfigureUbHealthTriggers();
     auto retry = std::make_shared<DeadlineRetry>(std::move(options.retryAdmissionCheck));
@@ -400,9 +401,8 @@ TransportLayer::TransportLayer(std::shared_ptr<Signature> signature, std::shared
             (void)ReportProviderUbFailure(workerAddr, response.provider_ub_failure_detail());
         }
     };
-    // A remote Worker's UB isolation must not gate reads: the Worker owns the UB writeback verdict and the read path
-    // reacts to the response (TCP fallback or another replica). The client-local port admission still runs before
-    // routing, in TransportLayer::Get and AcquireDirectUbEndpointLease.
+    // The provider owns the UB writeback verdict. Client-local port admission follows the actual data path
+    // in the metadata reader, replica executor, and direct UB lease.
     auto replicas = std::make_shared<ReplicaReader>(std::move(executor), std::move(retry), taskPool, nullptr,
                                                     std::move(reportReadOutcome));
     objectRead_ = std::make_unique<ObjectReadFlow>(std::move(metadata), std::move(replicas), std::move(taskPool));
@@ -512,21 +512,23 @@ std::function<void(const HostPort &)> TransportLayer::MakeProviderRecoveryCallba
     };
 }
 
-Status TransportLayer::CheckLocalUbSenderAdmission(TransportHint hint) const
+Status TransportLayer::CheckLocalUbSenderAdmission(AccessTransportKind kind) const
 {
     CHECK_FAIL_RETURN_STATUS(!localUbSenderState_->IsShuttingDown(), K_SHUTTING_DOWN,
                              "TransportLayer is shutting down");
-    return hint == TransportHint::UB_CANDIDATE ? CheckClientLocalUbPortHealth() : Status::OK();
+    return kind == AccessTransportKind::UB ? CheckClientLocalUbPortHealth() : Status::OK();
 }
 
 Status TransportLayer::CheckLocalUbSenderAdmission() const
 {
-    return CheckLocalUbSenderAdmission(TransportHint::UB_CANDIDATE);
+    return CheckLocalUbSenderAdmission(AccessTransportKind::UB);
 }
 
 Status TransportLayer::CheckLocalNodeAdmission() const
 {
-    return CheckClientLocalUbPortHealth();
+    CHECK_FAIL_RETURN_STATUS(!localUbSenderState_->IsShuttingDown(), K_SHUTTING_DOWN,
+                             "TransportLayer is shutting down");
+    return Status::OK();
 }
 
 void TransportLayer::ReportLocalPortHealthTrigger()
@@ -544,7 +546,7 @@ Status TransportLayer::RunClientLocalUbWrite(const HostPort &workerAddr, ObjectB
 {
     RETURN_IF_NOT_OK(CheckLocalNodeAdmission());
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(TransportHint::UB_CANDIDATE, operation));
+    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(AccessTransportKind::UB, operation));
     bufferInfo.ubFailureReportRc = Status::OK();
     bufferInfo.ubProviderStatus.reset();
     bufferInfo.ubCqeStatus.reset();
@@ -556,13 +558,11 @@ Status TransportLayer::RunClientLocalUbWrite(const HostPort &workerAddr, ObjectB
     return rc;
 }
 
-Status TransportLayer::AcquireLocalUbSenderAdmission(TransportHint hint, LocalUbSenderOperation &operation) const
+Status TransportLayer::AcquireLocalUbSenderAdmission(AccessTransportKind kind, LocalUbSenderOperation &operation) const
 {
     // Callers may check before connection setup; repeat here to close the race before admitting the UB operation.
-    RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
-    if (hint != TransportHint::UB_CANDIDATE) {
-        return Status::OK();
-    }
+    RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(kind));
+    RETURN_OK_IF_TRUE(kind != AccessTransportKind::UB);
     CHECK_FAIL_RETURN_STATUS(localUbSenderState_->TryAdmitOperation(), K_SHUTTING_DOWN,
                              "TransportLayer is shutting down");
     operation.state = localUbSenderState_.get();
@@ -773,6 +773,7 @@ Status TransportLayer::AcquireDirectUbEndpointLease(
 {
     RETURN_IF_NOT_OK(CheckLocalNodeAdmission());
     RETURN_IF_NOT_OK(manager_->AcquireDataPlaneLease(workerAddr, TransportHint::UB_CANDIDATE, lease));
+    RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission());
     RETURN_RUNTIME_ERROR_IF_NULL(lease);
     RETURN_RUNTIME_ERROR_IF_NULL(lease->GetTransporter());
     CHECK_FAIL_RETURN_STATUS(lease->GetTransporter()->Kind() == AccessTransportKind::UB, K_NOT_SUPPORTED,
@@ -841,10 +842,12 @@ Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key
     DataAppendResult result;
     // Cleanup must run after releasing the data-plane lease and any UB sender admission.
     Raii cleanup([&] { CleanupUnknownCreate(result.createStatus, workerAddr, result.allocationId, request.context); });
+    bool attemptedTcp = false;
     const auto attempt = [&](TransportHint hint) {
+        attemptedTcp = false;
         RETURN_IF_NOT_OK(CheckLocalNodeAdmission());
-        RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
         return manager_->WithDataPlaneLease(workerAddr, hint, [&](const auto &transporter, const auto &) {
+            attemptedTcp = transporter->Kind() == AccessTransportKind::TCP;
             return transporter->Append(request, result);
         });
     };
@@ -866,6 +869,9 @@ Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key
         return rc;
     }
     if (hint == TransportHint::UB_CANDIDATE) {
+        if (HasClientTransportPolicy()) {
+            return rc;
+        }
         RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
         return attempt(TransportHint::TCP_ONLY);
     }
@@ -873,7 +879,7 @@ Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key
         RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
         hint = candidate;
         rc = attempt(hint);
-        if (!canFallback()) {
+        if (attemptedTcp || !canFallback()) {
             break;
         }
     }
@@ -935,6 +941,9 @@ Status TransportLayer::Create(const HostPort &workerAddr, const std::string &obj
                 ScheduleAmbiguousCreateCleanup(workerAddr, ambiguousShmIds, param.requestContext);
                 return rc;
             }
+            if (ambiguousRc.IsError() || !IsWriteSetupFailure(rc)) {
+                break;
+            }
         }
     }
     if (ambiguousRc.IsError() && (IsBrpcRequestDefinitelyNotSent(rc) || rc.GetCode() == K_SCALE_DOWN)) {
@@ -955,10 +964,9 @@ Status TransportLayer::TryCreate(const HostPort &workerAddr, const std::string &
                                  std::unordered_set<ShmKey> &ambiguousShmIds)
 {
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
     std::shared_ptr<IDataTransporter> transporter;
     RETURN_IF_NOT_OK(manager_->GetOrCreate(workerAddr, hint, transporter));
-    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(hint, operation));
+    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(transporter->Kind(), operation));
     Status rc = transporter->Create(workerAddr, objectKey, dataSize, param, buffer);
     if (IsAmbiguousCreateFailure(rc)) {
         try {
@@ -1004,7 +1012,34 @@ bool IsUbWriteAllocation(const ObjectBuffer &buffer)
 {
     return ObjectBufferInternal::GetInfo(buffer).ubUrmaDataInfo != nullptr;
 }
+
+bool IsTcpWriteAllocation(const ObjectBuffer &buffer)
+{
+    return HasClientTransportPolicy() && ObjectBufferInternal::GetInfo(buffer).tcpWriteAllocation;
+}
 }  // namespace
+
+Status TransportLayer::GetWriteTransporter(const HostPort &worker, TransportHint &hint, bool tcpAllocation,
+                                            std::shared_ptr<IDataTransporter> &transporter, WriteAttempt attempt)
+{
+    if (tcpAllocation) {
+        hint = ShouldTryClientUrma() ? TransportHint::UB_CANDIDATE : TransportHint::TCP_ONLY;
+    }
+    Status rc = manager_->GetOrCreate(worker, hint, transporter);
+    if (rc.IsError() && attempt != WriteAttempt::RETRY && hint == TransportHint::UB_CANDIDATE
+        && !HasClientTransportPolicy()) {
+        SLOW_LOG(WARNING) << "UB data plane unavailable for worker " << worker.ToString()
+                          << ", degrading this write to TCP: " << rc;
+        hint = TransportHint::TCP_ONLY;
+        rc = manager_->GetOrCreate(worker, hint, transporter);
+    }
+    if (rc.IsError()) {
+        return attempt == WriteAttempt::SET ? WithRpcDiag(rc, "Set", worker) : rc;
+    }
+    CHECK_FAIL_RETURN_STATUS(!tcpAllocation || transporter->Kind() == AccessTransportKind::TCP, K_BUFFER_DEPRECATED,
+                             "TCP write allocation cannot be published after the worker selected URMA");
+    return Status::OK();
+}
 
 void TransportLayer::LogSetResult(const HostPort &workerAddr, TransportHint hint, const Status &rc,
                                   std::chrono::steady_clock::time_point start)
@@ -1035,20 +1070,10 @@ Status TransportLayer::Set(ObjectBuffer &buffer, const TransportSetParam &param,
     }
     const auto setStart = std::chrono::steady_clock::now();
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(WithRpcDiag(CheckLocalUbSenderAdmission(hint), "Set", workerAddr));
+    const bool tcpAllocation = IsTcpWriteAllocation(buffer);
     std::shared_ptr<IDataTransporter> transporter;
-    Status buildRc = manager_->GetOrCreate(workerAddr, hint, transporter);
-    if (buildRc.IsError() && hint == TransportHint::UB_CANDIDATE) {
-        // The UB data plane cannot be built right now (breaker cooling down, or the build failed):
-        // degrade this write to TCP instead of failing it, matching the read path's UB->TCP fallback.
-        // Each write re-asks the advisor, so a later write retries UB once the cooldown elapses.
-        SLOW_LOG(WARNING) << "UB data plane unavailable for worker " << workerAddr.ToString()
-            << ", degrading this write to TCP: " << buildRc;
-        hint = TransportHint::TCP_ONLY;
-        buildRc = manager_->GetOrCreate(workerAddr, hint, transporter);
-    }
-    RETURN_IF_NOT_OK(WithRpcDiag(buildRc, "Set", workerAddr));
-    RETURN_IF_NOT_OK(WithRpcDiag(AcquireLocalUbSenderAdmission(hint, operation), "Set", workerAddr));
+    RETURN_IF_NOT_OK(GetWriteTransporter(workerAddr, hint, tcpAllocation, transporter, WriteAttempt::SET));
+    RETURN_IF_NOT_OK(WithRpcDiag(AcquireLocalUbSenderAdmission(transporter->Kind(), operation), "Set", workerAddr));
     auto &mutableBufferInfo = ObjectBufferInternal::GetMutableInfo(buffer);
     mutableBufferInfo.ubFailureReportRc = Status::OK();
     mutableBufferInfo.ubProviderStatus.reset();
@@ -1080,21 +1105,20 @@ Status TransportLayer::FinalizeSetPublish(const HostPort &workerAddr, ObjectBuff
         firstPublishRc = publishRc;
     }
     // Skip ScheduleRelease when the buffer's owner manages the worker reference (routed SHM zero-copy);
-    // otherwise schedule an async DecreaseReference (optionally forcing a fallback hint).
-    auto releaseRef = [&](std::optional<TransportHint> releaseHint = std::nullopt) {
+    // an isolated data plane must not block the control RPC.
+    auto releaseRef = [&](bool controlOnly = false) {
         if (!ownerManagesRef) {
-            ScheduleRelease(workerAddr, ObjectBufferInternal::GetInfo(buffer).shmId, param.requestContext,
-                            releaseHint);
+            ScheduleRelease(workerAddr, bufferInfo.shmId, param.requestContext, controlOnly);
         }
     };
     Status rc = publishRc;
     if (localPortFailure) {
-        releaseRef(TransportHint::TCP_ONLY);
+        releaseRef(true);
         return rc.GetCode() == K_URMA_NEED_CONNECT ? ubFailureReport : rc;
     }
     if (result.writeTargetQuarantined
         && (!result.publishAttempted || result.publishDefinitelyNotSent)) {
-        releaseRef(TransportHint::TCP_ONLY);
+        releaseRef(true);
         return rc;
     }
     // A URMA write failure that fell back to TCP still reports OK from Set, so the caller never sees
@@ -1122,10 +1146,11 @@ Status TransportLayer::FinalizeSetPublish(const HostPort &workerAddr, ObjectBuff
 Status TransportLayer::RetrySet(const HostPort &workerAddr, ObjectBuffer &buffer, const TransportSetParam &param,
                                 TransportHint hint, TransportSetResult &result)
 {
+    const bool tcpAllocation = IsTcpWriteAllocation(buffer);
     std::shared_ptr<IDataTransporter> transporter;
-    RETURN_IF_NOT_OK(manager_->GetOrCreate(workerAddr, hint, transporter));
+    RETURN_IF_NOT_OK(GetWriteTransporter(workerAddr, hint, tcpAllocation, transporter, WriteAttempt::RETRY));
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(hint, operation));
+    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(transporter->Kind(), operation));
     TransportSetParam retryParam = param;
     retryParam.isRetry = true;
     auto &mutableBufferInfo = ObjectBufferInternal::GetMutableInfo(buffer);
@@ -1205,10 +1230,9 @@ Status TransportLayer::TryMCreate(const HostPort &workerAddr, const std::vector<
                                   std::unordered_set<ShmKey> &ambiguousShmIds)
 {
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
     std::shared_ptr<IDataTransporter> transporter;
     RETURN_IF_NOT_OK(manager_->GetOrCreate(workerAddr, hint, transporter));
-    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(hint, operation));
+    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(transporter->Kind(), operation));
     Status rc = transporter->MCreate(workerAddr, objectKeys, dataSizes, param, buffers);
     if (IsAmbiguousCreateFailure(rc)) {
         try {
@@ -1237,6 +1261,9 @@ Status TransportLayer::TryMCreateFallbacks(const HostPort &workerAddr,
         if (rc.IsOk()) {
             break;
         }
+        if (IsAmbiguousCreateFailure(rc) || !IsWriteSetupFailure(rc)) {
+            break;
+        }
     }
     return rc;
 }
@@ -1246,30 +1273,20 @@ Status TransportLayer::MSet(const std::vector<std::shared_ptr<ObjectBuffer>> &bu
 {
     result.Clear();
     RETURN_IF_NOT_OK(CheckLocalNodeAdmission());
-    RETURN_IF_NOT_OK(ValidateMSetRequest(buffers, param));
+    MSetAllocation allocation;
+    RETURN_IF_NOT_OK(ValidateMSetRequest(buffers, param, allocation));
     RETURN_RUNTIME_ERROR_IF_NULL(manager_);
     RETURN_RUNTIME_ERROR_IF_NULL(advisor_);
     const HostPort workerAddr = ObjectBufferInternal::GetInfo(*buffers.front()).workerAddr;
     TransportHint hint = manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr));
-    if (hint == TransportHint::SHM_CANDIDATE
-        && std::all_of(buffers.begin(), buffers.end(),
-                       [](const auto &buffer) { return IsUbWriteAllocation(*buffer); })) {
+    if (hint == TransportHint::SHM_CANDIDATE && allocation.allUb) {
         hint = TransportHint::UB_CANDIDATE;
     }
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(CheckLocalUbSenderAdmission(hint));
+    const bool tcpAllocation = allocation.allTcp && HasClientTransportPolicy();
     std::shared_ptr<IDataTransporter> transporter;
-    Status buildRc = manager_->GetOrCreate(workerAddr, hint, transporter);
-    if (buildRc.IsError() && hint == TransportHint::UB_CANDIDATE) {
-        // Same UB->TCP degradation as the single-buffer path: a UB plane that cannot be built right
-        // now (cooldown, failed build) must not fail the batch.
-        SLOW_LOG(WARNING) << "UB data plane unavailable for worker " << workerAddr.ToString()
-            << ", degrading this MSet to TCP: " << buildRc;
-        hint = TransportHint::TCP_ONLY;
-        buildRc = manager_->GetOrCreate(workerAddr, hint, transporter);
-    }
-    RETURN_IF_NOT_OK(buildRc);
-    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(hint, operation));
+    RETURN_IF_NOT_OK(GetWriteTransporter(workerAddr, hint, tcpAllocation, transporter, WriteAttempt::MSET));
+    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(transporter->Kind(), operation));
     for (const auto &buffer : buffers) {
         PrepareLocalUbLateCompletion(ObjectBufferInternal::GetMutableInfo(*buffer), transporter->Kind());
     }
@@ -1280,12 +1297,12 @@ Status TransportLayer::MSet(const std::vector<std::shared_ptr<ObjectBuffer>> &bu
     result.writeTargetQuarantined = ReportWriteTargetUbFailure(
         { workerAddr, transporter->Kind(), ubFailureReport, result.ubProviderStatus, result.ubCqeStatus });
     if (localPortFailure) {
-        ScheduleMSetReleases(buffers, param.requestContext, result, TransportHint::TCP_ONLY);
+        ScheduleMSetReleases(buffers, param.requestContext, result, true);
         return rc.GetCode() == K_URMA_NEED_CONNECT ? ubFailureReport : rc;
     }
     if (result.writeTargetQuarantined
         && (!result.publishAttempted || result.publishDefinitelyNotSent)) {
-        ScheduleMSetReleases(buffers, param.requestContext, result, TransportHint::TCP_ONLY);
+        ScheduleMSetReleases(buffers, param.requestContext, result, true);
         return rc;
     }
     // Mirrors FinalizeSetPublish: a UB write failure that fell back to TCP returns OK, so the
@@ -1296,12 +1313,12 @@ Status TransportLayer::MSet(const std::vector<std::shared_ptr<ObjectBuffer>> &bu
         manager_->ResetStaleUbDataPlane(workerAddr, transporter);
         INJECT_POINT_NO_RETURN("TransportLayer.RebuildUbAfterTcpFallback", [] {});
     }
-    return RetryOrReplayMSet(workerAddr, buffers, param, hint, result, rc, transporter);
+    return RetryOrReplayMSet(workerAddr, buffers, param, hint, tcpAllocation, result, rc, transporter);
 }
 
 Status TransportLayer::RetryOrReplayMSet(const HostPort &workerAddr,
                                          const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
-                                         const TransportSetParam &param, TransportHint hint,
+                                         const TransportSetParam &param, TransportHint hint, bool tcpAllocation,
                                          TransportMSetResult &result, const Status &rc,
                                          const std::shared_ptr<IDataTransporter> &stale)
 {
@@ -1325,18 +1342,19 @@ Status TransportLayer::RetryOrReplayMSet(const HostPort &workerAddr,
                      << " after MSet failed before publish: " << rc;
         manager_->Teardown(workerAddr);
     }
-    Status retryRc = RetryMSet(workerAddr, buffers, param, hint, result);
+    Status retryRc = RetryMSet(workerAddr, buffers, param, hint, tcpAllocation, result);
     ScheduleMSetReleases(buffers, param.requestContext, result);
     return retryRc;
 }
 
 Status TransportLayer::RetryMSet(const HostPort &workerAddr, const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
-                                 const TransportSetParam &param, TransportHint hint, TransportMSetResult &result)
+                                 const TransportSetParam &param, TransportHint hint, bool tcpAllocation,
+                                 TransportMSetResult &result)
 {
     std::shared_ptr<IDataTransporter> transporter;
-    RETURN_IF_NOT_OK(manager_->GetOrCreate(workerAddr, hint, transporter));
+    RETURN_IF_NOT_OK(GetWriteTransporter(workerAddr, hint, tcpAllocation, transporter, WriteAttempt::RETRY));
     LocalUbSenderOperation operation;
-    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(hint, operation));
+    RETURN_IF_NOT_OK(AcquireLocalUbSenderAdmission(transporter->Kind(), operation));
     result.Clear();
     for (const auto &buffer : buffers) {
         PrepareLocalUbLateCompletion(ObjectBufferInternal::GetMutableInfo(*buffer), transporter->Kind());
@@ -1366,35 +1384,28 @@ Status TransportLayer::Release(ObjectBuffer &buffer, const TransportRequestConte
 }
 
 void TransportLayer::ScheduleRelease(const HostPort &workerAddr, const ShmKey &shmId,
-                                     const TransportRequestContext &context, std::optional<TransportHint> transportHint)
+                                     const TransportRequestContext &context, bool controlOnly)
 {
     if (shmId.Empty()) {
         return;
     }
-    if (releasePool_ == nullptr) {
+    auto release = [manager = manager_, advisor = advisor_, workerAddr, shmId, context, controlOnly]() {
         std::shared_ptr<IDataTransporter> transporter;
-        Status rc = manager_->GetOrCreate(workerAddr, (transportHint.has_value() ? *transportHint
-            : manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr))),
-                                          transporter);
+        Status rc;
+        if (!controlOnly) {
+            const auto hint = manager->ResolveTransportHint(workerAddr, advisor->GetTransportHint(workerAddr));
+            rc = manager->GetOrCreate(workerAddr, hint, transporter);
+        }
         if (rc.IsOk()) {
-            rc = InvokeReleaseWithRetry(workerAddr, shmId, context, transporter);
+            rc = InvokeReleaseWithRetryOnAliveTransporter(workerAddr, shmId, context, transporter, manager, advisor);
         }
         LOG_IF_ERROR(rc, "Release routed Set allocation failed");
-        return;
+    };
+    if (releasePool_ == nullptr) {
+        release();
+    } else {
+        releasePool_->Execute(std::move(release));
     }
-    auto manager = manager_;
-    auto advisor = advisor_;
-    releasePool_->Execute([manager, advisor, workerAddr, shmId, context, transportHint]() {
-        std::shared_ptr<IDataTransporter> transporter;
-        Status rc = manager->GetOrCreate(workerAddr, (transportHint.has_value() ? *transportHint
-            : manager->ResolveTransportHint(workerAddr, advisor->GetTransportHint(workerAddr))),
-                                         transporter);
-        if (rc.IsOk()) {
-            rc = TransportLayer::InvokeReleaseWithRetryOnAliveTransporter(workerAddr, shmId, context, transporter,
-                                                                          manager, advisor);
-        }
-        LOG_IF_ERROR(rc, "Async release of routed Set allocation failed");
-    });
 }
 
 void TransportLayer::ScheduleAmbiguousCreateCleanup(const HostPort &workerAddr,
@@ -1449,50 +1460,40 @@ Status TransportLayer::InvokeReleaseWithRetryOnAliveTransporter(
     std::shared_ptr<IDataTransporter> &transporter, const std::shared_ptr<DataPlaneManager> &manager,
     const std::shared_ptr<TransportAdvisor> &advisor)
 {
-    // Retry InvokeDecreaseReference up to 3 times with exponential backoff. On a persistent RPC
-    // failure, rebuild the transporter once before the final retry so a torn-down connection does
-    // not cause a permanent leak (worker-side shm ref would never be decremented).
-    constexpr int kMaxAttempts = 3;
     constexpr int kBackoffMs[] = { 0, 100, 400 };
+    const bool controlOnly = transporter == nullptr;
     Status rc;
-    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        if (attempt == 0) {
+    for (int delay : kBackoffMs) {
+        if (delay > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+        }
+        if (controlOnly) {
+            std::shared_ptr<WorkerRpcClient> rpc;
+            rc = manager->GetOrCreateRpcClient(workerAddr, rpc);
+            if (rc.IsOk()) {
+                rc = rpc->InvokeDecreaseReference(context, shmId);
+            }
+        } else {
+            if (delay > 0 && (transporter == nullptr || !transporter->IsAlive())) {
+                const auto hint = manager->ResolveTransportHint(workerAddr, advisor->GetTransportHint(workerAddr));
+                rc = manager->GetOrCreate(workerAddr, hint, transporter);
+                if (rc.IsError()) {
+                    continue;
+                }
+            }
             rc = transporter->Release(shmId, context);
-            if (rc.IsOk() || rc.GetCode() == K_NOT_FOUND) {
-                return rc;
-            }
-            if (IsNonRetryableRpcError(rc)) {
-                manager->Teardown(workerAddr);
-                return rc;
-            }
-            LOG(WARNING) << "InvokeDecreaseReference attempt " << (attempt + 1) << "/" << kMaxAttempts
-                         << " failed for worker " << workerAddr.ToString() << ", shmId=" << shmId.ToString()
-                         << ": " << rc.ToString();
-            continue;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(kBackoffMs[attempt]));
-        // Re-fetch transporter if it died (e.g. after Teardown); otherwise reuse cached one.
-        if (transporter == nullptr || !transporter->IsAlive()) {
-            const auto hint = manager->ResolveTransportHint(workerAddr, advisor->GetTransportHint(workerAddr));
-            Status rebuildRc = manager->GetOrCreate(workerAddr, hint, transporter);
-            if (rebuildRc.IsError() && attempt == kMaxAttempts - 1) {
-                return rebuildRc;
-            }
-            if (rebuildRc.IsError()) {
-                continue;
-            }
-        }
-        rc = transporter->Release(shmId, context);
         if (rc.IsOk() || rc.GetCode() == K_NOT_FOUND) {
             return rc;
         }
         if (IsNonRetryableRpcError(rc)) {
-            manager->Teardown(workerAddr);
+            if (!controlOnly) {
+                manager->Teardown(workerAddr);
+            }
             return rc;
         }
-        LOG(WARNING) << "InvokeDecreaseReference attempt " << (attempt + 1) << "/" << kMaxAttempts
-                     << " failed for worker " << workerAddr.ToString() << ", shmId=" << shmId.ToString()
-                     << ": " << rc.ToString();
+        LOG(WARNING) << "InvokeDecreaseReference failed for worker " << workerAddr.ToString()
+                     << ", shmId=" << shmId.ToString() << ": " << rc.ToString();
     }
     return rc;
 }
@@ -1500,7 +1501,7 @@ Status TransportLayer::InvokeReleaseWithRetryOnAliveTransporter(
 void TransportLayer::ScheduleMSetReleases(const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
                                           const TransportRequestContext &context,
                                           const TransportMSetResult &result,
-                                          std::optional<TransportHint> transportHint)
+                                          bool controlOnly)
 {
     if (result.workerAutoRelease && result.failedKeys.empty()) {
         return;
@@ -1519,17 +1520,14 @@ void TransportLayer::ScheduleMSetReleases(const std::vector<std::shared_ptr<Obje
         if (result.workerAutoRelease && failedKeys.find(info.objectKey) == failedKeys.end()) {
             continue;
         }
-        ScheduleRelease(info.workerAddr, info.shmId, context, transportHint);
+        ScheduleRelease(info.workerAddr, info.shmId, context, controlOnly);
     }
 }
 
 Status TransportLayer::ApplyWorkerSnapshot(WorkerSnapshot snapshot)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(manager_);
-    // Copy the SHM candidate list before the snapshot is moved below. SetShmCandidateWorkers takes the
-    // advisor's RWLock write lock; keep it out of the reconcileMutex_ critical section so the
-    // reconcile thread (which touches entries_ under reconcileMutex_) never blocks on the advisor
-    // write lock.
+    // Update the advisor outside the snapshot locks after publishing endpoint admission.
     const uint64_t ringVersion = snapshot.ringVersion;
     std::vector<HostPort> shmCandidateAddrs = snapshot.shmCandidateAddrs;
     std::unordered_set<HostPort> probeDestinations;
@@ -1540,7 +1538,10 @@ Status TransportLayer::ApplyWorkerSnapshot(WorkerSnapshot snapshot)
         probeDestinations.emplace(worker);
     }
     {
-        std::lock_guard<bthread::Mutex> lock(*reconcileMutex_);
+        // Serialize snapshot publishers with Shutdown, but let RPC callbacks wake reconciliation
+        // while UpdateWorkerSnapshot waits for old data-plane leases to drain.
+        std::lock_guard<bthread::Mutex> shutdownLock(shutdownMutex_);
+        std::unique_lock<bthread::Mutex> lock(*reconcileMutex_);
         CHECK_FAIL_RETURN_STATUS(reconcileStarted_, K_NOT_READY, "Transport reconcile thread is not initialized");
         CHECK_FAIL_RETURN_STATUS(!reconcileStopping_, K_SHUTTING_DOWN, "TransportLayer is shutting down");
         // Publish the live-worker snapshot to the manager FIRST. The advisor's same-host set is
@@ -1549,7 +1550,9 @@ Status TransportLayer::ApplyWorkerSnapshot(WorkerSnapshot snapshot)
         // know is live, so GetOrCreate returns K_NOT_FOUND and the release-retry path can leak a
         // shm ref. With manager-first, the advisor only marks as same-host workers the manager can
         // already hand out a transporter for.
+        lock.unlock();
         RETURN_IF_NOT_OK(manager_->UpdateWorkerSnapshot(snapshot));
+        lock.lock();
         localUbSenderState_->ReconcileProbeDestinations(probeDestinations);
         pendingSnapshot_ = std::move(snapshot);
         reconcileCv_->notify_one();

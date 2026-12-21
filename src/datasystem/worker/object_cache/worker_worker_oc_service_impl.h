@@ -235,6 +235,8 @@ private:
         BatchGetObjectRemoteReqPb &req, BatchGetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &payload,
         RemoteGetRpcExecutionContext &executionContext);
 
+    Status PrepareUrmaWrite(const GetObjectRemoteReqPb &req, BatchRh2dContext &context);
+
     Status PrepareSingleGetObjectRemoteReq(const GetObjectRemoteReqPb &req,
                                            BatchRh2dContext &transportContext);
 
@@ -509,7 +511,7 @@ private:
      * @param[in] req Remote get request with one key.
      * @return Status of the call.
      */
-    Status CheckConnectionStable(const GetObjectRemoteReqPb &req);
+    Status CheckConnectionStable(const GetObjectRemoteReqPb &req, const std::string &instanceId);
 
     /**
      * @brief Send the remote get payload based on the response data source.

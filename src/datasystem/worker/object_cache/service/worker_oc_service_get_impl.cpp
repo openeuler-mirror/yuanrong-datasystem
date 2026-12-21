@@ -1900,19 +1900,11 @@ Status WorkerOcServiceGetImpl::TryReconnectRemoteWorker(const std::string &endPo
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(hostAddress.ParseString(endPoint), "ParseString failed");
     Timer reconnectTimer;
 
-    TbbTransportStubTable::const_accessor constAccApi;
-    while (!tarnsportApiTable_.find(constAccApi, endPoint)) {
-        TbbTransportStubTable::accessor acc;
-        if (tarnsportApiTable_.insert(acc, endPoint)) {
-            std::shared_ptr<WorkerRemoteWorkerTransApi> transportApi =
-                std::make_shared<WorkerRemoteWorkerTransApi>(hostAddress);
-            RETURN_IF_NOT_OK_PRINT_ERROR_MSG(transportApi->Init(), "Create transport api faild.");
-            acc->second = std::move(transportApi);
-        }
-    }
-
-    UrmaHandshakeRspPb dummyRsp;
-    auto rc = constAccApi->second->ExecOnceParrallelExchange(dummyRsp);
+    std::shared_ptr<WorkerRemoteWorkerTransApi> api;
+    RETURN_IF_NOT_OK(GetPeerTransportApi(hostAddress, api));
+    UrmaHandshakeRspPb response;
+    auto rc = api->ExecOnceParrallelExchange(response);
+    CHECK_FAIL_RETURN_STATUS(rc.IsError() || response.has_hand_shake(), K_URMA_PEER_UNSUPPORTED, "Peer now uses TCP");
     auto elapsedMs = reconnectTimer.ElapsedMilliSecond();
     static const int logThresholdMs = 2'000;
     LOG_IF(INFO, elapsedMs > logThresholdMs)
@@ -2224,19 +2216,26 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
 }
 
 Status WorkerOcServiceGetImpl::CheckRemoteReadAdmission(const std::string &address, ReadTransportFallback fallback,
-                                                        bool &useFastTransport) const
+                                                        bool &useFastTransport)
 {
-    if (ubAdmission_ == nullptr) {
-        return Status::OK();
+    const bool allowFallback = fallback == ReadTransportFallback::ALLOWED;
+    RETURN_OK_IF_TRUE(allowFallback && !IsUrmaEnabled());
+    const bool resolvePeer = endpointPolicy_ != nullptr && useFastTransport && allowFallback;
+    RETURN_OK_IF_TRUE(!resolvePeer && ubAdmission_ == nullptr);
+    HostPort peer;
+    if (resolvePeer) {
+        RETURN_IF_NOT_OK(peer.ParseString(address));
+        RETURN_IF_NOT_OK(ResolvePeerUrma(peer, useFastTransport));
+        RETURN_OK_IF_TRUE(!useFastTransport || ubAdmission_ == nullptr);
     }
     if (IsUrmaEnabled() && !FLAGS_enable_transport_fallback) {
         RETURN_IF_NOT_OK(ubAdmission_->CheckWriteTarget(localAddress_, UbOperationKind::WORKER_REMOTE_GET_WRITEBACK));
     }
-    HostPort peer;
-    RETURN_IF_NOT_OK(peer.ParseString(address));
+    if (!resolvePeer) {
+        RETURN_IF_NOT_OK(peer.ParseString(address));
+    }
     auto status = ubAdmission_->CheckReadSource(peer);
-    if (status.GetCode() == K_URMA_DATA_WORKER_UNAVAILABLE && FLAGS_enable_transport_fallback
-        && fallback == ReadTransportFallback::ALLOWED) {
+    if (status.GetCode() == K_URMA_DATA_WORKER_UNAVAILABLE && FLAGS_enable_transport_fallback && allowFallback) {
         // Keep URMA metadata so provider admission selects the existing bounded TCP fallback without posting a WR.
         SLOW_LOG(WARNING) << "[Get] UB read source is unavailable; preserve the UB request context for bounded TCP "
                              "fallback, peer: "
@@ -4925,23 +4924,123 @@ Status WorkerOcServiceGetImpl::NotifyRemoteGet(const NotifyRemoteGetReqPb &req, 
     return lastRc;
 }
 
+void WorkerOcServiceGetImpl::RetirePeerTransport(const HostPort &peer, const std::string &memberId)
+{
+    const auto endpoint = peer.ToString();
+    const auto incarnation = BytesUuidToString(memberId);
+    TbbTransportStubTable::accessor accessor;
+    if (transportApiTable_.find(accessor, endpoint) && accessor->second.api != nullptr
+        && accessor->second.api->Incarnation() == incarnation
+        && (endpointPolicy_ == nullptr || endpointPolicy_->GetDiagnosticMemberId(endpoint) != incarnation)) {
+        transportApiTable_.erase(accessor);
+        VLOG(1) << "Retired peer transport for " << peer << ", member ID=" << incarnation;
+    }
+}
+
+Status WorkerOcServiceGetImpl::GetPeerTransportApi(const HostPort &peer,
+                                                   std::shared_ptr<WorkerRemoteWorkerTransApi> &api)
+{
+    const auto endpoint = peer.ToString();
+    const auto topology = endpointPolicy_ == nullptr ? nullptr : endpointPolicy_->TransportTopology();
+    CHECK_FAIL_RETURN_STATUS(endpointPolicy_ == nullptr || topology != nullptr, K_NOT_READY,
+                             "Peer topology is unavailable");
+    {
+        TbbTransportStubTable::const_accessor accessor;
+        if (transportApiTable_.find(accessor, endpoint) && accessor->second.api != nullptr
+            && accessor->second.topology.lock() == topology) {
+            api = accessor->second.api;
+            return Status::OK();
+        }
+    }
+
+    const auto current = [this, &topology] {
+        return endpointPolicy_ == nullptr || endpointPolicy_->TransportTopology() == topology;
+    };
+    std::string incarnation;
+    if (endpointPolicy_ != nullptr) {
+        const cluster::Member *member = nullptr;
+        CHECK_FAIL_RETURN_STATUS(topology->FindMemberByAddress(endpoint, member).IsOk(), K_NOT_READY,
+                                 "Peer is absent from the topology");
+        incarnation = BytesUuidToString(member->identity.id);
+    }
+    {
+        TbbTransportStubTable::accessor accessor;
+        if (transportApiTable_.find(accessor, endpoint) && accessor->second.api != nullptr
+            && accessor->second.api->Incarnation() == incarnation && current()) {
+            accessor->second.topology = topology;
+            api = accessor->second.api;
+            return Status::OK();
+        }
+    }
+    auto finalize = [this, endpoint, incarnation](uint64_t, const UrmaHandshakeRspPb &response) {
+        CHECK_FAIL_RETURN_STATUS(endpointPolicy_ == nullptr
+                                     || endpointPolicy_->GetDiagnosticMemberId(endpoint) == incarnation,
+                                 K_NOT_READY, "Peer changed before URMA import");
+        return response.has_hand_shake() ? FinalizeOutboundConnection(response) : Status::OK();
+    };
+    auto candidate = std::make_shared<WorkerRemoteWorkerTransApi>(peer, "", incarnation, nullptr, std::move(finalize));
+    RETURN_IF_NOT_OK(candidate->Init());
+    TbbTransportStubTable::accessor accessor;
+    CHECK_FAIL_RETURN_STATUS(current(), K_NOT_READY, "Peer changed before transport setup");
+    const bool inserted = transportApiTable_.insert(accessor, endpoint);
+    if (!current()) {
+        if (inserted) {
+            transportApiTable_.erase(accessor);
+        }
+        return Status(K_NOT_READY, "Peer changed during transport setup");
+    }
+    auto &entry = accessor->second;
+    if (entry.api == nullptr || entry.api->Incarnation() != incarnation) {
+        entry.api = std::move(candidate);
+    }
+    entry.topology = topology;
+    api = entry.api;
+    return Status::OK();
+}
+
+void WorkerOcServiceGetImpl::ObserveInboundPeerTransport(
+    const HostPort &peer, const std::shared_ptr<const cluster::TopologySnapshot> &topology, TransportMode mode)
+{
+    if (peer == localAddress_ || endpointPolicy_ == nullptr || endpointPolicy_->TransportTopology() != topology) {
+        return;
+    }
+    std::shared_ptr<WorkerRemoteWorkerTransApi> api;
+    if (GetPeerTransportApi(peer, api).IsError() || endpointPolicy_->TransportTopology() != topology) {
+        return;
+    }
+    api->ObserveTransportMode(mode);
+}
+
+Status WorkerOcServiceGetImpl::ResolvePeerUrma(const HostPort &peer, bool &useUrma)
+{
+    if (peer == localAddress_) {
+        useUrma = false;
+        return Status::OK();
+    }
+    useUrma = IsUrmaEnabled();
+    RETURN_OK_IF_TRUE(!useUrma);
+    std::shared_ptr<WorkerRemoteWorkerTransApi> api;
+    RETURN_IF_NOT_OK(GetPeerTransportApi(peer, api));
+    auto mode = api->GetTransportMode();
+    if (mode == TransportMode::UNKNOWN) {
+        UrmaHandshakeRspPb response;
+        RETURN_IF_NOT_OK(api->ExecOnceParrallelExchange(response, true));
+        CHECK_FAIL_RETURN_STATUS(endpointPolicy_ == nullptr
+                                     || endpointPolicy_->GetDiagnosticMemberId(peer.ToString()) == api->Incarnation(),
+                                 K_NOT_READY, "Peer changed during URMA handshake");
+        mode = api->GetTransportMode();
+    }
+    useUrma = mode == TransportMode::UB;
+    return Status::OK();
+}
+
 Status WorkerOcServiceGetImpl::ProbeUbConnectionToPeer(const HostPort &peerAddr, UrmaWriteFailure *failure)
 {
-    const auto endpoint = peerAddr.ToString();
-    TbbTransportStubTable::const_accessor constAccessor;
-    if (!tarnsportApiTable_.find(constAccessor, endpoint)) {
-        TbbTransportStubTable::accessor accessor;
-        if (tarnsportApiTable_.insert(accessor, endpoint)) {
-            auto transportApi = std::make_shared<WorkerRemoteWorkerTransApi>(peerAddr);
-            RETURN_IF_NOT_OK(transportApi->Init());
-            accessor->second = std::move(transportApi);
-        }
-        accessor.release();
-        CHECK_FAIL_RETURN_STATUS(tarnsportApiTable_.find(constAccessor, endpoint), K_NOT_READY,
-                                 "Worker transport API was not published");
-    }
+    std::shared_ptr<WorkerRemoteWorkerTransApi> api;
+    RETURN_IF_NOT_OK(GetPeerTransportApi(peerAddr, api));
     UrmaHandshakeRspPb response;
-    RETURN_IF_NOT_OK(constAccessor->second->ExecOnceParrallelExchange(response));
+    RETURN_IF_NOT_OK(api->ExecOnceParrallelExchange(response));
+    CHECK_FAIL_RETURN_STATUS(response.has_hand_shake(), K_NOT_SUPPORTED, "Peer did not advertise URMA");
     return ProbeUbDataPlane(response, failure);
 }
 

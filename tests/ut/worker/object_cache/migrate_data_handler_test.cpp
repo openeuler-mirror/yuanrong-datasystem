@@ -605,6 +605,55 @@ TEST_F(MigrateDataHandlerTest, TestMigrateSmallMemoryObjects)
     ASSERT_TRUE(result.failedIds.empty());
 }
 
+TEST_F(MigrateDataHandlerTest, PeerHandshakeTimeoutDoesNotDispatchOrReleaseSource)
+{
+    const std::string objectKey = "peer-handshake-timeout";
+    DS_ASSERT_OK(CreateObject(objectKey, 100));
+    auto remote = std::make_shared<MigrateTestRemoteWorkerOCApi>(hostPort_, HostPort("127.0.0.1", 18888));
+    BINEXPECT_CALL(&WorkerRemoteWorkerOCApi::MigrateData, (_, _, _)).Times(0);
+    MigrateDataHandler handler(type_, "127.0.0.1:18888", { objectKey }, objectTable_, remote, strategy_, nullptr);
+    handler.SetPeerUrmaResolver([](bool &) { return Status(K_RPC_DEADLINE_EXCEEDED, "peer handshake timed out"); });
+
+    const auto result = handler.MigrateDataToRemote();
+
+    EXPECT_EQ(result.status.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(result.failedIds.count(objectKey), 1u);
+    EXPECT_TRUE(result.successIds.empty());
+    EXPECT_EQ(remote->notifyRemoteGetCalls_, 0u);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(objectKey, entry));
+    ASSERT_NE(entry->Get(), nullptr);
+    EXPECT_NE(entry->Get()->GetShmUnit(), nullptr);
+}
+
+TEST_F(MigrateDataHandlerTest, TransportAdmissionFailureStopsBeforeMigrationProbe)
+{
+    const std::string objectKey = "transport-admission-denied";
+    DS_ASSERT_OK(CreateObject(objectKey, 100));
+    auto remote = std::make_shared<MigrateTestRemoteWorkerOCApi>(hostPort_, HostPort("127.0.0.1", 18888));
+    BINEXPECT_CALL(&WorkerRemoteWorkerOCApi::MigrateData, (_, _, _)).Times(0);
+    MigrateDataHandler handler(type_, "127.0.0.1:18888", { objectKey }, objectTable_, remote, strategy_, nullptr);
+    handler.SetPeerUrmaResolver([](bool &useUrma) {
+        useUrma = true;
+        return Status::OK();
+    });
+    handler.SetSendAdmission([&handler] {
+        EXPECT_TRUE(handler.UsesUbTransport());
+        return Status(K_URMA_WORKER_UNAVAILABLE, "peer is isolated");
+    });
+
+    const auto result = handler.MigrateDataToRemote();
+
+    EXPECT_EQ(result.status.GetCode(), K_URMA_WORKER_UNAVAILABLE);
+    EXPECT_EQ(result.failedIds.count(objectKey), 1u);
+    EXPECT_TRUE(result.successIds.empty());
+    EXPECT_EQ(remote->notifyRemoteGetCalls_, 0u);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(objectKey, entry));
+    ASSERT_NE(entry->Get(), nullptr);
+    EXPECT_NE(entry->Get()->GetShmUnit(), nullptr);
+}
+
 TEST_F(MigrateDataHandlerTest, HeatRebalanceSerializesHeatAndKeepLocalPreservesSourceNode)
 {
     FLAGS_eviction_strategy = "heat";
@@ -650,6 +699,10 @@ TEST_F(MigrateDataHandlerTest, HeatRebalanceSerializesHeatAndKeepLocalPreservesS
     RebalancePolicyFence fence{ true, static_cast<uint32_t>(master::EVICTION_POLICY_HEAT), 23, "heat-fenced-task" };
     MigrateDataHandler handler(type_, "127.0.0.1:18888", { objectKey }, objectTable_, remoteApi_, strategy_, nullptr,
                                nullptr, { { objectKey, sourceHeat } }, std::move(fence));
+    handler.SetPeerUrmaResolver([](bool &) {
+        ADD_FAILURE() << "Keep-local migration must skip the peer handshake";
+        return Status(K_RUNTIME_ERROR, "unexpected handshake");
+    });
     auto result = handler.MigrateDataToRemote();
     DS_ASSERT_OK(result.status);
     EXPECT_EQ(result.successIds.count(objectKey), size_t(1));

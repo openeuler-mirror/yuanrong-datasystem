@@ -429,7 +429,7 @@ Status ReplicaReader::ReadReplicaOnce(const ReplicaReadRequest &request, int rep
                 attemptedKind = MergeTransportKind(attemptedKind, transporter.Kind());
                 return transporter.Get(dataRequest, data);
             },
-            traceEnabled, transportHint);
+            traceEnabled, transportHint, fallbackTicket.IsActive());
         if (readOutcomeReport_) {
             readOutcomeReport_(workerAddr, data.response);
         }
@@ -678,7 +678,7 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
                                 chunk.attemptedKind = MergeTransportKind(chunk.attemptedKind, t.Kind());
                                 return t.Get(chunk.requests.front(), data);
                             },
-                            traceEnabled, transportHint);
+                            traceEnabled, transportHint, !fallbackTickets.empty());
                         chunk.results.resize(1);
                         chunk.results.front().status = unaryStatus;
                         // Preserve structured Provider failure detail even when the unary request failed.
@@ -694,7 +694,7 @@ Status ReplicaReader::ReadBatch(const ReplicaReadBatch &requests, bool traceEnab
                                 chunk.attemptedKind = MergeTransportKind(chunk.attemptedKind, t.Kind());
                                 return t.BatchGet(chunk.requests, chunk.results);
                             },
-                            traceEnabled, transportHint);
+                            traceEnabled, transportHint, !fallbackTickets.empty());
                     }
                     if (!outcomeReported && readOutcomeReport_) {
                         for (const auto &result : chunk.results) {

@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -52,11 +53,14 @@ struct ExchangeStep {
     Status status;
     int64_t sleepUs;
     std::atomic<bool> *release = nullptr;
+    bool supportsUb = true;
 };
 
 class TestWorkerWorkerTransportApi : public WorkerWorkerTransportApi {
 public:
-    explicit TestWorkerWorkerTransportApi(std::vector<ExchangeStep> steps) : steps_(std::move(steps))
+    explicit TestWorkerWorkerTransportApi(std::vector<ExchangeStep> steps,
+                                          std::shared_ptr<EndpointTransportState> clientState = nullptr)
+        : WorkerWorkerTransportApi(std::move(clientState)), steps_(std::move(steps))
     {
     }
 
@@ -67,7 +71,7 @@ public:
         return Status::OK();
     }
 
-    Status ExchangeUrmaConnectInfo(UrmaHandshakeRspPb &) override
+    Status ExchangeUrmaConnectInfo(UrmaHandshakeRspPb &rsp) override
     {
         size_t callIndex = callCount_.fetch_add(1);
         if (callIndex == 0) {
@@ -83,6 +87,9 @@ public:
             }
         } else if (step.sleepUs > 0) {
             bthread_usleep(step.sleepUs);
+        }
+        if (step.status.IsOk() && step.supportsUb) {
+            rsp.mutable_hand_shake()->set_urma_instance_id("provider");
         }
         return step.status;
     }
@@ -119,6 +126,7 @@ struct ExecArgs {
     WorkerWorkerTransportApi *api;
     int64_t timeoutMs;
     Status status;
+    std::string providerInstance{};
 };
 
 void *RunExecOnce(void *raw)
@@ -128,6 +136,7 @@ void *RunExecOnce(void *raw)
     GetRequestContext()->reqTimeoutDuration.Init(args->timeoutMs);
     UrmaHandshakeRspPb rsp;
     args->status = args->api->ExecOnceParrallelExchange(rsp);
+    args->providerInstance = rsp.hand_shake().urma_instance_id();
     return nullptr;
 }
 
@@ -173,6 +182,73 @@ public:
     }
 };
 
+TEST_F(WorkerWorkerTransportApiTest, EndpointModeKeepsNewerSuccessfulExchange)
+{
+    EndpointTransportState endpoint("worker");
+    const auto older = endpoint.BeginExchange();
+    const auto newer = endpoint.BeginExchange();
+    endpoint.Publish(newer, TransportMode::UB);
+    endpoint.Publish(older, TransportMode::TCP);
+    EXPECT_EQ(endpoint.Mode(), TransportMode::UB);
+}
+
+TEST_F(WorkerWorkerTransportApiTest, EmptyHandshakeResponseConfirmsTcpMode)
+{
+    TestWorkerWorkerTransportApi api({ { Status::OK(), 0, nullptr, false } });
+    ExecArgs args{ &api, K_MEDIUM_TIMEOUT_MS, Status::OK() };
+
+    bthread_t tid;
+    ASSERT_EQ(StartExecBthread(tid, args), 0);
+    ASSERT_EQ(JoinExecBthread(tid), 0);
+
+    EXPECT_TRUE(args.status.IsOk()) << args.status.ToString();
+    EXPECT_EQ(api.GetTransportMode(), TransportMode::TCP);
+    EXPECT_EQ(api.CallCount(), K_SINGLE_EXCHANGE_CALLS);
+
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(K_MEDIUM_TIMEOUT_MS);
+    UrmaHandshakeRspPb response;
+    ASSERT_TRUE(api.ExecOnceParrallelExchange(response, true).IsOk());
+    EXPECT_EQ(api.CallCount(), K_SINGLE_EXCHANGE_CALLS);
+}
+
+TEST_F(WorkerWorkerTransportApiTest, RoutedUbAfterEmptyReplyRequiresSessionExchange)
+{
+    auto endpoint = std::make_shared<EndpointTransportState>();
+    TestWorkerWorkerTransportApi api({ { Status::OK(), 0 } }, endpoint);
+    api.ObserveTransportMode(TransportMode::TCP);
+    endpoint->Publish(endpoint->BeginExchange(), TransportMode::UB);
+    ScopedRequestContext context;
+    GetRequestContext()->reqTimeoutDuration.Init(K_MEDIUM_TIMEOUT_MS);
+    UrmaHandshakeRspPb response;
+    ASSERT_TRUE(api.ExecOnceParrallelExchange(response, true).IsOk());
+    EXPECT_TRUE(response.has_hand_shake());
+    EXPECT_EQ(api.GetTransportMode(), TransportMode::UB);
+    ASSERT_TRUE(api.ExecOnceParrallelExchange(response, true).IsOk());
+    EXPECT_EQ(api.CallCount(), K_SINGLE_EXCHANGE_CALLS);
+}
+
+TEST_F(WorkerWorkerTransportApiTest, FailedExchangeDoesNotEraseConfirmedUbMode)
+{
+    TestWorkerWorkerTransportApi api({ { Status::OK(), 0 },
+                                       { Status(K_URMA_CONNECT_FAILED, "temporary failure"), 0 } });
+    ExecArgs first{ &api, K_MEDIUM_TIMEOUT_MS, Status::OK() };
+    bthread_t firstTid;
+    ASSERT_EQ(StartExecBthread(firstTid, first), 0);
+    ASSERT_EQ(JoinExecBthread(firstTid), 0);
+    ASSERT_TRUE(first.status.IsOk()) << first.status.ToString();
+    ASSERT_EQ(api.GetTransportMode(), TransportMode::UB);
+
+    ExecArgs second{ &api, K_MEDIUM_TIMEOUT_MS, Status::OK() };
+    bthread_t secondTid;
+    ASSERT_EQ(StartExecBthread(secondTid, second), 0);
+    ASSERT_EQ(JoinExecBthread(secondTid), 0);
+
+    EXPECT_EQ(second.status.GetCode(), K_URMA_CONNECT_FAILED);
+    EXPECT_EQ(api.GetTransportMode(), TransportMode::UB);
+    EXPECT_EQ(api.CallCount(), K_TWO_EXCHANGE_CALLS);
+}
+
 TEST_F(WorkerWorkerTransportApiTest, ExecOnceWaiterReturnsDeadlineExceeded)
 {
     TestWorkerWorkerTransportApi api({ { Status::OK(), K_FIRST_EXCHANGE_SLEEP_US } });
@@ -208,6 +284,8 @@ TEST_F(WorkerWorkerTransportApiTest, ExecOnceWaiterReturnsOkAfterPeerSuccess)
 
     EXPECT_TRUE(first.status.IsOk()) << first.status.ToString();
     EXPECT_TRUE(second.status.IsOk()) << second.status.ToString();
+    EXPECT_EQ(first.providerInstance, "provider");
+    EXPECT_EQ(second.providerInstance, first.providerInstance);
     EXPECT_EQ(api.CallCount(), K_SINGLE_EXCHANGE_CALLS);
 }
 
@@ -246,7 +324,7 @@ TEST_F(WorkerWorkerTransportApiTest, ExecOnceFailureWakesOneRetryingPeer)
     EXPECT_EQ(api.CallCount(), K_TWO_EXCHANGE_CALLS);
 }
 
-TEST_F(WorkerWorkerTransportApiTest, ExecOnceSuccessResetsStopFlagForNextExchange)
+TEST_F(WorkerWorkerTransportApiTest, ExecOnceSuccessAllowsNextExchange)
 {
     TestWorkerWorkerTransportApi api({ { Status::OK(), 0 }, { Status::OK(), 0 } });
     ExecArgs first{ &api, K_MEDIUM_TIMEOUT_MS, Status::OK() };

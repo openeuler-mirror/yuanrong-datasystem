@@ -76,6 +76,26 @@ Status CheckRemoteReadAdmission(WorkerOcServiceGetImpl &impl, const HostPort &wo
 }
 }  // namespace
 
+TEST(WorkerOcServiceGetUbAdmissionTest, MissingTopologyCannotMatchExpiredPeerSnapshot)
+{
+    cluster::TopologySnapshotState snapshots;
+    cluster::MembershipEndpointView membership(snapshots);
+    worker::MetadataRouteResolver resolver(nullptr);
+    ObjectEndpointPolicy policy(resolver, membership);
+    WorkerRequestManager requestManager;
+    auto param = BuildGetParam(requestManager, std::make_shared<ObjectTable>());
+    param.endpointPolicy = &policy;
+    WorkerOcServiceGetImpl impl(param, nullptr, nullptr, nullptr, LOCAL_WORKER, nullptr, nullptr);
+    {
+        WorkerOcServiceGetImpl::TbbTransportStubTable::accessor entry;
+        ASSERT_TRUE(impl.transportApiTable_.insert(entry, DATA_WORKER.ToString()));
+        entry->second.api = std::make_shared<WorkerRemoteWorkerTransApi>(DATA_WORKER);
+    }
+    std::shared_ptr<WorkerRemoteWorkerTransApi> api;
+    EXPECT_EQ(impl.GetPeerTransportApi(DATA_WORKER, api).GetCode(), K_NOT_READY);
+    EXPECT_EQ(api, nullptr);
+}
+
 TEST(WorkerOcServiceGetUbAdmissionTest, RequesterAllDownHonorsTcpFallbackPolicyUntilPartialRecovery)
 {
     const bool previousUrma = FLAGS_enable_urma;
@@ -97,6 +117,7 @@ TEST(WorkerOcServiceGetUbAdmissionTest, RequesterAllDownHonorsTcpFallbackPolicyU
     EXPECT_TRUE(CheckRemoteReadAdmission(getImpl, DATA_WORKER, WorkerOcServiceGetImpl::ReadTransportFallback::ALLOWED,
                                          useFastTransport)
                     .IsOk());
+    EXPECT_TRUE(useFastTransport);
     FLAGS_enable_transport_fallback = false;
     const auto isolatedCode = IsUrmaEnabled() ? K_URMA_WORKER_UNAVAILABLE : K_OK;
     constexpr size_t blockedRequests = 32;

@@ -21,6 +21,8 @@
 
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/rdma/fast_transport_base.h"
+#include "datasystem/common/util/status_helper.h"
+#include "datasystem/utils/connection.h"
 
 #ifdef USE_URMA
 #include "datasystem/common/rdma/urma_manager.h"
@@ -89,23 +91,84 @@ bool IsRemoteH2DEnabled()
 }
 
 namespace {
-std::atomic<bool> &ClientUrmaRuntimeRequested()
+enum class ClientPolicy : uint8_t {
+    UNSET,
+    WORKER,
+    TCP,
+    URMA,
+    TCP_URMA,
+    URMA_TCP,
+#ifdef USE_URMA
+    AUTO = URMA_TCP,
+#else
+    AUTO = TCP,
+#endif
+};
+std::atomic<ClientPolicy> clientPolicy{ ClientPolicy::UNSET };
+enum class LocalUrmaState : uint8_t { NOT_REQUESTED, PENDING, FAILED, READY };
+std::atomic<LocalUrmaState> localUrmaState{ LocalUrmaState::NOT_REQUESTED };
+
+bool PrefersUrma(ClientPolicy policy)
 {
-    static std::atomic<bool> requested{ false };
-    return requested;
+    return policy == ClientPolicy::URMA || policy == ClientPolicy::URMA_TCP;
 }
 
-std::atomic<bool> &ClientUrmaRuntimeReady()
-{
-    static std::atomic<bool> ready{ false };
-    return ready;
-}
 }  // namespace
+
+Status ConfigureClientTransportProtocols(const std::vector<ClientTransportProtocol> &protocols)
+{
+    using Protocol = ClientTransportProtocol;
+    CHECK_FAIL_RETURN_STATUS(protocols.size() <= 2, K_INVALID, "Invalid transportProtocols size");
+    auto policy = ClientPolicy::AUTO;
+    if (!protocols.empty()) {
+        const auto first = protocols.front();
+        CHECK_FAIL_RETURN_STATUS(first == Protocol::TCP || first == Protocol::URMA, K_INVALID,
+                                 "Unknown client transport protocol");
+        const bool tcp = first == Protocol::TCP;
+        policy = tcp ? ClientPolicy::TCP : ClientPolicy::URMA;
+        if (protocols.size() == 2) {
+            CHECK_FAIL_RETURN_STATUS(protocols.back() == (tcp ? Protocol::URMA : Protocol::TCP), K_INVALID,
+                                     "Unknown or duplicate client transport protocol");
+            policy = tcp ? ClientPolicy::TCP_URMA : ClientPolicy::URMA_TCP;
+        }
+    }
+    auto previous = ClientPolicy::UNSET;
+    const bool installed = clientPolicy.compare_exchange_strong(previous, policy);
+    CHECK_FAIL_RETURN_STATUS(installed || previous == policy || previous == ClientPolicy::WORKER,
+                             K_INVALID, "Client transport protocol policy is already configured");
+    return Status::OK();
+}
+
+void SetWorkerTransportRole()
+{
+    clientPolicy.store(ClientPolicy::WORKER, std::memory_order_relaxed);
+}
+
+bool HasClientTransportPolicy()
+{
+    const auto policy = clientPolicy.load(std::memory_order_relaxed);
+    return policy != ClientPolicy::UNSET && policy != ClientPolicy::WORKER;
+}
+
+bool ClientPrefersUrma()
+{
+    return PrefersUrma(clientPolicy.load(std::memory_order_relaxed));
+}
+
+bool ClientAllowsTcp()
+{
+    return clientPolicy.load(std::memory_order_relaxed) != ClientPolicy::URMA;
+}
 
 bool IsUrmaEnabled()
 {
 #ifdef USE_URMA
-    return FLAGS_enable_urma || ClientUrmaRuntimeReady().load(std::memory_order_acquire);
+    const auto policy = clientPolicy.load(std::memory_order_relaxed);
+    if (policy == ClientPolicy::WORKER) {
+        return FLAGS_enable_urma;
+    }
+    return (policy == ClientPolicy::UNSET && FLAGS_enable_urma)
+           || localUrmaState.load(std::memory_order_acquire) == LocalUrmaState::READY;
 #else
     return false;
 #endif
@@ -113,7 +176,8 @@ bool IsUrmaEnabled()
 
 void RequestClientUrmaRuntime()
 {
-    ClientUrmaRuntimeRequested().store(true, std::memory_order_release);
+    auto notRequested = LocalUrmaState::NOT_REQUESTED;
+    localUrmaState.compare_exchange_strong(notRequested, LocalUrmaState::PENDING, std::memory_order_release);
 }
 
 bool ShouldRequestClientUrmaRuntime(bool workerUbEnabled, bool clientMayAccessNonBoundWorker, bool endpointUsesUb)
@@ -127,15 +191,36 @@ bool ShouldRequestClientUrmaRuntime(bool workerUbEnabled, bool clientMayAccessNo
 bool IsUrmaRuntimeConfigured()
 {
 #ifdef USE_URMA
-    return FLAGS_enable_urma || ClientUrmaRuntimeRequested().load(std::memory_order_acquire);
+    const auto policy = clientPolicy.load(std::memory_order_relaxed);
+    const auto state = localUrmaState.load(std::memory_order_acquire);
+    if (policy == ClientPolicy::WORKER) {
+        return FLAGS_enable_urma;
+    }
+    if (policy == ClientPolicy::UNSET) {
+        return FLAGS_enable_urma || state != LocalUrmaState::NOT_REQUESTED;
+    }
+    return PrefersUrma(policy) && state != LocalUrmaState::NOT_REQUESTED && state != LocalUrmaState::FAILED;
 #else
     return false;
 #endif
 }
 
-void PublishClientUrmaRuntimeReady()
+void PublishClientUrmaInitResult(bool ready)
 {
-    ClientUrmaRuntimeReady().store(true, std::memory_order_release);
+    auto pending = LocalUrmaState::PENDING;
+    const auto result = ready ? LocalUrmaState::READY : LocalUrmaState::FAILED;
+    localUrmaState.compare_exchange_strong(pending, result, std::memory_order_release);
+}
+
+bool ShouldTryClientUrma(bool includeLegacyUrma)
+{
+    const auto policy = clientPolicy.load(std::memory_order_relaxed);
+    if (policy == ClientPolicy::UNSET || policy == ClientPolicy::WORKER) {
+        return includeLegacyUrma && IsUrmaEnabled();
+    }
+    return policy == ClientPolicy::URMA
+           || (policy == ClientPolicy::URMA_TCP
+               && localUrmaState.load(std::memory_order_acquire) != LocalUrmaState::FAILED);
 }
 
 bool IsUcpEnabled()
@@ -165,7 +250,7 @@ bool ShouldBuildUbNumaRangeTable()
 {
 #ifdef USE_URMA
     // Initialization must use "configured/requested", not "ready": the range table is built from inside
-    // UrmaManager::Init, before PublishClientUrmaRuntimeReady can run.
+    // UrmaManager::Init, before PublishClientUrmaInitResult can run.
     return IsUrmaRuntimeConfigured() && IsRegisterWholeArenaEnabled();
 #else
     return false;

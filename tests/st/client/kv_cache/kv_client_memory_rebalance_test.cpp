@@ -200,6 +200,7 @@ public:
             || IsCurrentTestName(REPLACE_PRIMARY_FAILURE_CASE_NAME)) {
 #ifdef USE_URMA
             opts.workerGflagParams += " -enable_urma=true -enable_transport_fallback=false";
+            useUrmaClient_ = true;
 #else
             // Worker binary not built with URMA framework; test will GTEST_SKIP in the body.
             opts.workerGflagParams += " -enable_urma=false";
@@ -231,6 +232,13 @@ public:
    }
 
 protected:
+   void ConfigureTestConnectOptions(ConnectOptions &options) const override
+   {
+       options.transportProtocols = { useUrmaClient_ ? ClientTransportProtocol::URMA : ClientTransportProtocol::TCP };
+   }
+
+   bool useUrmaClient_{ false };
+
    ObjectBatch WriteObjects(const std::shared_ptr<KVClient> &client, const std::string &prefix, int count,
                             char valueChar = 'a', size_t valueSize = VALUE_SIZE,
                             const SetParam *setParam = nullptr)
@@ -1121,6 +1129,7 @@ public:
     {
         LEVEL1_KVClientMemoryRebalanceTest::SetClusterSetupOptions(opts);
 #ifdef USE_URMA
+        useUrmaClient_ = true;
         opts.workerGflagParams +=
             " -enable_urma=true -enable_transport_fallback=false"
             " -rebalance_source_usage_percent=30 -rebalance_usage_gap_percent=10"

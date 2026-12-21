@@ -781,7 +781,10 @@ Status GetRequest::AddObjectToResponse(const ObjectKey &objectKeyUri, GetObjInfo
         FormatString("CopyShmUnitToPayloads, objectKey: %s, read offset: %ld, read size: %ld", objectKeyUri,
                      readOffset, readSize));
     METRIC_TIMER(metrics::KvMetricId::WORKER_TCP_WRITE_LATENCY);
-    if (ubRc.IsError() || (IsUrmaEnabled() && !shmEnabled)) {
+    if (ubRc.IsError()) {
+        if (!FLAGS_enable_transport_fallback) {
+            return ubRc;
+        }
         RETURN_IF_NOT_OK(TrackWorkerToClientUrmaFallback(shmGuard, readSize, ubRc, resp, objectKeyUri));
     }
     RETURN_IF_NOT_OK(shmGuard.TransferTo(outPayloads, readOffset, readSize));

@@ -54,6 +54,7 @@ struct RebalanceExecutorConfig {
     std::shared_ptr<object_cache::ObjectTable> objectTable;
     std::shared_ptr<object_cache::WorkerOcEvictionManager> evictionManager;
     std::shared_ptr<WorkerMasterApiManagerBase<WorkerMasterOCApi>> apiManager;
+    std::function<Status(const HostPort &, bool &)> resolvePeerUrma{};
 };
 
 class RebalanceExecutor {
@@ -208,6 +209,7 @@ private:
     const object_cache::ObjectEndpointPolicy *endpointPolicy_{ nullptr };
     const std::atomic<bool> *exitRequested_{ nullptr };
     PeerUbAdmission *ubAdmission_{ nullptr };
+    std::function<Status(const HostPort &, bool &)> resolvePeerUrma_;
     std::shared_ptr<object_cache::ObjectTable> objectTable_{ nullptr };
     std::shared_ptr<object_cache::WorkerOcEvictionManager> evictionManager_{ nullptr };
     std::shared_ptr<WorkerMasterApiManagerBase<WorkerMasterOCApi>> apiManager_{ nullptr };

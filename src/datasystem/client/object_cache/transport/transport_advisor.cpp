@@ -20,9 +20,7 @@
 
 #include "datasystem/common/log/log.h"
 
-#ifdef USE_URMA
-#include "datasystem/common/rdma/urma_manager.h"
-#endif
+#include "datasystem/common/rdma/fast_transport_base.h"
 
 namespace datasystem {
 namespace client {
@@ -37,27 +35,21 @@ TransportHint TransportAdvisor::GetTransportHint(const HostPort &workerAddr) con
             return TransportHint::SHM_CANDIDATE;
         }
     }
-#ifdef USE_URMA
-    if (UrmaManager::IsUrmaEnabled()) {
-        return TransportHint::UB_CANDIDATE;
-    }
-#endif
-    return TransportHint::TCP_ONLY;
+    return ShouldTryClientUrma() ? TransportHint::UB_CANDIDATE : TransportHint::TCP_ONLY;
 }
 
 std::vector<TransportHint> TransportAdvisor::GetFallbackHints(TransportHint initial) const
 {
-    std::vector<TransportHint> hints;
     if (initial != TransportHint::SHM_CANDIDATE) {
-        return hints;
+        return {};
     }
-#ifdef USE_URMA
-    if (UrmaManager::IsUrmaEnabled()) {
-        hints.emplace_back(TransportHint::UB_CANDIDATE);
+    if (!ShouldTryClientUrma()) {
+        return { TransportHint::TCP_ONLY };
     }
-#endif
-    hints.emplace_back(TransportHint::TCP_ONLY);
-    return hints;
+    if (HasClientTransportPolicy()) {
+        return { TransportHint::UB_CANDIDATE };
+    }
+    return { TransportHint::UB_CANDIDATE, TransportHint::TCP_ONLY };
 }
 
 bool TransportAdvisor::SetShmCandidateWorkers(const std::vector<HostPort> &workers)

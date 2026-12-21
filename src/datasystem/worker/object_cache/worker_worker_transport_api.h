@@ -20,9 +20,12 @@
 #ifndef DATASYSTEM_OBJECT_CACHE_WORKER_WORKER_TRANSPORT_API_H
 #define DATASYSTEM_OBJECT_CACHE_WORKER_WORKER_TRANSPORT_API_H
 
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 
+#include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/common/rpc/mem_view.h"
 #include "datasystem/common/rpc/rpc_constants.h"
 #include "datasystem/common/rpc/rpc_unary_client_impl.h"
@@ -35,7 +38,7 @@ namespace datasystem {
 namespace object_cache {
 class WorkerWorkerTransportApi {
 public:
-    WorkerWorkerTransportApi();
+    explicit WorkerWorkerTransportApi(std::shared_ptr<EndpointTransportState> clientState = nullptr);
     virtual ~WorkerWorkerTransportApi();
 
     /**
@@ -56,24 +59,43 @@ public:
      * @param[out] rsp Urma handshake response.
      * @return Status of the call.
      */
-    Status ExecOnceParrallelExchange(UrmaHandshakeRspPb &rsp);
+    Status ExecOnceParrallelExchange(UrmaHandshakeRspPb &rsp, bool onlyIfUnknown = false);
 
-#ifdef WITH_TESTS
+    TransportMode GetTransportMode() const
+    {
+        return peerTransportState_.Mode();
+    }
+
+    void ObserveTransportMode(TransportMode mode)
+    {
+        peerTransportState_.Publish(peerTransportState_.BeginExchange(), mode);
+    }
+
 protected:
+    const std::shared_ptr<EndpointTransportState> clientState_;
+#ifdef WITH_TESTS
     virtual void OnExchangeWaitForTest()
     {
     }
 #endif
 
 private:
-        std::shared_ptr<WorkerWorkerTransportService_BrpcGenericStub> brpcSession_{ nullptr };
+    EndpointTransportState peerTransportState_;
     struct ExchangeState;
     std::unique_ptr<ExchangeState> exchangeState_;
 };
 
 class WorkerRemoteWorkerTransApi : public WorkerWorkerTransportApi {
 public:
-    WorkerRemoteWorkerTransApi(HostPort hostPort, const std::string &firstClientEntityId = "");
+    WorkerRemoteWorkerTransApi(HostPort hostPort, const std::string &firstClientEntityId = "",
+                               std::string incarnation = {},
+                               std::shared_ptr<EndpointTransportState> clientState = nullptr,
+                               std::function<Status(uint64_t, const UrmaHandshakeRspPb &)> finalize = {});
+
+    const std::string &Incarnation() const
+    {
+        return incarnation_;
+    }
 
     ~WorkerRemoteWorkerTransApi() override = default;
 
@@ -82,9 +104,11 @@ public:
     Status ExchangeUrmaConnectInfo(UrmaHandshakeRspPb &rsp) override;
 
 private:
-        std::shared_ptr<WorkerWorkerTransportService_BrpcGenericStub> brpcSession_{ nullptr };
+    std::shared_ptr<WorkerWorkerTransportService_BrpcGenericStub> brpcSession_{ nullptr };
     HostPort hostPort_;
     std::string firstClientEntityId_;
+    std::string incarnation_;
+    std::function<Status(uint64_t, const UrmaHandshakeRspPb &)> finalize_;
 };
 }  // namespace object_cache
 }  // namespace datasystem

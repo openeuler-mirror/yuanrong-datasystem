@@ -517,8 +517,8 @@ public:
         GetCurTestName(suiteName, caseName_);
         opts.workerGflagParams += " -enable_memory_rebalance=false -enable_transport_fallback=false";
 #ifdef USE_URMA
-        opts.workerGflagParams += caseName_.find("Tcp") == std::string::npos ? " -enable_urma=true"
-                                                                          : " -enable_urma=false";
+        const bool useUrma = caseName_.find("Tcp") == std::string::npos;
+        opts.workerGflagParams += useUrma ? " -enable_urma=true" : " -enable_urma=false";
 #else
         opts.workerGflagParams += " -enable_urma=false";
 #endif
@@ -531,6 +531,16 @@ public:
     }
 
 protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+        OCClientCommon::ConfigureTestConnectOptions(options);
+#ifdef USE_URMA
+        if (caseName_.find("Tcp") == std::string::npos) {
+            options.transportProtocols = { ClientTransportProtocol::URMA };
+        }
+#endif
+    }
+
     void ScaleDownNormally(uint32_t worker, uint32_t remaining, bool requireMigration,
                            const std::function<void()> &duringMigration = {})
     {

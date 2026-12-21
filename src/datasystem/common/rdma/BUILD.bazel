@@ -108,6 +108,7 @@ ds_cc_library(
         ":urma_send_lane",
         "//include/datasystem/hetero:hetero_headers",
         "//include/datasystem/object:object_headers",
+        "//include/datasystem/utils:utils_headers",
         "//src/datasystem/client/hetero_cache:hetero_cache_headers",
         "//src/datasystem/common/device/ascend:acl_device_manager_header",
         "//src/datasystem/common/flags:ds_flags",

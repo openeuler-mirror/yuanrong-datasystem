@@ -364,7 +364,12 @@ void WorkerServiceImpl::PopulateRegisterClientResponse(
     rsp.set_lock_id(lockId);
     rsp.set_worker_start_id(workerStartId_);
     rsp.set_shm_threshold(OC_SHM_TRANSFER_THRESHOLD_KB * KB);
-    rsp.set_worker_uuid(workerUuid_);
+    cluster::MemberEndpoint local;
+    if (membership_.ResolveByAddress(localAddress_.ToString(), local).IsOk() && local.identity.id.size() == UUID_SIZE) {
+        rsp.set_worker_uuid(BytesUuidToString(local.identity.id));
+    } else {
+        rsp.set_worker_uuid(workerUuid_);
+    }
     rsp.set_worker_compatibility_version(
         CompatibilityManager::Instance().GetCurrentCompatibilityVersion().ToString());
     rsp.set_standby_worker(GetLocalStandbyWorker());

@@ -175,6 +175,7 @@ public:
         const auto initBound = [this](uint32_t index, std::shared_ptr<ObjectClient> &client) {
             ConnectOptions options;
             InitConnectOpt(index, options);
+            options.transportProtocols = { ClientTransportProtocol::URMA };
             options.enableLocalCache = true;
             options.requestTimeoutMs = 1000;
             client = std::make_shared<ObjectClient>(options);
@@ -347,6 +348,7 @@ TEST_F(UbClientWritebackPortHealthTest, Cqe9ClosesClientGateUntilPartialRecovery
 {
     ConnectOptions options;
     InitConnectOpt(0, options);
+    options.transportProtocols = { ClientTransportProtocol::URMA };
     options.enableLocalCache = false;
     options.requestTimeoutMs = 3000;
     auto client = std::make_shared<ObjectClient>(options);

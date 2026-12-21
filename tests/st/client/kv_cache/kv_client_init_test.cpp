@@ -123,6 +123,7 @@ TEST_F(KVClientInitTest, FastTransportFailureFallsBack)
 {
         GTEST_SKIP() << "brpc migration gap; flaky/failing under brpc. Tracked separately.";
     auto connectOptions = GetConnectOptions();
+    connectOptions.transportProtocols = { ClientTransportProtocol::URMA };
     RunInChildProcess([connectOptions]() -> int {
         KVClient client(connectOptions);
         auto rc = inject::Set("FastTransportManager.Initialize", "return(3000)");

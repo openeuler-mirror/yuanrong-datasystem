@@ -17,6 +17,7 @@
 #ifndef DATASYSTEM_WORKER_OBJECT_CACHE_OBJECT_ENDPOINT_POLICY_H
 #define DATASYSTEM_WORKER_OBJECT_CACHE_OBJECT_ENDPOINT_POLICY_H
 
+#include <memory>
 #include <string>
 
 #include "datasystem/cluster/membership/membership_endpoint_view.h"
@@ -91,6 +92,13 @@ public:
      * @return Printable UUID/id, or empty when the member is unavailable.
      */
     std::string GetDiagnosticMemberId(const std::string &address) const;
+
+    std::shared_ptr<const cluster::TopologySnapshot> TransportTopology() const
+    {
+        std::shared_ptr<const cluster::TopologySnapshot> snapshot;
+        (void)membership_.GetSnapshot(snapshot);
+        return snapshot;
+    }
 
 private:
     const worker::MetadataRouteResolver &resolver_;

@@ -51,12 +51,14 @@ public:
 
     Status ExecuteForDataLocation(const HostPort &workerAddr, uint64_t locationTopologyVersion,
                                   const Operation &operation, bool traceEnabled = false,
-                                  std::optional<TransportHint> transportHint = std::nullopt);
+                                  std::optional<TransportHint> transportHint = std::nullopt,
+                                  bool ubReadAdmitted = false);
 
 private:
     struct AttemptPlan {
         TransportHint hint;
         size_t attempt;
+        bool ubReadAdmitted;
         const char *connectionPhase;
         const char *transferPhase;
     };
@@ -74,7 +76,7 @@ private:
                             TransportPhaseLatencyRecorder *recorder);
 
     Status ExecuteImpl(const HostPort &workerAddr, uint64_t locationTopologyVersion, TransportHint hint,
-                       const Operation &operation, bool traceEnabled);
+                       const Operation &operation, bool traceEnabled, bool ubReadAdmitted);
 
     // Decide whether a failed operation should be retried after a transporter rebuild, perform the
     // rebuild pre-step (ResetDataPlane/Teardown), and set the retry hint. Returns false (no retry)

@@ -73,6 +73,7 @@ public:
         connectOptions = { .host = workerAddress.Host(), .port = workerAddress.Port(), .connectTimeoutMs = timeoutMs };
         connectOptions.accessKey = "QTWAOYTTINDUT2QVKYUC";
         connectOptions.secretKey = "MFyfvK41ba2giqM7**********KGpownRZlmVmHc";
+        ConfigureTestConnectOptions(connectOptions);
     }
 
     void InitTestKVClient(uint32_t workerIndex, std::shared_ptr<KVClient> &client, int32_t timeoutMs = 60000,
@@ -280,6 +281,12 @@ public:
                                    std::vector<std::string> &objectKeys);
 
     std::string GetObjectKeyHashToWorker(uint32_t workerIndex);
+
+protected:
+    virtual void ConfigureTestConnectOptions(ConnectOptions &options) const
+    {
+        options.transportProtocols = { ClientTransportProtocol::TCP };
+    }
 };
 
 #define ASSERT_BUF_EQ(buffer_, expected_)                                                                       \

@@ -20,6 +20,7 @@
 
 #include "datasystem/common/object_cache/urma_fallback_tcp_limiter.h"
 
+#include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/util/format.h"
 
 namespace datasystem {
@@ -84,6 +85,7 @@ Status UrmaFallbackTcpLimiter::TryAcquire(std::atomic<uint64_t> &pendingBytes, u
         return Status::OK();
     }
     if (checkSinglePayloadLimit && bytes >= kMaxSinglePayloadBytes) {
+        INJECT_POINT_NO_RETURN("UrmaFallbackTcpLimiter.SinglePayloadRejected");
         auto rc = BuildRejectStatus(
             transportStatus,
             FormatString("%s payload %llu bytes is not smaller than the limit %llu bytes", direction, bytes,

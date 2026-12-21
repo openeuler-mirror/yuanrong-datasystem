@@ -18,17 +18,24 @@
  * Description: Base for Fast Transport.
  */
 
+#ifndef DATASYSTEM_COMMON_FAST_TRANSPORT_BASE_H
+#define DATASYSTEM_COMMON_FAST_TRANSPORT_BASE_H
+
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "datasystem/common/rdma/urma_late_completion_observer.h"
 #include "datasystem/utils/status.h"
 
-#ifndef DATASYSTEM_COMMON_FAST_TRANSPORT_BASE_H
-#define DATASYSTEM_COMMON_FAST_TRANSPORT_BASE_H
 namespace datasystem {
+enum class ClientTransportProtocol : uint8_t;
+
 struct UrmaWriteFailure {
     std::optional<int> providerStatus{};
     std::optional<int> cqeStatus{};
@@ -84,6 +91,70 @@ bool IsUrmaEnabled();
 /** @brief Mark that a client handshake requested process-local URMA initialization. */
 void RequestClientUrmaRuntime();
 
+Status ConfigureClientTransportProtocols(const std::vector<ClientTransportProtocol> &protocols);
+bool HasClientTransportPolicy();
+void SetWorkerTransportRole();
+bool ClientPrefersUrma();
+// Routing may skip URMA after explicit local initialization failure only if TCP is listed.
+bool ShouldTryClientUrma(bool includeLegacyUrma = true);
+void PublishClientUrmaInitResult(bool ready = true);
+bool ClientAllowsTcp();
+enum class TransportMode : uint8_t { UNKNOWN, TCP, UB };
+
+class EndpointTransportState {
+public:
+    explicit EndpointTransportState(std::string incarnation = {}) : incarnation(std::move(incarnation))
+    {
+    }
+
+    TransportMode Mode() const
+    {
+        return static_cast<TransportMode>(result_.load(std::memory_order_acquire) & MODE_MASK);
+    }
+
+    uint64_t BeginExchange()
+    {
+        return nextExchange_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    void Publish(uint64_t exchange, TransportMode mode)
+    {
+        auto previous = result_.load(std::memory_order_relaxed);
+        const auto result = (exchange << MODE_BITS) | static_cast<uint8_t>(mode);
+        while ((previous >> MODE_BITS) < exchange
+               && !result_.compare_exchange_weak(previous, result, std::memory_order_release,
+                                                 std::memory_order_relaxed)) {
+        }
+    }
+
+    const std::string incarnation;
+
+private:
+    static constexpr uint8_t MODE_BITS = 2;
+    static constexpr uint64_t MODE_MASK = (1ULL << MODE_BITS) - 1;
+
+    std::atomic<uint64_t> nextExchange_{ 0 };
+    std::atomic<uint64_t> result_{ 0 };
+};
+
+// Registration replaces the state even when the Worker address stays the same.
+class EndpointTransportStateSource {
+public:
+    std::shared_ptr<EndpointTransportState> GetEndpointTransportState() const
+    {
+        return std::atomic_load(&endpointTransportState_);
+    }
+
+protected:
+    TransportMode NetworkTransportMode() const
+    {
+        auto state = GetEndpointTransportState();
+        return state == nullptr ? TransportMode::UNKNOWN : state->Mode();
+    }
+
+    std::shared_ptr<EndpointTransportState> endpointTransportState_;
+};
+
 /**
  * @brief Decide whether a worker registration requires process-local URMA initialization.
  * @param[in] workerUbEnabled Whether the worker advertises process-wide UB capability.
@@ -96,9 +167,6 @@ bool ShouldRequestClientUrmaRuntime(bool workerUbEnabled, bool clientMayAccessNo
 
 /** @brief Return whether URMA is configured at startup or requested by a client handshake. */
 bool IsUrmaRuntimeConfigured();
-
-/** @brief Publish a completely initialized client URMA runtime to request threads. */
-void PublishClientUrmaRuntimeReady();
 
 /**
  * @brief Check if Ucp is enabled.

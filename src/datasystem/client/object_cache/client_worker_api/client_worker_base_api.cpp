@@ -182,36 +182,19 @@ Status ClientWorkerBaseApi::PreparePipelineRH2DReq(
 #endif
 }
 
-void ClientWorkerBaseApi::PrepareUrmaBuffer(GetReqPb &req, std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle,
+Status ClientWorkerBaseApi::PrepareUrmaBuffer(GetReqPb &req, std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle,
                                             uint8_t *&ubBufferPtr, uint64_t &ubBufferSize, uint64_t requiredSize)
 {
-    if (IsUrmaEnabled() && !IsShmEnable()) {
-        if (requiredSize == 0) {
-            return;
-        }
-        uint64_t maxGetSize = UrmaManager::Instance().GetUBMaxGetDataSize();
-        if (requiredSize > maxGetSize) {
-            LOG(WARNING) << "UB Get buffer size " << requiredSize << " exceeds max " << maxGetSize
-                         << ", fallback to TCP/IP payload.";
-            return;
-        }
-        Status ubRc = UrmaManager::Instance().GetMemoryBufferHandle(ubBufferHandle, requiredSize);
-        if (ubRc.IsOk() && ubBufferHandle != nullptr) {
-            UrmaRemoteAddrPb urmaInfo;
-            ubRc = UrmaManager::Instance().GetMemoryBufferInfo(ubBufferHandle, ubBufferPtr, ubBufferSize, urmaInfo);
-            if (ubRc.IsOk()) {
-                req.set_ub_buffer_size(ubBufferSize);
-                *req.mutable_urma_info() = urmaInfo;
-            }
-        }
-        if (ubRc.IsError()) {
-            LOG(WARNING) << "UB Get buffer allocation failed (size " << requiredSize << "): " << ubRc.ToString()
-                         << ", fallback to TCP/IP payload.";
-            ubBufferHandle.reset();
-            ubBufferPtr = nullptr;
-            ubBufferSize = 0;
-        }
-    }
+    auto &manager = UrmaManager::Instance();
+    CHECK_FAIL_RETURN_STATUS(requiredSize > 0 && requiredSize <= manager.GetUBMaxGetDataSize(), K_URMA_ERROR,
+                             "UB Get receive size is unknown or exceeds the buffer limit");
+    RETURN_IF_NOT_OK(manager.GetMemoryBufferHandle(ubBufferHandle, requiredSize));
+    RETURN_RUNTIME_ERROR_IF_NULL(ubBufferHandle);
+    UrmaRemoteAddrPb urmaInfo;
+    RETURN_IF_NOT_OK(manager.GetMemoryBufferInfo(ubBufferHandle, ubBufferPtr, ubBufferSize, urmaInfo));
+    req.set_ub_buffer_size(ubBufferSize);
+    *req.mutable_urma_info() = std::move(urmaInfo);
+    return Status::OK();
 }
 
 Status ClientWorkerBaseApi::FillUrmaBuffer(std::shared_ptr<UrmaManager::BufferHandle> &ubBufferHandle, GetRspPb &rsp,
@@ -497,60 +480,26 @@ void ClientWorkerBaseApi::FillDevObjMeta(const std::shared_ptr<DeviceBufferInfo>
     metaPb->set_src_offset(bufferInfo->srcOffset);
 }
 
-void ClientWorkerBaseApi::PostMultiCreate(bool skipCheckExistence, const MultiCreateRspPb &rsp,
-                                          std::vector<MultiCreateParam> &createParams, bool &useShmTransfer,
-                                          PerfPoint &point, uint32_t &version, std::vector<bool> &exists)
-{
-    useShmTransfer = CheckUseTransferForMultiCreateRsp(rsp, skipCheckExistence);
-    if (!useShmTransfer) {
-        return;
-    }
-    point.RecordAndReset(PerfKey::CLIENT_MULTI_CREATE_FILL_PARAM);
-    FillCreateParamsFromMultiCreateRsp(rsp, skipCheckExistence, createParams, exists);
-    version = workerVersion_.load(std::memory_order_relaxed);
-}
-
-bool ClientWorkerBaseApi::CheckUseTransferForMultiCreateRsp(const MultiCreateRspPb &rsp, bool skipCheckExistence) const
-{
-    if (IsShmEnable()) {
-        if (skipCheckExistence) {
-            return true;
-        }
-        for (const auto &res : rsp.results()) {
-            if (!res.shm_id().empty()) {
-                return true;
-            }
-        }
-    }
-#ifdef USE_URMA
-    if (IsUrmaEnabled()) {
-        for (const auto &res : rsp.results()) {
-            if (res.has_urma_info()) {
-                return true;
-            }
-        }
-    }
-#endif
-    return false;
-}
-
 void ClientWorkerBaseApi::FillCreateParamsFromMultiCreateRsp(const MultiCreateRspPb &rsp, bool skipCheckExistence,
                                                              std::vector<MultiCreateParam> &createParams,
-                                                             const std::vector<bool> &exists)
+                                                             const std::vector<bool> &exists, bool acceptUrma)
 {
+#ifndef USE_URMA
+    (void)acceptUrma;
+#endif
     for (auto i = 0ul; i < createParams.size(); i++) {
         if (!skipCheckExistence && exists[i]) {
             continue;
         }
         auto &shmBuf = createParams[i].shmBuf;
-        auto subRsp = rsp.results()[i];
+        const auto &subRsp = rsp.results()[i];
         shmBuf->fd = subRsp.store_fd();
         shmBuf->mmapSize = subRsp.mmap_size();
         shmBuf->offset = static_cast<ptrdiff_t>(subRsp.offset());
         shmBuf->id = ShmKey::Intern(subRsp.shm_id());
         createParams[i].metadataSize = subRsp.metadata_size();
 #ifdef USE_URMA
-        if (IsUrmaEnabled() && subRsp.has_urma_info()) {
+        if (acceptUrma && subRsp.has_urma_info()) {
             createParams[i].urmaDataInfo = std::make_shared<UrmaRemoteAddrPb>();
             createParams[i].urmaDataInfo->CopyFrom(subRsp.urma_info());
         }

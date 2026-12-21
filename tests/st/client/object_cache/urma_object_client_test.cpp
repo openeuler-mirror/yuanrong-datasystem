@@ -34,10 +34,12 @@
 #include "datasystem/cluster/repository/topology_key_helper.h"
 #include "datasystem/common/immutable_string/immutable_string_pool.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/log/access_recorder.h"
 #include "datasystem/common/log/log_manager.h"
 #include "datasystem/common/log/logging.h"
 #include "datasystem/common/object_cache/ub_health_summary_codec.h"
 #include "datasystem/common/object_cache/urma_fallback_tcp_limiter.h"
+#include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/kv_client.h"
 #include "oc_client_common.h"
@@ -136,6 +138,16 @@ void BuildParallelMSetInput(std::vector<std::string> &keys, std::vector<std::str
 #endif
 }  // namespace
 class UrmaObjectClientTest : public OCClientCommon {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+#ifdef USE_URMA
+        options.transportProtocols = { ClientTransportProtocol::URMA };
+#else
+        options.transportProtocols = { ClientTransportProtocol::TCP };
+#endif
+    }
+
 public:
     std::vector<std::string> workerAddress_;
 
@@ -1469,6 +1481,12 @@ TEST_F(UrmaTestWorkerDisconnect, StopWorkerForUbDisconnect)
 }
 
 class UrmaObjectClientTestMismatch : public UrmaObjectClientTest {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+        options.transportProtocols = { ClientTransportProtocol::URMA, ClientTransportProtocol::TCP };
+    }
+
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {
@@ -1767,8 +1785,7 @@ TEST_F(UrmaCqeErrorTest, ClientToWorkerSetRejectsWhenPendingWouldExceedTenMb)
     InitTestKVClient(0, client);
 
     constexpr size_t dataSize = 950 * 1024UL;
-    // 10 MiB can hold at most ten 950 KiB fallback tickets. Keep six extra requests so the expected rejections
-    // have scheduling margin after the ticket-acquired barrier below.
+    // 10 MiB can hold at most ten 950 KiB fallback tickets while Publish is delayed.
     constexpr int concurrentReqNum = 16;
     std::vector<Status> statuses(concurrentReqNum, Status::OK());
     std::vector<std::thread> threads;
@@ -1797,9 +1814,11 @@ TEST_F(UrmaCqeErrorTest, ClientToWorkerSetRejectsWhenPendingWouldExceedTenMb)
             ++successCount;
             continue;
         }
-        EXPECT_EQ(status.GetCode(), StatusCode::K_URMA_ERROR) << status.ToString();
+        EXPECT_TRUE(status.GetCode() == K_URMA_ERROR || status.GetCode() == K_URMA_TRY_AGAIN) << status.ToString();
         EXPECT_NE(status.GetMsg().find("fallback tcp payload rejected by limiter"), std::string::npos)
             << status.ToString();
+        EXPECT_NE(status.GetMsg().find("exceeds the limit " + std::to_string(UrmaFallbackTcpLimiter::kMaxPendingBytes)),
+                  std::string::npos) << status.ToString();
         ++limiterRejectCount;
     }
     // Sixteen independent failed lanes each need a 950 KiB TCP fallback ticket while Publish is paused. The 10 MiB
@@ -1833,17 +1852,30 @@ TEST_F(UrmaCqeErrorTest, WorkerToClientGetRejectsFallbackPayloadAtOneMb)
     const size_t dataSize = UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes;
     std::string value(dataSize, 'a');
     DS_ASSERT_OK(client->Set("key-get-one-mb", value));
+    constexpr char rejectPoint[] = "UrmaFallbackTcpLimiter.SinglePayloadRejected";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, rejectPoint, "call()"));
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "UrmaManager.CheckCompletionRecordStatus", "1*call(0, 9)"));
 
     std::string getValue;
-    Status status = client->Get("key-get-one-mb", getValue);
-    ASSERT_TRUE(status.IsError());
-    ASSERT_EQ(status.GetCode(), StatusCode::K_URMA_ERROR);
-    ASSERT_NE(status.GetMsg().find("fallback tcp payload rejected by limiter"), std::string::npos);
-    ASSERT_NE(status.GetMsg().find("cqe status"), std::string::npos) << status.GetMsg();
+    DS_ASSERT_OK(client->Get("key-get-one-mb", getValue));
+    EXPECT_EQ(getValue, value);
+    EXPECT_EQ(AccessTransportTracker::ToString(), "UB");
+    uint64_t rejected = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, rejectPoint, rejected));
+    EXPECT_GT(rejected, 0u);
 }
 
-TEST_F(UrmaCqeErrorTest, WorkerToClientGetRejectsClientPreRequestFallbackPayloadAtOneMb)
+TEST_F(UrmaCqeErrorTest, StrictUrmaMissingKeyReturnsNotFound)
+{
+    std::shared_ptr<ObjectClient> client;
+    InitTestClient(0, client);
+    const auto key = NewObjectKey();
+    std::vector<Optional<Buffer>> buffers;
+    EXPECT_EQ(client->Get({ key }, 0, buffers).GetCode(), K_NOT_FOUND);
+    EXPECT_EQ(client->Get({ key }, 100, buffers).GetCode(), K_NOT_FOUND);
+}
+
+TEST_F(UrmaCqeErrorTest, StrictUrmaGetRejectsMissingClientReceiveBuffer)
 {
     std::shared_ptr<KVClient> client;
     InitTestKVClient(0, client);
@@ -1851,16 +1883,29 @@ TEST_F(UrmaCqeErrorTest, WorkerToClientGetRejectsClientPreRequestFallbackPayload
     const size_t dataSize = UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes;
     const std::string value(dataSize, 'a');
     DS_ASSERT_OK(client->Set("key-get-client-fallback-one-mb", value));
-    DS_ASSERT_OK(inject::Set("UrmaManager.GetMemoryBufferHandle", "2*return(K_OUT_OF_MEMORY)"));
+    constexpr char bufferFailure[] = "UrmaManager.GetMemoryBufferHandle";
+    DS_ASSERT_OK(inject::Set(bufferFailure, "return(K_OUT_OF_MEMORY)"));
+    Raii clearBufferFailure([&] { (void)inject::Clear(bufferFailure); });
 
     std::string getValue;
-    Status status = client->Get("key-get-client-fallback-one-mb", getValue);
-    ASSERT_TRUE(status.IsError());
-    ASSERT_EQ(status.GetCode(), StatusCode::K_URMA_ERROR);
-    ASSERT_NE(status.GetMsg().find("fallback tcp payload rejected by limiter"), std::string::npos) << status.ToString();
+    auto status = client->Get("key-get-client-fallback-one-mb", getValue);
+    EXPECT_EQ(status.GetCode(), K_OUT_OF_MEMORY) << status.ToString();
+    EXPECT_GT(inject::GetExecuteCount(bufferFailure), 0u);
+    DS_ASSERT_OK(inject::Clear(bufferFailure));
+    DS_ASSERT_OK(client->Get("key-get-client-fallback-one-mb", getValue));
+    EXPECT_EQ(getValue, value);
+    EXPECT_EQ(AccessTransportTracker::ToString(), "UB");
 }
 
-TEST_F(UrmaCqeErrorTest, ClientPreRequestFallbackAccessLogRecordsTcp)
+class UrmaClientReceiveFallbackTest : public UrmaCqeErrorTest {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+        options.transportProtocols = { ClientTransportProtocol::URMA, ClientTransportProtocol::TCP };
+    }
+};
+
+TEST_F(UrmaClientReceiveFallbackTest, ClientPreRequestFallbackAccessLogRecordsTcp)
 {
     FLAGS_log_monitor = true;
     const std::string logPath = GetClientAccessLogPath();
@@ -1869,10 +1914,11 @@ TEST_F(UrmaCqeErrorTest, ClientPreRequestFallbackAccessLogRecordsTcp)
     InitTestKVClient(0, client);
 
     const std::string key = "key-get-client-fallback-log";
-    const std::string value(256 * 1024, 'a');
+    const std::string value(UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes, 'a');
     DS_ASSERT_OK(client->Set(key, value));
     DS_ASSERT_OK(inject::Set("UrmaManager.GetMemoryBufferHandle", "2*return(K_OUT_OF_MEMORY)"));
 
+    Raii clearBufferFailure([] { (void)inject::Clear("UrmaManager.GetMemoryBufferHandle"); });
     std::string getValue;
     DS_ASSERT_OK(client->Get(key, getValue));
     ASSERT_EQ(getValue, value);
@@ -2211,7 +2257,7 @@ TEST_F(UrmaFallbackTest, ParallelMSetAccessLogRecordsUb)
     AssertClientAccessLogContains(logPath, { "DS_KV_CLIENT_MSETNX", keys[0], "transportType:UB" });
 }
 
-TEST_F(UrmaFallbackTest, ParallelMSetFallbackAccessLogRecordsTcp)
+TEST_F(UrmaObjectClientTest, ParallelMSetFallbackAccessLogRecordsTcp)
 {
     FLAGS_log_monitor = true;
     const std::string logPath = GetClientAccessLogPath();
@@ -2262,42 +2308,139 @@ TEST_F(UrmaFallbackTest, WorkerWorkerBatchGetWaitRejectsFallbackPayloadAtOneMb)
     ASSERT_NE(status.GetMsg().find("Inject urma wait error"), std::string::npos) << status.ToString();
 }
 
-TEST_F(UrmaFallbackTest, UrmaHandshakeTimeoutReturnEarlyAndContinueInBackground)
+TEST_F(UrmaObjectClientTest, UrmaHandshakeTimeoutReturnEarlyAndContinueInBackground)
 {
     FLAGS_v = 1;
     std::shared_ptr<KVClient> client;
     const int timeoutMs = 2'000;
+    const int requestTimeoutMs = 15'000;
     const int firstHandshakeSleepMs = 3'000;
     const int initReturnLowerBoundMs = 1'500;
     const int initReturnUpperBoundMs = 3'500;
 
+    const int testSize = UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes / 2;
+    std::string key1 = NewObjectKey();
+    std::string value1(testSize, 'a');
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.transportProtocols = { ClientTransportProtocol::URMA };
+    options.dataPlacementPolicy = DataPlacementPolicy::REQUIRED_SAME_NODE;
+    options.requestTimeoutMs = requestTimeoutMs;
+    {
+        KVClient writer(options);
+        DS_ASSERT_OK(writer.Init());
+        DS_ASSERT_OK(writer.Set(key1, value1));
+    }
+
     DS_ASSERT_OK(inject::Set("client.urma_first_handshake_delay", "sleep(3000)"));
+    Raii clearHandshakeDelay([] { (void)inject::Clear("client.urma_first_handshake_delay"); });
 
     auto start = std::chrono::steady_clock::now();
-    InitTestKVClient(0, client, timeoutMs);
+    options.connectTimeoutMs = timeoutMs;
+    client = std::make_shared<KVClient>(options);
+    DS_ASSERT_OK(client->Init());
     auto initElapsedMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     ASSERT_GT(initElapsedMs, initReturnLowerBoundMs);
     ASSERT_LT(initElapsedMs, initReturnUpperBoundMs);
 
-    const int testSize = UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes / 2;
-    std::string key1 = NewObjectKey();
-    std::string value1(testSize, 'a');
     std::string getValue1;
-    DS_ASSERT_OK(client->Set(key1, value1));
     DS_ASSERT_OK(client->Get(key1, getValue1));
     ASSERT_EQ(getValue1, value1);
+    ASSERT_EQ(AccessTransportTracker::ToString(), "UB");
 
     usleep((firstHandshakeSleepMs + timeoutMs) * 1000);
 
-    std::string key2 = NewObjectKey();
     std::string value2(testSize, 'b');
     std::string getValue2;
-    DS_ASSERT_OK(client->Set(key2, value2));
-    DS_ASSERT_OK(client->Get(key2, getValue2));
+    DS_ASSERT_OK(client->Set(key1, value2));
+    DS_ASSERT_OK(client->Get(key1, getValue2));
     ASSERT_EQ(getValue2, value2);
+    ASSERT_EQ(AccessTransportTracker::ToString(), "UB");
+}
 
-    DS_ASSERT_OK(inject::Clear("client.urma_first_handshake_delay"));
+#ifdef USE_URMA_MOCK
+TEST_F(UrmaObjectClientTest, AutoUsesUbWithLocalRuntimeAndUbPeer)
+{
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.transportProtocols.clear();
+    KVClient client(options);
+    DS_ASSERT_OK(client.Init());
+    const auto key = NewObjectKey();
+    const std::string input(SHM_SIZE, 'u');
+    DS_ASSERT_OK(client.Set(key, input));
+    std::string value;
+    DS_ASSERT_OK(client.Get(key, value));
+    EXPECT_EQ(value, input);
+    EXPECT_EQ(AccessTransportTracker::ToString(), "UB");
+}
+
+TEST_F(UrmaObjectClientTest, AutoUsesOrdinaryTcpToUbPeerAfterLocalInitFailure)
+{
+    DS_ASSERT_OK(inject::Set("FastTransportManager.Initialize", "return(0)"));
+    Raii clearInit([] { (void)inject::Clear("FastTransportManager.Initialize"); });
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.enableLocalCache = false;
+    options.enableClientDirectPipelineH2D = true;
+    options.transportProtocols.clear();
+    KVClient client(options);
+    DS_ASSERT_OK(client.Init());
+    const auto key = NewObjectKey();
+    const std::string input(UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes + 1, 't');
+    DS_ASSERT_OK(client.Set(key, input));
+    std::string value;
+    DS_ASSERT_OK(client.Get(key, value));
+    EXPECT_EQ(value, input);
+    EXPECT_EQ(AccessTransportTracker::ToString(), "TCP");
+    EXPECT_EQ(inject::GetExecuteCount("FastTransportManager.Initialize"), 1u);
+}
+#endif
+
+class UrmaClientTcpPeerTest : public UrmaObjectClientTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        UrmaObjectClientTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -enable_urma=false -enable_transport_fallback=false";
+    }
+};
+
+TEST_F(UrmaClientTcpPeerTest, UsesOrdinaryTcpAfterEmptyHandshakeWhenTcpIsListed)
+{
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.enableLocalCache = false;
+    options.transportProtocols = { ClientTransportProtocol::URMA, ClientTransportProtocol::TCP };
+    KVClient client(options);
+    DS_ASSERT_OK(client.Init());
+
+    const auto key = NewObjectKey();
+    const std::string input(UrmaFallbackTcpLimiter::kMaxSinglePayloadBytes + 1, 'a');
+    DS_ASSERT_OK(client.Set(key, input));
+    std::string value;
+    DS_ASSERT_OK(client.Get(key, value));
+    EXPECT_EQ(value, input);
+    EXPECT_EQ(AccessTransportTracker::ToString(), "TCP");
+
+    const auto appendKey = NewObjectKey();
+    DS_ASSERT_OK(client.Append(appendKey, "first", AppendParam{}));
+    DS_ASSERT_OK(client.Append(appendKey, "second", AppendParam{}));
+    DS_ASSERT_OK(client.Get(appendKey, value));
+    EXPECT_EQ(value, "firstsecond");
+}
+
+TEST_F(UrmaClientTcpPeerTest, RejectsOrdinaryTcpWhenOnlyUrmaIsListed)
+{
+    ConnectOptions options;
+    InitConnectOpt(0, options);
+    options.transportProtocols = { ClientTransportProtocol::URMA };
+    KVClient client(options);
+    DS_ASSERT_OK(client.Init());
+
+    const auto key = NewObjectKey();
+    EXPECT_EQ(client.Set(key, "value").GetCode(), K_NOT_SUPPORTED);
 }
 
 class UrmaDisableFallbackTest : public UrmaObjectClientTest {

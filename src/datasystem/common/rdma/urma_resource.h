@@ -1416,7 +1416,7 @@ private:
     std::mutex postDrainMutex_;
     std::condition_variable postDrainCV_;
     std::mutex pipelineInitMutex_;
-    bool pipelineInitialized_{ false };
+    std::atomic<bool> pipelineInitialized_{ false };
     Status pipelineInitStatus_;
 };
 

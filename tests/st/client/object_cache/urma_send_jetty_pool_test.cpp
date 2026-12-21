@@ -82,6 +82,12 @@ enum class PoolExhaustionFallbackOutcome {
 };
 
 class UrmaSendJettyPoolStTest : public OCClientCommon {
+protected:
+    void ConfigureTestConnectOptions(ConnectOptions &options) const override
+    {
+        options.transportProtocols = { ClientTransportProtocol::URMA };
+    }
+
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
     {

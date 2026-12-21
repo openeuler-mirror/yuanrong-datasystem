@@ -290,6 +290,7 @@ Status WorkerQueryAndGetImpl::ValidateRequest(const QueryAndGetReqPb &request) c
                              "QueryAndGet UB buffer is invalid");
     CHECK_FAIL_RETURN_STATUS(ub.buffer_infos_size() == request.object_keys_size(), K_INVALID,
                              "QueryAndGet UB buffer count does not match object key count");
+    CHECK_FAIL_RETURN_STATUS(IsUrmaEnabled(), K_URMA_NEED_CONNECT, "Worker URMA is unavailable");
     const auto &remote = ub.buffer_infos(0);
     HostPort remoteAddress(remote.request_address().host(), remote.request_address().port());
     const bool hasClientId = !remote.client_id().empty();

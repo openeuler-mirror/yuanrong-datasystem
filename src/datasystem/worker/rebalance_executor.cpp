@@ -58,6 +58,7 @@ RebalanceExecutor::RebalanceExecutor(RebalanceExecutorConfig config)
       endpointPolicy_(config.endpointPolicy),
       exitRequested_(config.exitRequested),
       ubAdmission_(config.ubAdmission),
+      resolvePeerUrma_(std::move(config.resolvePeerUrma)),
       objectTable_(std::move(config.objectTable)),
       evictionManager_(std::move(config.evictionManager)),
       apiManager_(std::move(config.apiManager)),
@@ -567,6 +568,7 @@ Status RebalanceExecutor::EnsureMigratorInitialized(
         migrateType, *metadataRoute_, *membership_, *endpointPolicy_, exitRequested_, localAddress_,
         objectTable_, task.task_id(), 0);
     migrator->SetUbAdmission(ubAdmission_);
+    migrator->SetPeerUrmaResolver(resolvePeerUrma_);
     migrator->Init();
     return Status::OK();
 }

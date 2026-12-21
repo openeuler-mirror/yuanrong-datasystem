@@ -3381,6 +3381,53 @@ TEST(DataPlaneManagerTest, DefaultInitStillActivatesUbRuntime)
     EXPECT_FALSE(IsUrmaEnabled());
 }
 
+TEST(DataPlaneManagerTest, TcpFirstHasNoUrmaRetryCandidate)
+{
+    constexpr char mode[] = "tcp-first";
+    if (!IsInitPolicyChild(mode)) {
+        RunInitPolicyTestInFreshProcess("TcpFirstHasNoUrmaRetryCandidate", mode);
+        return;
+    }
+    ASSERT_TRUE(ConfigureClientTransportProtocols({ ClientTransportProtocol::TCP, ClientTransportProtocol::URMA })
+                    .IsOk());
+    TransportAdvisor advisor;
+    EXPECT_EQ(advisor.GetTransportHint(MakeAddress(43)), TransportHint::TCP_ONLY);
+    EXPECT_TRUE(advisor.GetFallbackHints(TransportHint::TCP_ONLY).empty());
+    EXPECT_FALSE(IsUrmaRuntimeConfigured());
+    DataPlaneManager manager(MakeSignature(), ConnectOptions{}.fastTransportMemSize, {}, nullptr, true, 64, nullptr,
+                             false, true);
+    EXPECT_TRUE(manager.Init().IsOk());
+    EXPECT_FALSE(IsUrmaRuntimeConfigured());
+}
+
+TEST(DataPlaneManagerTest, LocalInitFailureKeepsListedTcpForProcess)
+{
+    constexpr char mode[] = "urma-local-failure";
+    if (!IsInitPolicyChild(mode)) {
+        RunInitPolicyTestInFreshProcess("LocalInitFailureKeepsListedTcpForProcess", mode);
+        return;
+    }
+    ASSERT_TRUE(ConfigureClientTransportProtocols({ ClientTransportProtocol::URMA, ClientTransportProtocol::TCP })
+                    .IsOk());
+    TransportAdvisor advisor;
+    const auto peer = MakeAddress(43);
+    EXPECT_EQ(advisor.GetTransportHint(peer), TransportHint::UB_CANDIDATE);
+    ASSERT_TRUE(inject::Set("FastTransportManager.Initialize", "return(0)").IsOk());
+    DataPlaneManager manager(MakeSignature(), ConnectOptions{}.fastTransportMemSize, {}, nullptr, false, 64, nullptr,
+                             true, true);
+    ASSERT_TRUE(manager.Init().IsOk());
+    EXPECT_FALSE(IsUrmaEnabled());
+    EXPECT_EQ(advisor.GetTransportHint(peer), TransportHint::TCP_ONLY);
+    EXPECT_EQ(advisor.GetFallbackHints(TransportHint::SHM_CANDIDATE),
+              std::vector<TransportHint>{ TransportHint::TCP_ONLY });
+    EXPECT_EQ(InitializeClientUrmaRuntime().GetCode(), K_URMA_ERROR);
+    EXPECT_EQ(inject::GetExecuteCount("FastTransportManager.Initialize"), 1u);
+    PublishClientUrmaInitResult();
+    EXPECT_FALSE(IsUrmaEnabled());
+    EXPECT_FALSE(IsUrmaRuntimeConfigured());
+    EXPECT_EQ(advisor.GetTransportHint(peer), TransportHint::TCP_ONLY);
+}
+
 TEST(DataPlaneManagerTest, ShmFirstInitAllowsOptionalUbRuntimeFailure)
 {
     constexpr char mode[] = "shm-first-optional-ub";
@@ -4403,6 +4450,34 @@ TEST(ObjectMetadataClientTest, RejectsInvalidTcpInlinePayloadIndex)
     auto batch = MakeMetadataBatch(results);
 
     EXPECT_EQ(metadata.QueryAndGet(MakeAddress(41), batch, nullptr).GetCode(), K_RUNTIME_ERROR);
+}
+
+TEST(ObjectMetadataClientTest, EmptyHandshakeAfterStaleUbRequestRetriesWithTcp)
+{
+    ApiDeadlineGuard deadline(1000);
+    auto manager = std::make_shared<FakeDataPlaneManager>();
+    manager->transportBuildStatuses = { Status::OK(), Status(K_URMA_PEER_UNSUPPORTED, "empty handshake") };
+    auto bufferProvider = std::make_shared<FakeUbBufferProvider>();
+    bufferProvider->maxGetSize = 32;
+    int calls = 0;
+    manager->queryAndGetHandler = [&calls](const HostPort &address, const QueryAndGetReqPb &request,
+                                           QueryAndGetRspPb &response, std::vector<RpcMessage> &) {
+        if (++calls == 1) {
+            EXPECT_TRUE(request.data_request().has_ub());
+            return Status(K_URMA_NEED_CONNECT, "Worker restarted without URMA");
+        }
+        EXPECT_TRUE(request.data_request().has_tcp());
+        AddLocation(response, "key", address, 6);
+        return Status::OK();
+    };
+    auto advisor = std::make_shared<FixedTransportAdvisor>(TransportHint::UB_CANDIDATE);
+    ObjectMetadataClient metadata(manager, std::make_shared<DeadlineRetry>(), advisor, bufferProvider, 16);
+    auto results = MakeMetadataItems({ { 0, "key", MakeAddress(41) } });
+    auto batch = MakeMetadataBatch(results);
+
+    ASSERT_TRUE(metadata.QueryAndGet(MakeAddress(41), batch, nullptr).IsOk());
+    EXPECT_EQ(calls, 2);
+    EXPECT_EQ(bufferProvider->allocateCount, 1);
 }
 
 TEST(ObjectMetadataClientTest, UbInlineDataUsesConfiguredCapacityAndExternalBuffer)
@@ -9617,8 +9692,8 @@ TEST(HixlRoceWriteTest, BoundShmCreateRechecksWorkerAndSkipsExistingObjectsWitho
               ClientWorkerRemoteApi(worker, HeartbeatType::NO_HEARTBEAT)
         {
         }
-        Status MultiCreate(bool skip, std::vector<object_cache::MultiCreateParam> &params, uint32_t &,
-                           std::vector<bool> &exists, bool &useShm) override
+        Status MultiCreate(bool skip, std::vector<object_cache::MultiCreateParam> &params, bool, uint32_t &,
+                           std::vector<bool> &exists, bool &useShm, std::vector<ShmKey> *) override
         {
             EXPECT_FALSE(skip);
             for (const auto &param : params) {
@@ -11678,6 +11753,29 @@ TEST(MSetRequestBuilderTest, PreservesPartialFailureWithoutFailingWholeBatch)
     EXPECT_EQ(SetMSetResponseResult(response, 1, AccessTransportKind::UB, result).GetCode(), K_OUT_OF_MEMORY);
 }
 
+TEST(MSetRequestBuilderTest, ClassifiesEveryAllocationInBatch)
+{
+    const auto worker = MakeAddress(9000);
+    auto a = MakeTransportBuffer(worker, "a", "data", "shm-a");
+    auto b = MakeTransportBuffer(worker, "b", "data", "shm-b");
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    MSetAllocation allocation;
+    ObjectBufferInternal::GetMutableInfo(*a).tcpWriteAllocation = true;
+    ASSERT_TRUE(ValidateMSetRequest({ a, b }, MakeSetParam(), allocation).IsOk());
+    EXPECT_FALSE(allocation.allTcp);
+    EXPECT_FALSE(allocation.allUb);
+    ObjectBufferInternal::GetMutableInfo(*b).tcpWriteAllocation = true;
+    ASSERT_TRUE(ValidateMSetRequest({ a, b }, MakeSetParam(), allocation).IsOk());
+    EXPECT_TRUE(allocation.allTcp);
+    EXPECT_FALSE(allocation.allUb);
+    auto ub = MakeTransportBuffer(worker, "ub", "data", "shm-ub", true);
+    ASSERT_NE(ub, nullptr);
+    ASSERT_TRUE(ValidateMSetRequest({ ub }, MakeSetParam(), allocation).IsOk());
+    EXPECT_FALSE(allocation.allTcp);
+    EXPECT_TRUE(allocation.allUb);
+}
+
 TEST(MSetRequestBuilderTest, RejectsInvalidBatchInvariants)
 {
     const HostPort worker = MakeAddress(9000);
@@ -11692,10 +11790,11 @@ TEST(MSetRequestBuilderTest, RejectsInvalidBatchInvariants)
     ObjectBufferInternal::GetMutableInfo(*differentMode).objectMode =
         ModeInfo(ConsistencyType::CAUSAL, WriteMode::WRITE_BACK_L2_CACHE);
 
-    EXPECT_EQ(ValidateMSetRequest({}, MakeSetParam()).GetCode(), K_INVALID);
-    EXPECT_EQ(ValidateMSetRequest({ first, duplicate }, MakeSetParam()).GetCode(), K_INVALID);
-    EXPECT_EQ(ValidateMSetRequest({ first, remote }, MakeSetParam()).GetCode(), K_INVALID);
-    EXPECT_EQ(ValidateMSetRequest({ first, differentMode }, MakeSetParam()).GetCode(), K_INVALID);
+    MSetAllocation allocation;
+    EXPECT_EQ(ValidateMSetRequest({}, MakeSetParam(), allocation).GetCode(), K_INVALID);
+    EXPECT_EQ(ValidateMSetRequest({ first, duplicate }, MakeSetParam(), allocation).GetCode(), K_INVALID);
+    EXPECT_EQ(ValidateMSetRequest({ first, remote }, MakeSetParam(), allocation).GetCode(), K_INVALID);
+    EXPECT_EQ(ValidateMSetRequest({ first, differentMode }, MakeSetParam(), allocation).GetCode(), K_INVALID);
 
     MultiPublishReqPb request;
     std::vector<MemView> payloads;
@@ -12108,6 +12207,32 @@ TEST(TransportLayerTest, EstablishedSessionOverridesRemoteAdvisorForCreate)
     EXPECT_EQ(manager->transportBuildCount, 1);
 }
 
+TEST(TransportLayerTest, ReplacingWorkerAllowsHealthWakeDuringTeardown)
+{
+    auto manager = std::make_shared<FakeDataPlaneManager>();
+    TestTransportLayer layer(manager);
+    ASSERT_TRUE(layer.Init().IsOk());
+    const auto worker = MakeAddress(27);
+    WorkerSnapshot snapshot;
+    snapshot.remoteTransportAddrs = { worker };
+    snapshot.workerIncarnations[worker] = "old";
+    ASSERT_TRUE(layer.ApplyWorkerSnapshot(snapshot).IsOk());
+    std::shared_ptr<IDataTransporter> transporter;
+    ASSERT_TRUE(manager->GetOrCreate(worker, TransportHint::TCP_ONLY, transporter).IsOk());
+    std::future<void> wake;
+    ASSERT_NE(manager->lastTransporter, nullptr);
+    manager->lastTransporter->onClose = [&] {
+        wake = std::async(std::launch::async, [&] { layer.NotifyReconcile(); });
+        EXPECT_EQ(wake.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    };
+    ++snapshot.ringVersion;
+    snapshot.workerIncarnations[worker] = "new";
+    const auto rc = layer.ApplyWorkerSnapshot(snapshot);
+    manager->lastTransporter->onClose = nullptr;
+    EXPECT_TRUE(rc.IsOk());
+    EXPECT_TRUE(wake.valid());
+}
+
 TEST(TransportLayerTest, WorkerSnapshotCleanupIsAsyncAndCoalescesToLatest)
 {
     auto manager = std::make_shared<FakeDataPlaneManager>();
@@ -12418,6 +12543,234 @@ TEST(TransportLayerTest, CreateReusesAllocationIdForTransportFallback)
     EXPECT_EQ(manager->builtTransporters[0]->createParams[0].allocationId,
               manager->builtTransporters[1]->createParams[0].allocationId);
 }
+
+TEST(ObjectClientTransportTest, InvalidProtocolsDoNotRequestInitRollback)
+{
+    ConnectOptions options;
+    options.transportProtocols = { ClientTransportProtocol::TCP, ClientTransportProtocol::TCP };
+    object_cache::ObjectClientImpl client(options);
+    bool rollback = true;
+    EXPECT_EQ(client.Init(rollback).GetCode(), K_INVALID);
+    EXPECT_FALSE(rollback);
+}
+
+TEST(ConnectOptionsTest, DefaultsToAuto)
+{
+    EXPECT_TRUE(ConnectOptions{}.transportProtocols.empty());
+}
+
+TEST(TransportPolicyDeathTest, WorkerRoleIgnoresClientPolicy)
+{
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([] {
+            SetWorkerTransportRole();
+            EXPECT_TRUE(ConfigureClientTransportProtocols({ ClientTransportProtocol::URMA }).IsOk());
+            EXPECT_FALSE(HasClientTransportPolicy());
+            EXPECT_FALSE(ShouldTryClientUrma(false));
+            EXPECT_TRUE(ClientAllowsTcp());
+            EXPECT_EQ(ShouldTryClientUrma(), IsUrmaEnabled());
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+#ifndef USE_URMA
+TEST(TransportPolicyDeathTest, UrmaTcpPolicyFallsBackWhenLocalUrmaIsUnavailable)
+{
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([] {
+            EXPECT_TRUE(ConfigureClientTransportProtocols(
+                { ClientTransportProtocol::URMA, ClientTransportProtocol::TCP }).IsOk());
+            EXPECT_EQ(InitializeClientUrmaRuntime().GetCode(), K_NOT_SUPPORTED);
+            EXPECT_TRUE(ClientAllowsTcp());
+            EXPECT_FALSE(ShouldTryClientUrma());
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+#endif
+
+TEST(TransportPolicyDeathTest, ConfirmedTcpPeerSkipsUbReadRebuild)
+{
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([] {
+            EXPECT_TRUE(ConfigureClientTransportProtocols(
+                { ClientTransportProtocol::URMA, ClientTransportProtocol::TCP }).IsOk());
+            RequestClientUrmaRuntime();
+            PublishClientUrmaInitResult();
+            auto manager = std::make_shared<FakeDataPlaneManager>();
+            manager->transportBuildStatuses = { Status(K_URMA_PEER_UNSUPPORTED, "empty handshake") };
+            std::shared_ptr<IDataTransporter> transporter;
+            const auto worker = MakeAddress(46);
+            WorkerSnapshot snapshot;
+            snapshot.remoteTransportAddrs = { worker };
+            snapshot.workerIncarnations[worker] = "first";
+            ASSERT_TRUE(manager->UpdateWorkerSnapshot(snapshot).IsOk());
+            ASSERT_TRUE(manager->GetOrCreate(worker, TransportHint::UB_CANDIDATE, transporter).IsOk());
+            ASSERT_NE(transporter, nullptr);
+            EXPECT_EQ(transporter->Kind(), AccessTransportKind::TCP);
+            uint64_t slotOwner = 0;
+            EXPECT_EQ(manager->AdmitUbRead(worker, slotOwner), DataPlaneManager::UbReadAdmission::PROCEED);
+            EXPECT_EQ(slotOwner, 0u);
+            snapshot.workerIncarnations[worker] = "second";
+            ++snapshot.ringVersion;
+            ASSERT_TRUE(manager->UpdateWorkerSnapshot(snapshot).IsOk());
+            EXPECT_EQ(manager->AdmitUbRead(worker, slotOwner), DataPlaneManager::UbReadAdmission::REBUILD);
+            manager->ReleaseUbRebuildSlot(worker, slotOwner);
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+TEST(TransportLayerTest, IsolatedWriteReleasesAllocationWithoutDataTransport)
+{
+    auto manager = std::make_shared<FakeDataPlaneManager>();
+    TestTransportLayer layer(manager);
+    const auto id = ShmKey::Intern("isolated-write");
+    layer.ScheduleRelease(MakeAddress(46), id, MakeSetParam().requestContext, true);
+    EXPECT_EQ(manager->transportBuildCount, 0);
+    ASSERT_NE(manager->lastRpcClient, nullptr);
+    EXPECT_EQ(manager->lastRpcClient->decreaseReferenceShmIds, std::vector<ShmKey>{ id });
+}
+
+TEST(TransportPolicyDeathTest, AutoResolvesToSdkBuildPolicy)
+{
+#ifdef USE_URMA
+    const std::vector<ClientTransportProtocol> expected{ ClientTransportProtocol::URMA, ClientTransportProtocol::TCP };
+#else
+    const std::vector<ClientTransportProtocol> expected{ ClientTransportProtocol::TCP };
+#endif
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([&] {
+            EXPECT_TRUE(ConfigureClientTransportProtocols({}).IsOk());
+            EXPECT_TRUE(ClientAllowsTcp());
+            EXPECT_EQ(ShouldTryClientUrma(), expected.front() == ClientTransportProtocol::URMA);
+            EXPECT_TRUE(ConfigureClientTransportProtocols(expected).IsOk());
+            EXPECT_EQ(ConfigureClientTransportProtocols({ ClientTransportProtocol::URMA }).GetCode(), K_INVALID);
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+#ifdef USE_URMA_MOCK
+TEST(TransportPolicyDeathTest, StrictUrmaBatchGetDoesNotSendTcpOnAllocationFailure)
+{
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([] {
+            EXPECT_TRUE(ConfigureClientTransportProtocols({ ClientTransportProtocol::URMA }).IsOk());
+            RequestClientUrmaRuntime();
+            PublishClientUrmaInitResult();
+            auto rpc = std::make_shared<FakeWorkerRpcClient>();
+            auto provider = std::make_shared<FakeUbBufferProvider>();
+            provider->maxGetSize = 64;
+            provider->allocateStatus = Status(K_OUT_OF_MEMORY, "UB pool exhausted");
+            UbTransporter transporter(rpc, std::make_shared<FakeUbConnection>(), provider);
+            DataGetBatchResult results;
+            EXPECT_TRUE(transporter.BatchGet({ { "first", 1 }, { "second", 1 } }, results).IsOk());
+            EXPECT_EQ(results.size(), 2u);
+            for (const auto &item : results) {
+                EXPECT_EQ(item.status.GetCode(), K_URMA_ERROR);
+            }
+            EXPECT_TRUE(rpc->batchGetObjectRequests.empty());
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+TEST(TransportPolicyDeathTest, StrictUrmaRejectsTcpAfterShmFailure)
+{
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([] {
+            if (ConfigureClientTransportProtocols({ ClientTransportProtocol::URMA }).IsError()) {
+                std::_Exit(1);
+            }
+            RequestClientUrmaRuntime();
+            PublishClientUrmaInitResult();
+            PublishClientUrmaInitResult(false);
+            EXPECT_TRUE(IsUrmaEnabled());
+            EXPECT_TRUE(ShouldTryClientUrma());
+            const auto worker = MakeAddress(43);
+            auto advisor = std::make_shared<TransportAdvisor>();
+            advisor->SetShmCandidateWorkers({ worker });
+            auto manager = std::make_shared<FakeDataPlaneManager>();
+            manager->transportBuildStatuses = {
+                Status::OK(), Status(K_URMA_PEER_UNSUPPORTED, "empty handshake reply")
+            };
+            DataPlaneExecutor executor(manager, advisor);
+            ApiDeadlineGuard deadline(1000);
+            std::vector<AccessTransportKind> attempts;
+            const auto read = [&](IDataTransporter &transporter) {
+                attempts.push_back(transporter.Kind());
+                return transporter.Kind() == AccessTransportKind::SHM
+                           ? Status(K_NOT_SUPPORTED, "SHM unavailable") : Status::OK();
+            };
+
+            FLAGS_enable_transport_fallback = true;
+            EXPECT_EQ(executor.ExecuteForDataLocation(worker, 0, read).GetCode(), K_NOT_SUPPORTED);
+            EXPECT_EQ(attempts, (std::vector<AccessTransportKind>{ AccessTransportKind::SHM }));
+
+            attempts.clear();
+            EXPECT_EQ(executor.ExecuteForDataLocation(worker, 0, read).GetCode(), K_NOT_SUPPORTED);
+            EXPECT_EQ(attempts, (std::vector<AccessTransportKind>{ AccessTransportKind::SHM }));
+            // A routed worker can restart with URMA enabled without changing its ring identity.
+            EXPECT_EQ(manager->transportBuildCount, 2);
+            ASSERT_TRUE(DataPlaneManagerQuietTestPeer::SetUbRebuildAllowedAfterMs(*manager, worker, 0));
+            std::shared_ptr<IDataTransporter> recovered;
+            ASSERT_TRUE(manager->GetOrCreate(worker, TransportHint::UB_CANDIDATE, recovered).IsOk());
+            ASSERT_NE(recovered, nullptr);
+            EXPECT_EQ(recovered->Kind(), AccessTransportKind::UB);
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+
+TEST(TransportPolicyDeathTest, ShmFailureRequiresConfirmedTcpForUrmaFirst)
+{
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    EXPECT_EXIT(
+        ([] {
+            if (ConfigureClientTransportProtocols({ ClientTransportProtocol::URMA, ClientTransportProtocol::TCP })
+                    .IsError()) {
+                std::_Exit(1);
+            }
+            RequestClientUrmaRuntime();
+            PublishClientUrmaInitResult();
+            FLAGS_enable_transport_fallback = false;
+            const auto unknown = MakeAddress(43);
+            const auto tcp = MakeAddress(44);
+            auto advisor = std::make_shared<TransportAdvisor>();
+            advisor->SetShmCandidateWorkers({ unknown, tcp });
+            auto manager = std::make_shared<FakeDataPlaneManager>();
+            manager->transportBuildStatuses = {
+                Status::OK(), Status(K_URMA_WAIT_TIMEOUT, "handshake timed out"),
+                Status::OK(), Status(K_URMA_PEER_UNSUPPORTED, "empty handshake reply")
+            };
+            DataPlaneExecutor executor(manager, advisor);
+            ApiDeadlineGuard deadline(1000);
+            std::vector<AccessTransportKind> attempts;
+            const auto read = [&](IDataTransporter &transporter) {
+                attempts.push_back(transporter.Kind());
+                return transporter.Kind() == AccessTransportKind::SHM
+                           ? Status(K_NOT_SUPPORTED, "SHM unavailable") : Status::OK();
+            };
+
+            EXPECT_EQ(executor.Execute(unknown, read).GetCode(), K_URMA_WAIT_TIMEOUT);
+            EXPECT_EQ(attempts, (std::vector<AccessTransportKind>{ AccessTransportKind::SHM }));
+
+            attempts.clear();
+            EXPECT_TRUE(executor.Execute(tcp, read).IsOk());
+            EXPECT_EQ(attempts, (std::vector<AccessTransportKind>{ AccessTransportKind::SHM, AccessTransportKind::TCP }));
+            std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+        }()),
+        ::testing::ExitedWithCode(0), "");
+}
+#endif
 
 TEST(TransportLayerTest, AmbiguousCreateFailureSchedulesRepeatedCleanupForStableAllocationId)
 {

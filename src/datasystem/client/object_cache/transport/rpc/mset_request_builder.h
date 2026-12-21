@@ -55,8 +55,13 @@ struct TransportMSetResult {
 Status ValidateMultiCreateRequest(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes,
                                   const TransportCreateParam &param);
 
+struct MSetAllocation {
+    bool allTcp = true;
+    bool allUb = true;
+};
+
 Status ValidateMSetRequest(const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
-                           const TransportSetParam &param);
+                           const TransportSetParam &param, MSetAllocation &allocation);
 
 Status BuildMultiCreateRequest(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes,
                                const TransportCreateParam &param, MultiCreateReqPb &request);

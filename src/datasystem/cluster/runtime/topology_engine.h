@@ -172,6 +172,9 @@ public:
         Builder &SetSnapshotPublishedHandler(
             std::function<void(std::shared_ptr<const TopologySnapshot>)> handler);
 
+        // Runs after publication for a removed or replaced address, with the old binary member ID.
+        Builder &SetMemberRetiredHandler(std::function<void(const HostPort &, const std::string &)> handler);
+
         /**
          * @brief Bind the confirmed-failure timeout after membership key deletion.
          * @param[in] timeout Continuous absence required before confirm; zero confirms immediately.
@@ -436,6 +439,7 @@ private:
         std::function<void(TopologyAvailabilityLevel)> availabilityHandler;
         std::function<void()> membershipRejoinCompletedHandler;
         std::function<void(std::shared_ptr<const TopologySnapshot>)> snapshotPublishedHandler;
+        std::function<void(const HostPort &, const std::string &)> memberRetiredHandler;
         TopologyTaskExecutorOptions executor;
     };
 

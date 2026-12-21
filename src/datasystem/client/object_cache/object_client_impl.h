@@ -798,12 +798,14 @@ private:
      * @param[out] bufferList The buffer list needs to store data information.
      * @param[out] exists The exist list of key.
      * @param[in] boundShmWorker If set, require SHM on this worker; do not reroute or allocate a client payload.
+     * @param[in] boundWorkerApi Worker already selected by a caller that will publish these buffers directly.
      * @return Status of the result.
      */
     Status MultiCreate(const std::vector<std::string> &objectKeyList, const std::vector<uint64_t> &dataSizeList,
                        const FullParam &param, const bool skipCheckExistence,
                        std::vector<std::shared_ptr<Buffer>> &bufferList, std::vector<bool> &exists,
-                       const HostPort *boundShmWorker = nullptr);
+                       const HostPort *boundShmWorker = nullptr,
+                       const std::shared_ptr<IClientWorkerApi> &boundWorkerApi = nullptr);
 
     /**
      * @brief Publish multiple objects at a time to the worker.
@@ -1419,6 +1421,7 @@ private:
     SensitiveValue token_;
     std::string tenantId_;
     bool enableLocalCache_ = true;
+    const std::vector<ClientTransportProtocol> transportProtocols_;
     const client::DataPlacementPolicy configuredPlacementPolicy_;
     // Synthetic Set requests temporarily override the write policy during connection warmup.
     client::DataPlacementPolicy dataPlacementPolicy_ = configuredPlacementPolicy_;

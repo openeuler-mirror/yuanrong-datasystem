@@ -112,7 +112,8 @@ private:
      * K_DUPLICATED: the object already exists, no need to create.
      */
     Status CreateImpl(const std::string &tenantId, const ClientKey &clientId, const std::string &rawObjectKey,
-                      size_t dataSize, int64_t requestTimeoutMs, const std::string &allocationId, CreateRspPb &resp);
+                      size_t dataSize, int64_t requestTimeoutMs, const std::string &allocationId, bool routed,
+                      CreateRspPb &resp);
 
     /**
      * @brief Helper function to allocate aggregated memory for objects creation.

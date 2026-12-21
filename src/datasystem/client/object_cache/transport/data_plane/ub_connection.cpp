@@ -48,14 +48,16 @@ Status UbConnection::Establish(const HostPort &workerAddr)
     return Establish(workerAddr, nullptr);
 }
 
-Status UbConnection::Establish(const HostPort &workerAddr, TransportPhaseLatencyRecorder *recorder)
+Status UbConnection::Establish(const HostPort &workerAddr, TransportPhaseLatencyRecorder *recorder,
+                               const std::function<bool()> &isCurrent)
 {
     Teardown();
     workerAddr_ = workerAddr;
-    return EstablishUrma(recorder);
+    return EstablishUrma(recorder, isCurrent);
 }
 
-Status UbConnection::EstablishUrma(TransportPhaseLatencyRecorder *recorder)
+Status UbConnection::EstablishUrma(TransportPhaseLatencyRecorder *recorder,
+                                   const std::function<bool()> &isCurrent)
 {
     supportsPayloadOnlyClientBatchGet_.store(false, std::memory_order_release);
 #ifdef USE_URMA
@@ -72,6 +74,9 @@ Status UbConnection::EstablishUrma(TransportPhaseLatencyRecorder *recorder)
         recorder->RecordPhase("urma_connect_info_exchange", exchangeUs, TransportLatencyThreshold::RPC);
     }
     RETURN_IF_NOT_OK(status);
+    CHECK_FAIL_RETURN_STATUS(!isCurrent || isCurrent(), K_NOT_READY, "Worker changed before importing URMA resources");
+    CHECK_FAIL_RETURN_STATUS(response.has_hand_shake(), K_URMA_PEER_UNSUPPORTED,
+                             "Remote worker did not advertise URMA");
     const auto phaseBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
                                                 : recorder->StartPhase();
     status = UrmaManager::Instance().FinalizeOutboundConnection(response, UrmaManager::ConnectionOwnership::CLIENT_REF,
@@ -87,7 +92,8 @@ Status UbConnection::EstablishUrma(TransportPhaseLatencyRecorder *recorder)
     urmaReady_.store(true, std::memory_order_release);
     return Status::OK();
 #else
-    (void) recorder;
+    (void)recorder;
+    (void)isCurrent;
     return Status(K_NOT_SUPPORTED, "USE_URMA not compiled");
 #endif
 }

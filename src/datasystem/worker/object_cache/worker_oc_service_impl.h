@@ -643,6 +643,16 @@ public:
 
     void ObservePeerUbHealthSummary(const UbHealthSummary &summary, bool allowNewQuery = true);
 
+    Status ResolveMigrationPeerUrma(const HostPort &peer, bool &useUrma);
+    std::shared_ptr<const cluster::TopologySnapshot> GetTransportTopology() const
+    {
+        return endpointPolicy_.TransportTopology();
+    }
+    void ObserveInboundPeerTransport(const HostPort &peer,
+                                     const std::shared_ptr<const cluster::TopologySnapshot> &topology,
+                                     TransportMode mode);
+    void RetirePeerTransport(const HostPort &peer, const std::string &memberId);
+
     PeerUbAdmission *GetUbAdmission() const
     {
         return ubAdmission_.get();

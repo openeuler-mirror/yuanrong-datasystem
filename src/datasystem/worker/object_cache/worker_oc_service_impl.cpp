@@ -741,9 +741,33 @@ void WorkerOCServiceImpl::ConfigurePeerUbHealthCallbacks()
         [callbackState](const UbHealthSummary &summary) { callbackState->ObserveSummary(summary); });
 }
 
+Status WorkerOCServiceImpl::ResolveMigrationPeerUrma(const HostPort &peer, bool &useUrma)
+{
+    RETURN_RUNTIME_ERROR_IF_NULL(getProc_);
+    return getProc_->ResolvePeerUrma(peer, useUrma);
+}
+
+void WorkerOCServiceImpl::ObserveInboundPeerTransport(
+    const HostPort &peer, const std::shared_ptr<const cluster::TopologySnapshot> &topology, TransportMode mode)
+{
+    if (getProc_ != nullptr) {
+        getProc_->ObserveInboundPeerTransport(peer, topology, mode);
+    }
+}
+
+void WorkerOCServiceImpl::RetirePeerTransport(const HostPort &peer, const std::string &memberId)
+{
+    if (getProc_ != nullptr) {
+        getProc_->RetirePeerTransport(peer, memberId);
+    }
+}
+
 void WorkerOCServiceImpl::ConfigureDataMigrator(DataMigrator &migrator)
 {
     migrator.SetUbAdmission(ubAdmission_.get());
+    migrator.SetPeerUrmaResolver([getProc = getProc_](const HostPort &peer, bool &useUrma) {
+        return getProc->ResolvePeerUrma(peer, useUrma);
+    });
     auto callbackState = ubHealthCallbackState_;
     migrator.SetUbHealthSummaryObserver(
         [callbackState](const UbHealthSummary &summary) { callbackState->ObserveSummary(summary); });

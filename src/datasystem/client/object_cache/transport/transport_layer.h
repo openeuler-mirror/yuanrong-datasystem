@@ -61,6 +61,7 @@ struct TransportLayerOptions {
     BrpcChannelConfig channelConfig;
     // Endpoint bound to the client session; its SHM capability is verified during the worker handshake.
     HostPort boundWorker = HostPort();
+    std::weak_ptr<EndpointTransportStateSource> boundApi;
     std::shared_ptr<ThreadPool> releasePool;
     std::shared_ptr<HostMemoryPinManager> hostMemoryPinManager;
     bool enableClientDirectPipelineH2D = false;
@@ -240,8 +241,8 @@ private:
         std::optional<int> cqeStatus;
     };
 
-    Status CheckLocalUbSenderAdmission(TransportHint hint) const;
-    Status AcquireLocalUbSenderAdmission(TransportHint hint, LocalUbSenderOperation &operation) const;
+    Status CheckLocalUbSenderAdmission(AccessTransportKind kind) const;
+    Status AcquireLocalUbSenderAdmission(AccessTransportKind kind, LocalUbSenderOperation &operation) const;
     bool ReportWriteTargetUbFailure(const LocalUbSenderFailureView &failure);
     bool ReportLocalUbSenderFailure(const LocalUbSenderFailureView &failure);
     void PrepareLocalUbLateCompletion(ObjectBufferInfo &bufferInfo, AccessTransportKind kind,
@@ -256,6 +257,9 @@ private:
     // Returns true if the caller should process/apply a snapshot, false if it should stop or re-loop.
     // Extracted from ReconcileLoop to keep that function within the codecheck nesting-depth limit.
     bool WaitForSnapshotOrStop(std::unique_lock<bthread::Mutex> &lock);
+    enum class WriteAttempt { SET, MSET, RETRY };
+    Status GetWriteTransporter(const HostPort &worker, TransportHint &hint, bool tcpAllocation,
+                               std::shared_ptr<IDataTransporter> &transporter, WriteAttempt attempt);
     // Post-publish Set processing: UB failure reporting, routed SHM owner-managed
     // release decision, rebuild/retry, and async reference release. Extracted from Set to keep Set within
     // the codecheck function-size limit.
@@ -277,15 +281,17 @@ private:
     void LogSetResult(const HostPort &workerAddr, TransportHint hint, const Status &rc,
                       std::chrono::steady_clock::time_point start);
     Status RetryMSet(const HostPort &workerAddr, const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
-                     const TransportSetParam &param, TransportHint hint, TransportMSetResult &result);
+                     const TransportSetParam &param, TransportHint hint, bool tcpAllocation,
+                     TransportMSetResult &result);
     // Rebuild/retry decision after an MSet failure that did not isolate the write target. Extracted
     // from MSet to keep MSet within the codecheck function-size limit.
     Status RetryOrReplayMSet(const HostPort &workerAddr, const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
-                             const TransportSetParam &param, TransportHint hint, TransportMSetResult &result,
-                             const Status &rc, const std::shared_ptr<IDataTransporter> &stale);
+                             const TransportSetParam &param, TransportHint hint, bool tcpAllocation,
+                             TransportMSetResult &result, const Status &rc,
+                             const std::shared_ptr<IDataTransporter> &stale);
 
     void ScheduleRelease(const HostPort &workerAddr, const ShmKey &shmId, const TransportRequestContext &context,
-                         std::optional<TransportHint> transportHint = std::nullopt);
+                         bool controlOnly = false);
     void ScheduleAmbiguousCreateCleanup(const HostPort &workerAddr, const std::unordered_set<ShmKey> &shmIds,
                                         const TransportRequestContext &context);
     Status TryCreate(const HostPort &workerAddr, const std::string &objectKey, uint64_t dataSize,
@@ -301,7 +307,7 @@ private:
                                std::unordered_set<ShmKey> &ambiguousShmIds);
     void ScheduleMSetReleases(const std::vector<std::shared_ptr<ObjectBuffer>> &buffers,
                               const TransportRequestContext &context, const TransportMSetResult &result,
-                              std::optional<TransportHint> transportHint = std::nullopt);
+                              bool controlOnly = false);
 
     // Retry InvokeDecreaseReference up to 3 times with exponential backoff; rebuilds the transporter
     // if it dies mid-retry. Used by Release and ScheduleRelease to avoid permanent shm-ref leaks.
@@ -326,14 +332,13 @@ private:
     std::atomic<bool> boundWorkerShmEnabled_{ false };
     bool allowUbRuntimeFailure_{ false };
     std::shared_ptr<LocalUbSenderState> localUbSenderState_;
-    // ApplyWorkerSnapshot serializes admission publication with shutdown through reconcileMutex_.
     std::shared_ptr<bthread::Mutex> reconcileMutex_{ std::make_shared<bthread::Mutex>() };
     std::shared_ptr<bthread::ConditionVariable> reconcileCv_{ std::make_shared<bthread::ConditionVariable>() };
     std::optional<WorkerSnapshot> pendingSnapshot_;
     Thread reconcileThread_;
     bool reconcileStarted_{ false };
     bool reconcileStopping_{ false };
-    // Serializes complete Shutdown calls while reconcileMutex_ remains available to the worker.
+    // Serializes snapshot publication and Shutdown without blocking reconciliation notifications.
     bthread::Mutex shutdownMutex_;
 };
 

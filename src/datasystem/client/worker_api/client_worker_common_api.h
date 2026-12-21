@@ -52,6 +52,7 @@
 #include "datasystem/common/util/net_util.h"
 #include "datasystem/common/util/thread.h"
 #include "datasystem/common/util/thread_local.h"
+#include "datasystem/common/rdma/fast_transport_base.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/thread_pool.h"
 #include "datasystem/common/util/wait_post.h"
@@ -73,6 +74,9 @@ class ServiceDescriptor;
 namespace datasystem {
 struct BrpcChannelConfig;
 class WorkerService_BrpcGenericStub;
+namespace object_cache {
+class WorkerRemoteWorkerTransApi;
+}
 }
 
 namespace datasystem {
@@ -93,7 +97,7 @@ inline int32_t CalculateConnectAttemptTimeoutMs(int32_t connectTimeoutMs)
 
 namespace client {
 
-struct ClientWorkerCommonApiAttribute {
+struct ClientWorkerCommonApiAttribute : EndpointTransportStateSource {
     ClientWorkerCommonApiAttribute(HostPort hostPort, HeartbeatType heartbeatType, bool enableCrossNode,
                                    Signature *signature)
         : socketFd_(-1),
@@ -107,6 +111,11 @@ struct ClientWorkerCommonApiAttribute {
     }
 
     virtual ~ClientWorkerCommonApiAttribute();
+
+    virtual bool CanUseUbDataPlane() const
+    {
+        return IsUrmaEnabled();
+    }
 
     bool ShmCreateable(uint64_t size) const
     {
@@ -702,11 +711,17 @@ private:
      */
     Status AsyncFirstUrmaHandshake(uint32_t workerVersion);
 
-    /**
-     * @brief Try to perform URMA handshake.
-     * @return Status of the call.
-     */
-    Status TryUrmaHandshake();
+public:
+    bool CanUseUbDataPlane() const override;
+
+protected:
+    Status TryUrmaHandshake(uint32_t workerVersion, bool checkCooldown = false);
+    Status CheckNetworkTransport(bool usesShm = false);
+
+private:
+    std::mutex networkTransportMutex_;
+    std::shared_ptr<object_cache::WorkerRemoteWorkerTransApi> networkTransportApi_;
+    std::atomic<bool> ownUbReady_{ false };
 
     /**
      * @brief Schedule URMA handshake retry.

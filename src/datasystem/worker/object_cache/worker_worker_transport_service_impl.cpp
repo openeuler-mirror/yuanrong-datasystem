@@ -72,8 +72,15 @@ Status WorkerWorkerTransportServiceImpl::WorkerWorkerExchangeUrmaConnectInfo(con
     const std::string peerAddress =
         req.has_address() ? req.address().host() + ":" + std::to_string(req.address().port()) : "UNKNOWN";
     LOG(INFO) << "[URMA_NEED_CONNECT] WorkerWorkerExchangeUrmaConnectInfo start, peerAddress=" << peerAddress;
+    const bool observePeer = req.client_id().empty() && !req.eid().empty() && !req.urma_instance_id().empty()
+                             && ocClientWorkerSvc_ != nullptr && IsUrmaEnabled();
+    const auto peerTopology = observePeer ? ocClientWorkerSvc_->GetTransportTopology() : nullptr;
     auto rc = ExchangeJfr(req, rsp);
     if (rc.IsOk()) {
+        if (observePeer && rsp.has_hand_shake()) {
+            const HostPort peer(req.address().host(), req.address().port());
+            ocClientWorkerSvc_->ObserveInboundPeerTransport(peer, peerTopology, TransportMode::UB);
+        }
         rsp.set_supports_payload_only_client_batch_get(true);
 #ifdef USE_URMA
         if (recoveryProbeSegmentAddress_ != 0 && rsp.has_hand_shake()) {

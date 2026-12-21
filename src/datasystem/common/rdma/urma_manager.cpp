@@ -197,6 +197,11 @@ UrmaManager &UrmaManager::Instance()
 
 UrmaManager::UrmaManager()
 {
+#ifdef WITH_TESTS
+    // URMA background threads can reach injection points until resource teardown joins them.
+    // Construct the injection manager first so it is destroyed after the URMA manager.
+    (void)inject::InjectPointManager::Instance();
+#endif
     VLOG(RPC_LOG_LEVEL) << "UrmaManager::UrmaManager()";
     // Zero the whole flag word before setting individual bitfields.
     // Setting only .bs.xxx members leaves uninitialized bits in the rest of the
@@ -2354,10 +2359,12 @@ Status UrmaManager::ImportRemoteInfoLocked(const UrmaHandshakeReqPb &req)
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(res, K_RUNTIME_ERROR,
                                          FormatString("Failed to find jfr from %s", remoteConnectionId));
 
+    CHECK_FAIL_RETURN_STATUS(accessor->second != nullptr, K_RUNTIME_ERROR, "Urma connection is null");
+    CHECK_FAIL_RETURN_STATUS(accessor->second->GetUrmaJfrInfo().uniqueInstanceId == req.urma_instance_id(),
+                             K_URMA_NEED_CONNECT, "Peer changed before importing URMA segments");
     point.RecordAndReset(PerfKey::URMA_IMPORT_REMOTE_SEGMENT);
     for (int i = 0; i < req.seg_infos_size(); i++) {
         auto &segInfo = req.seg_infos(i);
-        CHECK_FAIL_RETURN_STATUS(accessor->second != nullptr, K_RUNTIME_ERROR, "Urma connection is null");
         auto rc = accessor->second->ImportRemoteSeg(segInfo, urmaResource_->GetContext(), urmaResource_->GetUrmaToken(),
                                                     importSegmentFlag_);
         if (rc.IsError()) {

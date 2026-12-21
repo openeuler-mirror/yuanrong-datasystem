@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <limits>
 #include <utility>
 
@@ -58,9 +59,7 @@ struct WorkerWorkerTransportApi::ExchangeState {
                                      FormatString("URMA reconnect wait timeout (%ld us).", remainingUs));
             rc = cv.wait_for(lock, ToBthreadWaitUs(remainingUs));
         }
-        if (rc == 0) {
-            return Status::OK();
-        }
+        RETURN_OK_IF_TRUE(rc == 0);
         CHECK_FAIL_RETURN_STATUS(rc != ETIMEDOUT, K_RPC_DEADLINE_EXCEEDED,
                                  "URMA reconnect single-flight wait timeout.");
         RETURN_STATUS(K_RUNTIME_ERROR, FormatString("URMA reconnect wait failed, errno=%d.", rc));
@@ -69,60 +68,83 @@ struct WorkerWorkerTransportApi::ExchangeState {
     bthread::Mutex mtx;
     bthread::ConditionVariable cv;
     bool isExecuting = false;
-    bool globalStopFlag = false;
+    size_t waiters = 0;
+    uint64_t successCount = 0;
+    UrmaHandshakeRspPb lastSuccessRsp;
+    Status lastFailure;
+    std::chrono::steady_clock::time_point retryAfter{};
 };
 
-WorkerWorkerTransportApi::WorkerWorkerTransportApi() : exchangeState_(new ExchangeState())
+WorkerWorkerTransportApi::WorkerWorkerTransportApi(std::shared_ptr<EndpointTransportState> clientState)
+    : clientState_(std::move(clientState)), exchangeState_(new ExchangeState())
 {
 }
 
 WorkerWorkerTransportApi::~WorkerWorkerTransportApi() = default;
 
-Status WorkerWorkerTransportApi::ExecOnceParrallelExchange(UrmaHandshakeRspPb &rsp)
+Status WorkerWorkerTransportApi::ExecOnceParrallelExchange(UrmaHandshakeRspPb &rsp, bool onlyIfUnknown)
 {
     auto &state = *exchangeState_;
     std::unique_lock<bthread::Mutex> lock(state.mtx);
 
-    if (state.globalStopFlag) {
-        while (state.isExecuting) {
+    if (onlyIfUnknown) {
+        const auto mode = GetTransportMode();
+        // A newer routed UB exchange does not import resources for this Client session.
+        const bool needsImport = mode == TransportMode::TCP && clientState_ != nullptr
+                                 && clientState_->Mode() == TransportMode::UB;
+        RETURN_OK_IF_TRUE(mode != TransportMode::UNKNOWN && !needsImport);
+    }
+    if (state.isExecuting) {
+        const auto successSeq = state.successCount;
+        ++state.waiters;
+        Raii releaseWaiter([&state] {
+            if (--state.waiters == 0) {
+                state.lastSuccessRsp.Clear();
+            }
+        });
+        do {
 #ifdef WITH_TESTS
             OnExchangeWaitForTest();
 #endif
             RETURN_IF_NOT_OK(state.WaitForStateChange(lock));
-        }
-        state.globalStopFlag = false;
-    }
-
-    while (state.isExecuting) {
-#ifdef WITH_TESTS
-        OnExchangeWaitForTest();
-#endif
-        RETURN_IF_NOT_OK(state.WaitForStateChange(lock));
-        if (state.globalStopFlag) {
+        } while (state.isExecuting && state.successCount == successSeq);
+        if (state.successCount != successSeq) {
+            rsp.CopyFrom(state.lastSuccessRsp);
             return Status::OK();
         }
     }
 
+    if (onlyIfUnknown && std::chrono::steady_clock::now() < state.retryAfter) {
+        return state.lastFailure;
+    }
     state.isExecuting = true;
+    const auto exchange = peerTransportState_.BeginExchange();
     lock.unlock();
 
     Status result(K_RUNTIME_ERROR, "URMA reconnect exchange did not finish.");
     {
         Timer timer;
-        Raii finishExchange([&state, &lock, &timer, &result] {
+        Raii finishExchange([this, &state, &lock, &timer, &result, &rsp, exchange] {
             lock.lock();
             state.isExecuting = false;
 
             if (result.IsOk()) {
-                state.globalStopFlag = true;
+                state.retryAfter = {};
+                if (state.waiters != 0) {
+                    state.lastSuccessRsp.CopyFrom(rsp);
+                }
+                ++state.successCount;
+                peerTransportState_.Publish(exchange,
+                                            rsp.has_hand_shake() ? TransportMode::UB : TransportMode::TCP);
                 LOG(INFO) << "[URMA_NEED_CONNECT] Worker-worker transport connection exchange success, elapsed ms: "
                           << timer.ElapsedMilliSecond();
-                state.cv.notify_all();
             } else {
+                state.lastFailure = result;
+                state.retryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
                 LOG(WARNING) << "[URMA_NEED_CONNECT] Worker-worker transport connection exchange failed, elapsed ms: "
                              << timer.ElapsedMilliSecond() << ", status: " << result.ToString();
-                state.cv.notify_one();
             }
+            state.cv.notify_all();
         });
         result = ExchangeUrmaConnectInfo(rsp);
     }
@@ -130,8 +152,15 @@ Status WorkerWorkerTransportApi::ExecOnceParrallelExchange(UrmaHandshakeRspPb &r
     return result;
 }
 
-WorkerRemoteWorkerTransApi::WorkerRemoteWorkerTransApi(HostPort hostPort, const std::string &firstClientEntityId)
-    : hostPort_(std::move(hostPort)), firstClientEntityId_(firstClientEntityId)
+WorkerRemoteWorkerTransApi::WorkerRemoteWorkerTransApi(HostPort hostPort, const std::string &firstClientEntityId,
+                                                       std::string incarnation,
+                                                       std::shared_ptr<EndpointTransportState> clientState,
+                                                       std::function<Status(uint64_t, const UrmaHandshakeRspPb &)> finalize)
+    : WorkerWorkerTransportApi(std::move(clientState)),
+      hostPort_(std::move(hostPort)),
+      firstClientEntityId_(firstClientEntityId),
+      incarnation_(std::move(incarnation)),
+      finalize_(std::move(finalize))
 {
 }
 
@@ -155,12 +184,20 @@ Status WorkerRemoteWorkerTransApi::ExchangeUrmaConnectInfo(UrmaHandshakeRspPb &r
     opts.SetTimeout(remainingTime);
     CHECK_FAIL_RETURN_STATUS(brpcSession_ != nullptr, K_RUNTIME_ERROR, "Rpc session is null");
 
+    const uint64_t exchange = clientState_ != nullptr ? clientState_->BeginExchange() : 0;
     UrmaHandshakeReqPb req;
     std::string senderAddStr = hostPort_.ToString();
     RETURN_IF_NOT_OK(ConstructHandshakePb(senderAddStr, req, firstClientEntityId_));
     RETURN_IF_NOT_OK(brpcSession_->WorkerWorkerExchangeUrmaConnectInfo(opts, req, rsp));
-    RETURN_IF_NOT_OK(FinalizeOutboundConnection(rsp));
-    return Status::OK();
+    if (!rsp.has_hand_shake()) {
+        const HostPort sender(req.address().host(), req.address().port());
+        CHECK_FAIL_RETURN_STATUS(sender != hostPort_ || !req.client_id().empty(), K_INVALID,
+                                 "Cannot use the local URMA handshake as a remote exchange");
+    }
+    if (finalize_) {
+        return finalize_(exchange, rsp);
+    }
+    return rsp.has_hand_shake() ? FinalizeOutboundConnection(rsp) : Status::OK();
 }
 }  // namespace object_cache
 }  // namespace datasystem
