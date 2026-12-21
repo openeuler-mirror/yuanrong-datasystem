@@ -755,6 +755,44 @@ TEST_F(CoordinatorServiceImplTest, TypedAdmissionAllowsOnlyRecoveryControlDuring
     verify(coordinator::ResponseHeader::SERVING, true, true);
 }
 
+TEST_F(CoordinatorServiceImplTest, RecoveringSnapshotReportsOnlyTargetClusterRegistrations)
+{
+    auto service = MakeService();
+    DS_ASSERT_OK(InitializeRunning(*service));
+    EnableElection(*service);
+    coordinator::GetClusterRawSnapshotReqPb request;
+    coordinator::GetClusterRawSnapshotRspPb response;
+    auto checkRegistration = [&](const std::string &name, bool expected) {
+        request.set_cluster_name(name);
+        DS_ASSERT_OK(service->GetClusterRawSnapshot(request, response));
+        EXPECT_EQ(response.header().state(), coordinator::ResponseHeader::RECOVERING);
+        ASSERT_TRUE(response.has_workers_registered());
+        EXPECT_EQ(response.workers_registered(), expected);
+        EXPECT_TRUE(response.membership_kvs().empty());
+        EXPECT_TRUE(response.topology_kvs().empty());
+    };
+    checkRegistration(CLUSTER_NAME, false);
+    const std::string key = "/datasystem/" + std::string(CLUSTER_NAME) + "/cluster/" + MEMBER_ADDRESS;
+    int64_t version = 0;
+    int64_t revision = 0;
+    DS_ASSERT_OK(service->store_->Put(key, EncodeMembershipValue(), MEMBERSHIP_TTL_MS,
+                                      COORDINATOR_NO_VERSION_CHECK, version, revision));
+    checkRegistration(CLUSTER_NAME, true);
+    checkRegistration("another-cluster", false);
+    int64_t deleted = 0;
+    DS_ASSERT_OK(service->store_->DeleteRange(key, "", deleted, revision));
+    ASSERT_EQ(deleted, 1);
+    checkRegistration(CLUSTER_NAME, false);
+
+    service->leadershipSnapshotProvider_ = [](coordinator::CoordinatorLeadershipSnapshot &snapshot) {
+        snapshot = { false, LEADER_ADDRESS, LEADER_TERM };
+        return Status::OK();
+    };
+    DS_ASSERT_OK(service->GetClusterRawSnapshot(request, response));
+    EXPECT_EQ(response.header().state(), coordinator::ResponseHeader::NOT_LEADER);
+    EXPECT_FALSE(response.has_workers_registered());
+}
+
 TEST_F(CoordinatorServiceImplTest, RecoveringOrdinaryClusterRpcsReturnHeaderWithoutSideEffects)
 {
     auto service = MakeService();

@@ -1364,6 +1364,7 @@ Status CoordinatorServiceImpl::ReportWorkerLiveness(const ReportWorkerLivenessRe
 Status CoordinatorServiceImpl::GetClusterRawSnapshot(const GetClusterRawSnapshotReqPb &req,
                                                      GetClusterRawSnapshotRspPb &rsp)
 {
+    rsp.Clear();
     METRIC_INC(metrics::KvMetricId::COORDINATOR_RPC_GET_CLUSTER_RAW_SNAPSHOT_REQUEST_TOTAL);
     std::shared_lock<SharedMutex> leaderLock(leaderOperationMutex_);
     std::string topologyKey;
@@ -1371,6 +1372,9 @@ Status CoordinatorServiceImpl::GetClusterRawSnapshot(const GetClusterRawSnapshot
     std::string membershipEnd;
     RETURN_IF_NOT_OK(BuildClusterReadKeys(req.cluster_name(), topologyKey, membershipKey, membershipEnd));
     RETURN_IF_NOT_OK(PrepareResponseHeader(req.cluster_name(), rsp.mutable_header()));
+    if (rsp.header().state() == ResponseHeader::RECOVERING && memStore_) {
+        rsp.set_workers_registered(memStore_->HasKeyInRange(membershipKey, membershipEnd));
+    }
     RETURN_OK_IF_TRUE(!AllowContinue<GetClusterRawSnapshotReqPb>(rsp.header()));
     RETURN_IF_NOT_OK(CheckCoordinatorStore(store_));
     GetClusterRawSnapshotRspPb localRsp;

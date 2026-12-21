@@ -430,6 +430,7 @@ TEST_F(CoordinatorLeaderRouterTest, RecoveringLeaderRetainsApplicationStatusAtDe
         Deadline(std::chrono::milliseconds(25)), std::chrono::milliseconds(10), std::chrono::milliseconds(10));
 
     EXPECT_EQ(status.GetCode(), K_NOT_READY);
+    EXPECT_EQ(status.GetMsg(), "injected recovery");
     EXPECT_EQ(timeouts, (std::vector<std::chrono::milliseconds>{ std::chrono::milliseconds(10),
                                                                  std::chrono::milliseconds(10),
                                                                  std::chrono::milliseconds(5) }));
@@ -630,6 +631,9 @@ TEST_F(CoordinatorLeaderRouterTest, RecoveringSuccessAtDeadlineIncludesAddress)
         Deadline(std::chrono::milliseconds(3)), std::chrono::milliseconds(1),
         std::chrono::milliseconds(1));
     EXPECT_EQ(status.GetCode(), K_NOT_READY);
+    EXPECT_NE(status.GetMsg().find("Cluster is not ready"), std::string::npos);
+    EXPECT_NE(status.GetMsg().find("no registered workers"), std::string::npos);
+    EXPECT_NE(status.GetMsg().find("topology recovery"), std::string::npos);
     EXPECT_NE(status.GetMsg().find("127.0.0.1:30001"), std::string::npos);
 }
 

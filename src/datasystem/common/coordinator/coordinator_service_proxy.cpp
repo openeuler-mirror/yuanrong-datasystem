@@ -116,6 +116,26 @@ CoordinatorLeaderRouter::RpcResult RouteResult(Status status, const coordinator:
     }
     return { std::move(status), std::move(route) };
 }
+
+template <typename RspT>
+CoordinatorLeaderRouter::RpcResult RouteResult(Status &&status, const RspT &rsp, const HostPort &)
+{
+    return RouteResult(std::move(status), rsp.header());
+}
+
+CoordinatorLeaderRouter::RpcResult RouteResult(Status status, const coordinator::GetClusterRawSnapshotRspPb &rsp,
+                                               const HostPort &address)
+{
+    auto result = RouteResult(std::move(status), rsp.header());
+    if (result.status.IsOk() && rsp.header().state() == coordinator::ResponseHeader::RECOVERING
+        && rsp.has_workers_registered()) {
+        const char *message =
+            rsp.workers_registered() ? "Cluster topology is not ready. Workers are registered with the leader at "
+                                     : "No workers are registered for this cluster with the leader at ";
+        result.status = Status(K_NOT_READY, message + address.ToString());
+    }
+    return result;
+}
 }  // namespace
 
 CoordinatorServiceProxyBase::CoordinatorServiceProxyBase(std::shared_ptr<ICoordinatorDiscovery> coordinatorDiscovery)
@@ -242,7 +262,7 @@ Status CoordinatorServiceProxyBase::CallRaw(RpcOptions &options, const ReqT &req
             RpcOptions attemptOptions;
             attemptOptions.SetTimeout(static_cast<int>(attemptTimeout.count()));
             auto status = CallRawAt(address, attemptOptions, req, rsp, call);
-            return RouteResult(std::move(status), rsp.header());
+            return RouteResult(std::move(status), rsp, address);
         },
         std::chrono::steady_clock::now() + timeout, timeout, COORDINATOR_ROUTE_RETRY_INTERVAL, recoveryControl);
     if (status.IsError()) {
