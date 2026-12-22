@@ -41,6 +41,7 @@ constexpr char COORDINATOR_SD_HOST_ID_VALUE1[] = "coordinator_sd_host_id1";
 constexpr char COORDINATOR_SD_HOST_ID_VALUE_MISSING[] = "coordinator_sd_host_id_missing";
 constexpr char COORDINATOR_SD_MISSING_CLUSTER[] = "coordinator_sd_missing_cluster";
 constexpr int COORDINATOR_SD_SELECT_LOOP_COUNT = 5;
+constexpr int COORDINATOR_SD_LAST_INIT_ATTEMPT = 6;
 constexpr int COORDINATOR_SD_EMPTY_CLUSTER_CONNECT_TIMEOUT_MS = 4000;
 constexpr int COORDINATOR_SD_EMPTY_CLUSTER_RECOVERY_WAIT_S = 10;
 constexpr int COORDINATOR_SD_CONNECT_TIMEOUT_MS = 60000;
@@ -104,6 +105,45 @@ protected:
         connectOptions.serviceDiscovery = serviceDiscovery;
         client = std::make_shared<KVClient>(connectOptions);
         DS_ASSERT_OK(client->Init());
+    }
+
+    void AssertInitWithSingleMatch(int matchingAttempt, StatusCode expected)
+    {
+        class SingleMatchDiscovery : public CoordinatorServiceDiscovery {
+        public:
+            using CoordinatorServiceDiscovery::CoordinatorServiceDiscovery;
+
+            Status SelectWorker(std::string &ip, int &port, bool *sameNode, bool *noWorker) override
+            {
+                if (++attempts == matchOn) {
+                    return CoordinatorServiceDiscovery::SelectWorker(ip, port, sameNode, noWorker);
+                }
+                return unmatched->SelectWorker(ip, port, sameNode, noWorker);
+            }
+
+            std::shared_ptr<CoordinatorServiceDiscovery> unmatched;
+            int matchOn = 0;
+            int attempts = 0;
+        };
+
+        CoordinatorServiceDiscoveryOptions opts;
+        opts.serviceAddress = cluster_->GetCoordinatorAddrs();
+        opts.clusterName = GetTestClusterName();
+        opts.affinityPolicy = ServiceAffinityPolicy::REQUIRED_SAME_NODE;
+        opts.hostIdEnvName = COORDINATOR_SD_HOST_ID_ENV0;
+        auto discovery = std::make_shared<SingleMatchDiscovery>(opts);
+        DS_ASSERT_OK(discovery->Init());
+        discovery->matchOn = matchingAttempt;
+        GetCoordinatorServiceDiscovery(COORDINATOR_SD_HOST_ID_ENV_MISSING, opts.affinityPolicy, discovery->unmatched);
+        ASSERT_NE(discovery->unmatched, nullptr);
+
+        ConnectOptions options;
+        InitConnectOpt(0, options);
+        options.serviceDiscovery = discovery;
+        KVClient client(options);
+        auto rc = client.Init();
+        EXPECT_EQ(rc.GetCode(), expected) << rc.ToString();
+        EXPECT_EQ(discovery->attempts, COORDINATOR_SD_LAST_INIT_ATTEMPT);
     }
 
     void AssertSelectedWorker(const std::string &hostIdEnvName, ServiceAffinityPolicy policy, int expectedWorkerIndex)
@@ -299,6 +339,47 @@ TEST_F(CoordinatorServiceDiscoveryTest, EmptyClusterMembershipReturnsNotReadyOnC
     auto selectRc = serviceDiscovery->SelectWorker(workerIp, workerPort, nullptr, &isNoAvailableWorker);
     EXPECT_EQ(selectRc.GetCode(), K_TRY_AGAIN) << selectRc.ToString();
     EXPECT_TRUE(isNoAvailableWorker);
+}
+
+TEST_F(CoordinatorServiceDiscoveryTest, RequiredSameNodeMissingHostReportsInitDiagnostic)
+{
+    std::shared_ptr<CoordinatorServiceDiscovery> discovery;
+    GetCoordinatorServiceDiscovery(COORDINATOR_SD_HOST_ID_ENV_MISSING, ServiceAffinityPolicy::REQUIRED_SAME_NODE,
+                                   discovery);
+    ASSERT_NE(discovery, nullptr);
+    std::string workerIp;
+    int workerPort = 0;
+    bool noAvailableWorker = true;
+    auto selectRc = discovery->SelectWorker(workerIp, workerPort, nullptr, &noAvailableWorker);
+    ASSERT_EQ(selectRc.GetCode(), K_TRY_AGAIN) << selectRc.ToString();
+    EXPECT_FALSE(noAvailableWorker);
+
+    constexpr int minimumConnectTimeoutMs = 500;
+    for (int timeoutMs : { minimumConnectTimeoutMs, COORDINATOR_SD_CONNECT_TIMEOUT_MS }) {
+        ConnectOptions options;
+        options.serviceDiscovery = discovery;
+        options.connectTimeoutMs = timeoutMs;
+        KVClient client(options);
+        auto rc = client.Init();
+        ASSERT_EQ(rc.GetCode(), K_NOT_READY) << rc.ToString();
+        EXPECT_NE(rc.GetMsg().find("REQUIRED_SAME_NODE"), std::string::npos) << rc.ToString();
+        EXPECT_NE(rc.GetMsg().find("host_id"), std::string::npos) << rc.ToString();
+    }
+}
+
+TEST_F(CoordinatorServiceDiscoveryTest, RequiredSameNodeTransientMismatchRetriesAndConnects)
+{
+    AssertInitWithSingleMatch(COORDINATOR_SD_LAST_INIT_ATTEMPT, K_OK);
+}
+
+TEST_F(CoordinatorServiceDiscoveryTest, RequiredSameNodeMismatchAfterConnectionFailurePreservesTimeout)
+{
+    const std::string injectPoint = "WorkerServiceImpl.RegisterClient.AboveAddClient";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, injectPoint, "1*return(K_CLIENT_WORKER_DISCONNECT)"));
+    AssertInitWithSingleMatch(1, K_RPC_DEADLINE_EXCEEDED);
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, injectPoint, count));
+    EXPECT_EQ(count, 1U);
 }
 
 TEST_F(CoordinatorServiceDiscoveryTest, RequiredSameNodeSelectsMatchingHost)
