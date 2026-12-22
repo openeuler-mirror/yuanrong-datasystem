@@ -15,7 +15,7 @@ GLM-5 单实例部署所需的软硬件环境依赖如下：
 | 软硬件名称 | 版本/规格 | 作用 |
 |-------|----|----|
 | Atlas 800T/I A3（单机） | 16张NPU卡(每张64G显存) | 运行异构大模型推理的物理硬件，需已配置 RoCE 网络以获得最佳性能 |
-| [vllm-ascend Docker 镜像](#获取与运行基础环境) | "vllm-ascend:0.18.0rc1" | 提供包含 vLLM、CANN 等预配置的容器运行环境 |
+| [vLLM Ascend](#容器补丁) | `v0.30.0rc2` | 使用 A3 镜像并在容器内应用 Yuanrong 后端补丁 |
 | [GLM-5 模型](#获取与运行基础环境) | - | 智能体应用设计的高效推理模型权重 |
 | [openYuanrong datasystem](#安装-openyuanrong-datasystem) | - | 提供 KV Cache 外部存储与复用的核心组件 |
 :::
@@ -23,7 +23,7 @@ GLM-5 单实例部署所需的软硬件环境依赖如下：
 | 软硬件名称 | 版本/规格 | 作用 |
 |-------|----|----|
 | Atlas 800T/I A2(双机) | 8张NPU卡(每张64G显存) | 运行异构大模型推理的物理硬件，需已配置 RoCE 网络以获得最佳性能 |
-| [vllm-ascend Docker 镜像](#获取与运行基础环境) | "vllm-ascend:0.18.0rc1" | 提供包含 vLLM、CANN 等预配置的容器运行环境 |
+| [vLLM Ascend](#容器补丁) | `v0.30.0rc2` | 使用 A2 镜像并在两个节点的容器内应用 Yuanrong 后端补丁 |
 | [GLM-5 模型](#获取与运行基础环境) | - | 智能体应用设计的高效推理模型权重 |
 | [openYuanrong datasystem](#安装-openyuanrong-datasystem) | - | 提供 KV Cache 外部存储与复用的核心组件 |
 :::
@@ -45,9 +45,7 @@ modelscope download --model Eco-Tech/GLM-5-w4a8 --local_dir /home/models
 
 **2. 下载 Docker 镜像**
 
-本教程使用的 Docker 镜像版本为 'vllm-ascend:0.18.0rc1'。
-> **版本兼容性说明：**
-> 请确保vLLM-ascend镜像版本不低于0.18.0rc1。在版本及后续版本中，系统已支持Yuanrong Datasystem作为多级缓存后端。
+A2 双机和 A3 单机均依赖 vLLM Ascend `v0.30.0rc2`。请按机型选择镜像，启动容器后应用[容器补丁](#容器补丁)。
 
 如本地尚未下载，可按机器类型执行如下命令：
 
@@ -55,14 +53,14 @@ modelscope download --model Eco-Tech/GLM-5-w4a8 --local_dir /home/models
 :::{tab-item} A2 双机
 
 ```bash
-docker pull quay.io/ascend/vllm-ascend:0.18.0rc1
+docker pull quay.io/ascend/vllm-ascend:v0.30.0rc2
 ```
 
 :::
 :::{tab-item} A3 单机
 
 ```bash
-docker pull quay.io/ascend/vllm-ascend:0.18.0rc1-a3
+docker pull quay.io/ascend/vllm-ascend:v0.30.0rc2-a3
 ```
 
 :::
@@ -76,7 +74,7 @@ docker pull quay.io/ascend/vllm-ascend:0.18.0rc1-a3
 :::{tab-item} A2 双机
 在两个节点上分别启动包含 8 张 NPU 卡的 Docker 容器：
 ```bash
-export IMAGE=quay.io/ascend/vllm-ascend:0.18.0rc1
+export IMAGE=quay.io/ascend/vllm-ascend:v0.30.0rc2
 export NAME=vllm-ascend
 
 docker run --rm \
@@ -109,7 +107,7 @@ docker run --rm \
 :::{tab-item} A3 单机
 启动包含 16 张 NPU 卡的 Docker 容器：
 ```bash
-export IMAGE=quay.io/ascend/vllm-ascend:0.18.0rc1-a3
+export IMAGE=quay.io/ascend/vllm-ascend:v0.30.0rc2-a3
 export NAME=vllm-ascend
 
 docker run --rm \
@@ -149,6 +147,24 @@ docker run --rm \
 :::
 ::::
 
+### 容器补丁
+
+启动 vLLM 前，在每个 vLLM Ascend `v0.30.0rc2` 容器内应用 [001-yuanrong-backend.patch](https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/patch/v0.30.0rc2/001-yuanrong-backend.patch)，使 Yuanrong 后端适配支持 `DataPlacementPolicy` 和多缓冲区读写的 openYuanrong Datasystem SDK。
+
+在宿主机另开终端，进入 `yuanrong-datasystem` 仓库根目录，将补丁复制到上一步启动的容器中。若修改了容器名，请替换命令中的 `vllm-ascend`。
+
+```bash
+docker cp tests/kvconnector/patch/v0.30.0rc2/001-yuanrong-backend.patch vllm-ascend:/tmp/
+```
+
+回到容器终端，在 vLLM Ascend 源码根目录检查并应用补丁。
+
+```bash
+cd /vllm-workspace/vllm-ascend &&
+git apply --check /tmp/001-yuanrong-backend.patch && git apply /tmp/001-yuanrong-backend.patch
+```
+
+每个新建的容器执行一次。A2 双机部署时，两个节点都要执行上述步骤。若检查失败，请核对镜像版本和补丁是否已应用。如需回退，先停止 vLLM，再在同一目录执行 `git apply -R /tmp/001-yuanrong-backend.patch`，并恢复原有配置。
 
 ## 安装 openYuanrong datasystem
 根据部署环境的网络情况，选择在线或离线安装方式。
@@ -224,6 +240,15 @@ dscli stop --worker_address ${HOST_IP}:${WORKER_PORT}
 
 ## 部署 GLM-5 模型
 
+在每个容器中创建 `/workspace/yuanrong.json`，将 `worker_addr` 设为本节点 Worker 的 `--worker_address`。A2 双机部署时，两个节点分别填写各自的地址。
+
+```json
+{
+    "worker_addr": "<您的节点IP>:18481",
+    "data_placement_policy": "PREFERRED_META_OWNER"
+}
+```
+
 ::::{tab-set}
 :::{tab-item} A3 单机部署
 创建启动脚本 `run_glm5_w4a8_yuanrong_a3.sh`：
@@ -244,7 +269,7 @@ export VLLM_ENGINE_READY_TIMEOUT_S=1800
 export PYTHONHASHSEED=0
 
 # Yuanrong Datasystem 配置
-export DS_WORKER_ADDR="<您的节点IP>:18481"
+export YR_CONFIG_PATH=/workspace/yuanrong.json
 export DS_H2D_MEMCPY_POLICY="direct"
 export DS_D2H_MEMCPY_POLICY="direct"
 
@@ -313,7 +338,7 @@ export VLLM_ENGINE_READY_TIMEOUT_S=1800
 export PYTHONHASHSEED=0
 
 # Yuanrong Datasystem 配置
-export DS_WORKER_ADDR="${local_ip}:18481"
+export YR_CONFIG_PATH=/workspace/yuanrong.json
 export DS_H2D_MEMCPY_POLICY="direct"
 export DS_D2H_MEMCPY_POLICY="direct"
 
@@ -381,7 +406,7 @@ export VLLM_ENGINE_READY_TIMEOUT_S=1800
 export PYTHONHASHSEED=0
 
 # Yuanrong Datasystem 配置
-export DS_WORKER_ADDR="${local_ip}:18481"
+export YR_CONFIG_PATH=/workspace/yuanrong.json
 export DS_H2D_MEMCPY_POLICY="direct"
 export DS_D2H_MEMCPY_POLICY="direct"
 
@@ -475,7 +500,7 @@ vllm serve $MODEL_PATH \
 | `VLLM_USE_V1`                    | 1                        | 启用 vLLM v1 架构                               |
 | `VLLM_ENGINE_READY_TIMEOUT_S`    | 1800                     | 引擎就绪超时时间（秒）                          |
 | `PYTHONHASHSEED`                 | 0                        | Python 哈希种子，确保 KV Cache 键一致性         |
-| `DS_WORKER_ADDR`                 | ${HOST_IP}:18481         | Yuanrong Worker 地址，必须与 dscli 启动参数一致 |
+| `YR_CONFIG_PATH`                 | /workspace/yuanrong.json | Yuanrong 后端配置文件，`worker_addr` 须与本节点 Worker 启动地址一致 |
 | `DS_H2D_MEMCPY_POLICY`           | direct                   | Host-to-Device 内存拷贝策略                     |
 | `DS_D2H_MEMCPY_POLICY`           | direct                   | Device-to-Host 内存拷贝策略                     |
 
@@ -844,4 +869,3 @@ tail -f glm-5_yuanrong.log
 - [Coordinator 部署指南](../deployment/dscli.md#coordinator-多节点部署)
 - [vLLM Ascend 文档](https://docs.vllm.ai/projects/ascend/)
 - [GLM-5 教程](https://modelscope.cn/models/Eco-Tech/GLM-5-w4a8)
-

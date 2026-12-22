@@ -546,21 +546,38 @@ python hetero_h2d_d2h_benchmark.py -i 192.168.0.2 -p 31501 --get-only --pre-regi
 > export DS_DEVICE_ACL_SIZE=419430400
 > ```
 
-## vllm-ascend端到端运行
+## vLLM Ascend 端到端运行
 
-vllm-ascend环境配置和部署请参考[vllm-ascend + yuanrong connector 调测指南](https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/README.md)以及[[PATCH] Implement yuanrong backend](https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/patch/v0.13.0rc1/0001-Implement-yuanrong-backend.patch)。worker组件的启动和启用RH2D的参数参考本文档中的部署指南。
+本示例依赖 vLLM Ascend `v0.30.0rc2`。请按机型选择镜像。
 
-vllm-ascend样例命令（调整自`[PATCH] Implement yuanrong backend`内容）：
+| 机型 | Docker 镜像 |
+| --- | --- |
+| A2 | `quay.io/ascend/vllm-ascend:v0.30.0rc2` |
+| A3 | `quay.io/ascend/vllm-ascend:v0.30.0rc2-a3` |
+
+请按[容器补丁说明](best_practices_for_kvcache.md#容器补丁)在每个容器内应用 `001-yuanrong-backend.patch`，并按本文的[部署指南](#部署指南)启动 Worker。
+
+在容器内创建 `/workspace/yuanrong.json`，将 `worker_addr` 设为 Worker 的 `--worker_address`。
+
+```json
+{
+    "worker_addr": "<Worker IP>:31501",
+    "data_placement_policy": "PREFERRED_META_OWNER"
+}
+```
+
+启动 vLLM 服务。
+
 ```bash
 export PYTHONHASHSEED=0
-export DS_WORKER_ADDR="${WORKER_IP}:31501"
+export YR_CONFIG_PATH=/workspace/yuanrong.json
 
 python3 -m vllm.entrypoints.openai.api_server \
     --model /xxxxx/Qwen2.5-7B-Instruct \
     --port 8100 \
     --trust-remote-code \
     --enforce-eager \
-    --no_enable_prefix_caching \
+    --no-enable-prefix-caching \
     --tensor-parallel-size 1 \
     --data-parallel-size 1 \
     --max-model-len 10000 \
