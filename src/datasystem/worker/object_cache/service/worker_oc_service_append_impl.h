@@ -127,10 +127,14 @@ private:
                                   const std::vector<MigrationSource> &sources, NotifyRemoteGetRspPb &rsp);
 
     struct Reservation {
+        // Check ownership under the entry lock and select the route for a retry.
+        bool CheckPrimary();
+
         std::shared_ptr<SafeObjType> entry;
         std::shared_ptr<ShmUnit> block;
         ShmKey shmId;
         uint64_t offset = 0;
+        bool lookupCreateOwner = false;
     };
 
     // Reserve an upload interval for SHM/UB, or return the known data Worker before accepting the write.
@@ -141,9 +145,10 @@ private:
     // Fast path: reserve logical quota and physical space under the entry read lock.
     Status ReserveOnBlock(Reservation &reservation, uint64_t size, Clock::time_point deadline);
     // Locate the current primary on a local miss. A missing directory permits local first registration.
-    Status Locate(const std::string &key, std::shared_ptr<SafeObjType> &entry, std::string &target);
+    Status Locate(const std::string &key, Reservation &reservation, std::string &target);
     // Query metadata without subscribing or adding this Worker as a copy.
-    Status QueryDirectory(const std::string &key, ObjectMetaPb &meta);
+    Status QueryDirectory(const std::string &key, ObjectMetaPb &meta,
+                          std::shared_ptr<worker::WorkerMasterOCApi> api = nullptr);
     // Own an interval on the current block. Initialization and expansion require the entry write lock.
     Status ReserveInterval(const std::string &key, uint64_t size, uint32_t initial, uint64_t limit,
                            Clock::time_point deadline, Reservation &reservation, std::string &target);

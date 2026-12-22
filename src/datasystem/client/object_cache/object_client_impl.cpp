@@ -2216,7 +2216,8 @@ Status ObjectClientImpl::Append(const std::string &key, const StringView &suffix
     Status rc;
     // The redirect budget includes the first attempt. Ordinary failures consume only their own retry limit.
     for (size_t attempt = 0; attempt < redirectBudget + ordinaryFailures; ++attempt) {
-        rc = transportLayer_->Append(route.worker, key, suffix, param, context);
+        // Only a validated Worker redirect carries K_SCALE_DOWN into the next attempt.
+        rc = transportLayer_->Append(route.worker, key, suffix, param, context, rc.GetCode() == K_SCALE_DOWN);
         RETURN_OK_IF_TRUE(rc.IsOk());
         if (rc.GetCode() == K_SCALE_DOWN) {
             std::vector<HostPort> candidates;

@@ -129,7 +129,7 @@ public:
 
     /** @brief Append on the selected worker. Transport fallback is allowed only before the first write RPC. */
     Status Append(const HostPort &workerAddr, const std::string &key, const StringView &suffix,
-                  const AppendParam &param, const TransportRequestContext &context);
+                  const AppendParam &param, const TransportRequestContext &context, bool redirected);
 
     /** @return Dispatcher sharing this transport runtime's endpoint connections. */
     std::shared_ptr<WorkerRpcDispatcher> GetRpcDispatcher() const

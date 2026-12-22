@@ -159,12 +159,13 @@ public:
      * @param[out] lease Lease owning the selected transporter and RPC client.
      * @param[in] recorder Optional request-scoped phase recorder.
      * @param[in] respectUbReadRecovery Whether a metadata UB read must honor the endpoint recovery gates.
+     * @param[in] requireSnapshotAdmission Whether the endpoint must pass the local snapshot check.
      * @return K_OK when the endpoint is ready and leased; the error code otherwise.
      */
     Status AcquireDataPlaneLease(const HostPort &workerAddr, TransportHint hint,
                                  std::unique_ptr<DataPlaneLease> &lease,
                                  TransportPhaseLatencyRecorder *recorder = nullptr,
-                                 bool respectUbReadRecovery = false);
+                                 bool respectUbReadRecovery = false, bool requireSnapshotAdmission = true);
 
     /**
      * @brief Run an operation while the selected data plane cannot be torn down.
@@ -173,13 +174,14 @@ public:
      * @param[in] operation Operation executed with the endpoint data-plane lease held.
      * @param[in] recorder Optional request-scoped phase recorder.
      * @param[in] respectUbReadRecovery Whether a metadata UB read must honor the endpoint recovery gates.
+     * @param[in] requireSnapshotAdmission Whether the endpoint must pass the local snapshot check.
      * @return K_OK when the operation succeeds; the connection or operation error otherwise.
      */
     Status WithDataPlaneLease(const HostPort &workerAddr, TransportHint hint,
                               const std::function<Status(const std::shared_ptr<IDataTransporter> &,
                                                          const std::shared_ptr<WorkerRpcClient> &)> &operation,
                               TransportPhaseLatencyRecorder *recorder = nullptr,
-                              bool respectUbReadRecovery = false);
+                              bool respectUbReadRecovery = false, bool requireSnapshotAdmission = true);
 
     /**
      * @brief Get or lazily create the shared RPC client for an endpoint without creating a data transporter.

@@ -270,15 +270,17 @@ Status WorkerOcServiceAppendImpl::Create(const CreateReqPb &req, const std::stri
     return Status::OK();
 }
 
-Status WorkerOcServiceAppendImpl::QueryDirectory(const std::string &key, ObjectMetaPb &meta)
+Status WorkerOcServiceAppendImpl::QueryDirectory(const std::string &key, ObjectMetaPb &meta,
+                                                 std::shared_ptr<worker::WorkerMasterOCApi> api)
 {
     master::PureQueryMetaReqPb request;
     request.add_object_keys(key);
     request.set_address(address_);
     request.set_redirect(true);
     master::PureQueryMetaRspPb response;
-    std::shared_ptr<worker::WorkerMasterOCApi> api;
-    RETURN_IF_NOT_OK(workerMasterApiManager_->GetWorkerMasterApi(key, api));
+    if (api == nullptr) {
+        RETURN_IF_NOT_OK(workerMasterApiManager_->GetWorkerMasterApi(key, api));
+    }
     auto send = [&api](auto &req, auto &rsp) { return api->PureQueryMeta(req, rsp); };
     RETURN_IF_NOT_OK((RedirectRetryWhenMetasMoving<decltype(request), decltype(response)>(
         request, response, send)));
@@ -298,11 +300,14 @@ Status WorkerOcServiceAppendImpl::QueryDirectory(const std::string &key, ObjectM
     return Status::OK();
 }
 
-Status WorkerOcServiceAppendImpl::Locate(const std::string &key, std::shared_ptr<SafeObjType> &entry,
-                                         std::string &target)
+Status WorkerOcServiceAppendImpl::Locate(const std::string &key, Reservation &reservation, std::string &target)
 {
+    std::shared_ptr<worker::WorkerMasterOCApi> api;
+    if (std::exchange(reservation.lookupCreateOwner, false)) {
+        RETURN_IF_NOT_OK(workerMasterApiManager_->GetWorkerMasterApiForCreate(key, api));
+    }
     ObjectMetaPb meta;
-    RETURN_IF_NOT_OK(QueryDirectory(key, meta));
+    RETURN_IF_NOT_OK(QueryDirectory(key, meta, std::move(api)));
     if (meta.object_key().empty()) {
         if (auto *membership = scaleInMembership_.load(std::memory_order_acquire)) {
             auto candidates = membership->GetWriteCandidates(address_, key, 1);
@@ -318,6 +323,7 @@ Status WorkerOcServiceAppendImpl::Locate(const std::string &key, std::shared_ptr
         return Status::OK();
     }
     // Another first writer can install the entry while this request queries the directory.
+    auto &entry = reservation.entry;
     auto rc = objectTable_->Get(key, entry);
     CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_NOT_FOUND, K_TRY_AGAIN, "Append data is no longer local");
     RETURN_IF_NOT_OK(rc);
@@ -339,6 +345,15 @@ Status WorkerOcServiceAppendImpl::Reserve(const CreateReqPb &req, const std::str
     return Status::OK();
 }
 
+bool WorkerOcServiceAppendImpl::Reservation::CheckPrimary()
+{
+    const auto &object = **entry;
+    const bool primary = object.stateInfo.IsPrimaryCopy();
+    // Only a demoted first-write placeholder should follow the CreateMeta route.
+    lookupCreateOwner = !primary && object.GetCreateTime() == 0 && !object.stateInfo.IsMigrationUnconfirmed();
+    return primary;
+}
+
 Status WorkerOcServiceAppendImpl::ReserveOnBlock(Reservation &reservation, uint64_t size, Clock::time_point deadline)
 {
     auto &entry = *reservation.entry;
@@ -351,7 +366,7 @@ Status WorkerOcServiceAppendImpl::ReserveOnBlock(Reservation &reservation, uint6
         CHECK_FAIL_RETURN_STATUS(entry.Get() != nullptr, K_NO_SPACE, "Append entry is awaiting initialization");
         auto *state = entry->GetAppendState();
         CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
-        CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_NOT_OWNER, "Append is no longer primary");
+        CHECK_FAIL_RETURN_STATUS(reservation.CheckPrimary(), K_NOT_OWNER, "Append is no longer primary");
         auto block = entry->GetShmUnit();
         rc = state->Reserve(size, deadline, block->GetSize() - metadataSize_, reservation.offset);
         if (rc.IsOk()) {
@@ -375,13 +390,12 @@ Status WorkerOcServiceAppendImpl::ReserveInterval(const std::string &key, uint64
                                                   std::string &target)
 {
     RETURN_IF_NOT_OK_EXCEPT(objectTable_->Get(key, reservation.entry), K_NOT_FOUND);
-    bool queried = false;
+    bool retriedOwnerLookup = false;
     for (auto remaining = RemainingUs(deadline); remaining > 0; remaining = RemainingUs(deadline)) {
         bool inserted = false;
         if (reservation.entry == nullptr) {
-            RETURN_IF_NOT_OK(Locate(key, reservation.entry, target));
+            RETURN_IF_NOT_OK(Locate(key, reservation, target));
             RETURN_OK_IF_TRUE(!target.empty());
-            queried = true;
             if (reservation.entry == nullptr) {
                 // ReserveGetAndLock returns a new entry write-locked and an existing entry unlocked.
                 const auto lockUs = RemainingUs(deadline);
@@ -390,23 +404,26 @@ Status WorkerOcServiceAppendImpl::ReserveInterval(const std::string &key, uint64
                     objectTable_->ReserveGetAndLock(key, reservation.entry, inserted, lockUs, false, false));
             }
         }
+        Status rc;
         if (!inserted) {
-            auto rc = ReserveOnBlock(reservation, size, deadline);
+            rc = ReserveOnBlock(reservation, size, deadline);
+            RETURN_OK_IF_TRUE(rc.IsOk());
             if (rc.GetCode() == K_TRY_AGAIN && rc.GetExtra() == APPEND_FROZEN) {
                 reservation.entry.reset();
-                queried = false;
                 continue;
-            }
-            if (rc.GetCode() == K_NOT_OWNER || rc.GetCode() == K_NOT_FOUND) {
-                CHECK_FAIL_RETURN_STATUS(!queried, K_TRY_AGAIN, "Local Append primary changed during reservation");
-                reservation.entry.reset();
-                continue;
-            }
-            if (rc.GetCode() != K_NO_SPACE && rc.GetExtra() != APPEND_QUOTA_BUSY) {
-                return rc;
             }
         }
-        RETURN_IF_NOT_OK(PrepareCapacity(key, reservation, size, initial, limit, inserted, deadline));
+        if (inserted || rc.GetCode() == K_NO_SPACE || rc.GetExtra() == APPEND_QUOTA_BUSY) {
+            rc = PrepareCapacity(key, reservation, size, initial, limit, inserted, deadline);
+        }
+        if (rc.GetCode() == K_NOT_OWNER || rc.GetCode() == K_NOT_FOUND) {
+            CHECK_FAIL_RETURN_STATUS(!retriedOwnerLookup, K_TRY_AGAIN,
+                                     "Local Append primary changed during reservation");
+            retriedOwnerLookup = true;
+            reservation.entry.reset();
+            continue;
+        }
+        RETURN_IF_NOT_OK(rc);
     }
     RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "Append reservation deadline exceeded");
 }
@@ -480,7 +497,7 @@ Status WorkerOcServiceAppendImpl::PrepareCapacity(const std::string &key, Reserv
         }
         auto *state = entry->GetAppendState();
         CHECK_FAIL_RETURN_STATUS(state != nullptr, K_INVALID, "Append cannot overwrite a Set object");
-        CHECK_FAIL_RETURN_STATUS(entry->stateInfo.IsPrimaryCopy(), K_TRY_AGAIN, "Append primary is retiring");
+        CHECK_FAIL_RETURN_STATUS(reservation.CheckPrimary(), K_NOT_OWNER, "Append primary is retiring");
         RETURN_OK_IF_TRUE(state->IsFrozen());
         wake = std::min(deadline, state->RemoveExpiredReservations());
         RETURN_IF_NOT_OK(state->CheckLimit(size));
@@ -647,7 +664,8 @@ Status WorkerOcServiceAppendImpl::Register(const std::string &key, SafeObjType &
         return rc;
     }
     ObjectMetaPb meta;
-    if (QueryDirectory(key, meta).IsError() || meta.object_key().empty()) {
+    // Query the Master that rejected CreateMeta as the committed owner may still be leaving.
+    if (QueryDirectory(key, meta, conflict ? api : nullptr).IsError() || meta.object_key().empty()) {
         return rc;
     }
     const bool localAppend = meta.is_append() && meta.primary_address() == address_;
