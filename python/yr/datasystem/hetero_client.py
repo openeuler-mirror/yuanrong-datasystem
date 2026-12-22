@@ -288,7 +288,7 @@ class HeteroClient:
         each key and must add up to the stored byte count.
 
         Args:
-            keys(list): Keys in the host. The number of keys cannot exceed 30,000.
+            keys(list): Keys in the host. The number of keys cannot exceed 10,000.
             addrs(list): Two-dimensional destination device-address list. ``addrs[i]`` belongs to ``keys[i]``.
             sizes(list): Two-dimensional buffer-size list corresponding one-to-one with ``addrs``.
             sub_timeout_ms(int): Maximum wait time for each subrequest, in milliseconds.
@@ -391,7 +391,7 @@ class HeteroClient:
         issue a separate call.
 
         Args:
-            keys(list): Keys to store in the host. The number of keys cannot exceed 30,000.
+            keys(list): Keys to store in the host. The number of keys cannot exceed 10,000.
             addrs(list): Two-dimensional source device-address list. ``addrs[i]`` belongs to ``keys[i]``.
             sizes(list): Two-dimensional buffer-size list corresponding one-to-one with ``addrs``.
             set_param(SetParam): The same write options accepted by ``mset_d2h``.

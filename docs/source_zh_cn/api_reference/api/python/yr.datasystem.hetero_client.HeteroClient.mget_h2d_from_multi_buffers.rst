@@ -10,7 +10,7 @@ yr.datasystem.hetero_client.HeteroClient.mget_h2d_from_multi_buffers
     调用方必须保证本次调用中所有 key 的目标地址都属于调用线程当前绑定的设备。SDK 只查询一次当前设备，不逐个校验地址归属。如果目标缓冲区分布在多张卡上，请先按设备分组，再分别绑定对应设备并调用本接口。
 
     参数：
-        - **keys** (list) - host 中的 key 列表，数量不能超过 30000。
+        - **keys** (list) - host 中的 key 列表，数量不能超过 10000。
         - **addrs** (list) - 二维目标 device 地址列表，``addrs[i]`` 对应 ``keys[i]``。
         - **sizes** (list) - 与 ``addrs`` 一一对应的二维内存大小列表，单位为字节。
         - **sub_timeout_ms** (int) - 子请求超时时间，单位为毫秒，默认值为 ``0``。
