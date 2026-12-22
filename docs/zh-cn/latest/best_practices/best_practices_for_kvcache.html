@@ -591,9 +591,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <td><p>16张NPU卡(每张64G显存)</p></td>
 <td><p>运行异构大模型推理的物理硬件，需已配置 RoCE 网络以获得最佳性能</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#id3">vllm-ascend Docker 镜像</a></p></td>
-<td><p>“vllm-ascend:0.18.0rc1”</p></td>
-<td><p>提供包含 vLLM、CANN 等预配置的容器运行环境</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#id4">vLLM Ascend</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">v0.30.0rc2</span></code></p></td>
+<td><p>使用 A3 镜像并在容器内应用 Yuanrong 后端补丁</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="#id3">GLM-5 模型</a></p></td>
 <td><p>-</p></td>
@@ -623,9 +623,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <td><p>8张NPU卡(每张64G显存)</p></td>
 <td><p>运行异构大模型推理的物理硬件，需已配置 RoCE 网络以获得最佳性能</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#id3">vllm-ascend Docker 镜像</a></p></td>
-<td><p>“vllm-ascend:0.18.0rc1”</p></td>
-<td><p>提供包含 vLLM、CANN 等预配置的容器运行环境</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#id4">vLLM Ascend</a></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">v0.30.0rc2</span></code></p></td>
+<td><p>使用 A2 镜像并在两个节点的容器内应用 Yuanrong 后端补丁</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="#id3">GLM-5 模型</a></p></td>
 <td><p>-</p></td>
@@ -653,24 +653,20 @@ modelscope<span class="w"> </span>download<span class="w"> </span>--model<span c
 </pre></div>
 </div>
 <p><strong>2. 下载 Docker 镜像</strong></p>
-<p>本教程使用的 Docker 镜像版本为 ‘vllm-ascend:0.18.0rc1’。</p>
-<blockquote>
-<div><p><strong>版本兼容性说明：</strong>
-请确保vLLM-ascend镜像版本不低于0.18.0rc1。在版本及后续版本中，系统已支持Yuanrong Datasystem作为多级缓存后端。</p>
-</div></blockquote>
+<p>A2 双机和 A3 单机均依赖 vLLM Ascend <code class="docutils literal notranslate"><span class="pre">v0.30.0rc2</span></code>。请按机型选择镜像，启动容器后应用<a class="reference internal" href="#id4">容器补丁</a>。</p>
 <p>如本地尚未下载，可按机器类型执行如下命令：</p>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-2" name="sd-tab-set-1" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-2">
 A2 双机</label><div class="sd-tab-content docutils">
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>quay.io/ascend/vllm-ascend:0.18.0rc1
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>quay.io/ascend/vllm-ascend:v0.30.0rc2
 </pre></div>
 </div>
 </div>
 <input id="sd-tab-item-3" name="sd-tab-set-1" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-3">
 A3 单机</label><div class="sd-tab-content docutils">
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>quay.io/ascend/vllm-ascend:0.18.0rc1-a3
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>quay.io/ascend/vllm-ascend:v0.30.0rc2-a3
 </pre></div>
 </div>
 </div>
@@ -684,7 +680,7 @@ A3 单机</label><div class="sd-tab-content docutils">
 <label class="sd-tab-label" for="sd-tab-item-4">
 A2 双机</label><div class="sd-tab-content docutils">
 <p>在两个节点上分别启动包含 8 张 NPU 卡的 Docker 容器：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">IMAGE</span><span class="o">=</span>quay.io/ascend/vllm-ascend:0.18.0rc1
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">IMAGE</span><span class="o">=</span>quay.io/ascend/vllm-ascend:v0.30.0rc2
 <span class="nb">export</span><span class="w"> </span><span class="nv">NAME</span><span class="o">=</span>vllm-ascend
 
 docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span><span class="se">\</span>
@@ -718,7 +714,7 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 <label class="sd-tab-label" for="sd-tab-item-5">
 A3 单机</label><div class="sd-tab-content docutils">
 <p>启动包含 16 张 NPU 卡的 Docker 容器：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">IMAGE</span><span class="o">=</span>quay.io/ascend/vllm-ascend:0.18.0rc1-a3
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">IMAGE</span><span class="o">=</span>quay.io/ascend/vllm-ascend:v0.30.0rc2-a3
 <span class="nb">export</span><span class="w"> </span><span class="nv">NAME</span><span class="o">=</span>vllm-ascend
 
 docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span><span class="se">\</span>
@@ -758,18 +754,32 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 </div>
 </div>
 </section>
+<section id="id4">
+<h3>容器补丁<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<p>启动 vLLM 前，在每个 vLLM Ascend <code class="docutils literal notranslate"><span class="pre">v0.30.0rc2</span></code> 容器内应用 <a class="reference external" href="https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/patch/v0.30.0rc2/001-yuanrong-backend.patch">001-yuanrong-backend.patch</a>，使 Yuanrong 后端适配支持 <code class="docutils literal notranslate"><span class="pre">DataPlacementPolicy</span></code> 和多缓冲区读写的 openYuanrong Datasystem SDK。</p>
+<p>在宿主机另开终端，进入 <code class="docutils literal notranslate"><span class="pre">yuanrong-datasystem</span></code> 仓库根目录，将补丁复制到上一步启动的容器中。若修改了容器名，请替换命令中的 <code class="docutils literal notranslate"><span class="pre">vllm-ascend</span></code>。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>cp<span class="w"> </span>tests/kvconnector/patch/v0.30.0rc2/001-yuanrong-backend.patch<span class="w"> </span>vllm-ascend:/tmp/
+</pre></div>
+</div>
+<p>回到容器终端，在 vLLM Ascend 源码根目录检查并应用补丁。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">cd</span><span class="w"> </span>/vllm-workspace/vllm-ascend<span class="w"> </span><span class="o">&amp;&amp;</span>
+git<span class="w"> </span>apply<span class="w"> </span>--check<span class="w"> </span>/tmp/001-yuanrong-backend.patch<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>apply<span class="w"> </span>/tmp/001-yuanrong-backend.patch
+</pre></div>
+</div>
+<p>每个新建的容器执行一次。A2 双机部署时，两个节点都要执行上述步骤。若检查失败，请核对镜像版本和补丁是否已应用。如需回退，先停止 vLLM，再在同一目录执行 <code class="docutils literal notranslate"><span class="pre">git</span> <span class="pre">apply</span> <span class="pre">-R</span> <span class="pre">/tmp/001-yuanrong-backend.patch</span></code>，并恢复原有配置。</p>
+</section>
 </section>
 <section id="openyuanrong-datasystem">
 <h2>安装 openYuanrong datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h2>
 <p>根据部署环境的网络情况，选择在线或离线安装方式。</p>
-<section id="id4">
-<h3>在线安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<section id="id5">
+<h3>在线安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>openyuanrong-datasystem
 </pre></div>
 </div>
 </section>
-<section id="id5">
-<h3>离线安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<section id="id6">
+<h3>离线安装<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <p>离线安装请参考<a class="reference external" href="https://pages.openeuler.openatom.cn/openyuanrong/docs/zh-cn/latest/deploy/installation.html">安装指南</a></p>
 <p>验证安装：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;import yr.datasystem; print(&#39;Yuanrong Datasystem 安装成功&#39;)&quot;</span>
@@ -777,8 +787,8 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 </div>
 </section>
 </section>
-<section id="id6">
-<h2>部署openYuanrong datasystem<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<section id="id7">
+<h2>部署openYuanrong datasystem<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <p>本教程为单实例部署方式，Coordinator 和 Datasystem Worker 均在 vLLM-Ascend 容器内启动。</p>
 <section id="yuanrong">
 <h3>启动 Yuanrong 服务<a class="headerlink" href="#yuanrong" title="Link to this heading">¶</a></h3>
@@ -866,6 +876,13 @@ dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </s
 </section>
 <section id="glm-5">
 <h2>部署 GLM-5 模型<a class="headerlink" href="#glm-5" title="Link to this heading">¶</a></h2>
+<p>在每个容器中创建 <code class="docutils literal notranslate"><span class="pre">/workspace/yuanrong.json</span></code>，将 <code class="docutils literal notranslate"><span class="pre">worker_addr</span></code> 设为本节点 Worker 的 <code class="docutils literal notranslate"><span class="pre">--worker_address</span></code>。A2 双机部署时，两个节点分别填写各自的地址。</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;worker_addr&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&lt;您的节点IP&gt;:18481&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;data_placement_policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;PREFERRED_META_OWNER&quot;</span>
+<span class="p">}</span>
+</pre></div>
+</div>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-6" name="sd-tab-set-3" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-6">
@@ -887,7 +904,7 @@ A3 单机部署</label><div class="sd-tab-content docutils">
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 <span class="c1"># Yuanrong Datasystem 配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;&lt;您的节点IP&gt;:18481&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">YR_CONFIG_PATH</span><span class="o">=</span>/workspace/yuanrong.json
 <span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 
@@ -955,7 +972,7 @@ A2 双机部署</label><div class="sd-tab-content docutils">
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 <span class="c1"># Yuanrong Datasystem 配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">YR_CONFIG_PATH</span><span class="o">=</span>/workspace/yuanrong.json
 <span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 
@@ -1021,7 +1038,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 <span class="c1"># Yuanrong Datasystem 配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">YR_CONFIG_PATH</span><span class="o">=</span>/workspace/yuanrong.json
 <span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 
@@ -1064,8 +1081,8 @@ vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL
 </div>
 </div>
 </div>
-<section id="id7">
-<h3>配置参数说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<section id="id8">
+<h3>配置参数说明<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-8" name="sd-tab-set-4" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-8">
@@ -1205,8 +1222,8 @@ A2 双机参数</label><div class="sd-tab-content docutils">
 </div>
 </div>
 </section>
-<section id="id8">
-<h3>环境变量说明<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<section id="id9">
+<h3>环境变量说明<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1252,9 +1269,9 @@ A2 双机参数</label><div class="sd-tab-content docutils">
 <td><p>0</p></td>
 <td><p>Python 哈希种子，确保 KV Cache 键一致性</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">DS_WORKER_ADDR</span></code></p></td>
-<td><p>${HOST_IP}:18481</p></td>
-<td><p>Yuanrong Worker 地址，必须与 dscli 启动参数一致</p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">YR_CONFIG_PATH</span></code></p></td>
+<td><p>/workspace/yuanrong.json</p></td>
+<td><p>Yuanrong 后端配置文件，<code class="docutils literal notranslate"><span class="pre">worker_addr</span></code> 须与本节点 Worker 启动地址一致</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">DS_H2D_MEMCPY_POLICY</span></code></p></td>
 <td><p>direct</p></td>
@@ -1440,17 +1457,17 @@ D2H 返回 OOM，H2D 会回退 Direct。只有 H2D、D2H 都进入 Huge FFTS 时
 Host Buffer，此时不分配内部 Host staging 池，<code class="docutils literal notranslate"><span class="pre">DS_HOST_ACL_SIZE</span></code> 可为 <code class="docutils literal notranslate"><span class="pre">0</span></code>。</p>
 </section>
 </section>
-<section id="id9">
-<h2>功能验证<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
-<p>服务启动后，验证部署是否成功：</p>
 <section id="id10">
-<h3>检查服务状态<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h2>功能验证<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h2>
+<p>服务启动后，验证部署是否成功：</p>
+<section id="id11">
+<h3>检查服务状态<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:1025/health
 </pre></div>
 </div>
 </section>
-<section id="id11">
-<h3>测试推理<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
+<section id="id12">
+<h3>测试推理<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Accept: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-H<span class="w"> </span><span class="s2">&quot;Content-type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="se">\</span>
@@ -1504,8 +1521,8 @@ curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Acc
 </div>
 </section>
 </section>
-<section id="id12">
-<h2>缓存命中率监控<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
+<section id="id13">
+<h2>缓存命中率监控<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h2>
 <section id="vllm">
 <h3>查看 vLLM 日志<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
 <p>日志文件命名格式：<code class="docutils literal notranslate"><span class="pre">glm-5_yuanrong.log</span></code></p>
@@ -1539,8 +1556,8 @@ grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;get
 </pre></div>
 </div>
 </section>
-<section id="id13">
-<h3>缓存命中率指标说明<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
+<section id="id14">
+<h3>缓存命中率指标说明<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1603,10 +1620,10 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 <p>然后通过 Prometheus 抓取 <code class="docutils literal notranslate"><span class="pre">http://localhost:8001/metrics</span></code>。</p>
 </section>
 </section>
-<section id="id14">
-<h2>性能测试<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h2>
 <section id="id15">
-<h3>选项一：快速测试<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
+<h2>性能测试<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
+<section id="id16">
+<h3>选项一：快速测试<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
 <p>使用 vLLM Benchmark 进行快速性能测试：</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>vllm<span class="w"> </span>bench<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--backend<span class="w"> </span>vllm<span class="w"> </span><span class="se">\</span>
@@ -1628,8 +1645,8 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 </pre></div>
 </div>
 </section>
-<section id="id16">
-<h3>选项二：深度测试<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<section id="id17">
+<h3>选项二：深度测试<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
 <p>使用 AISBench 进行深度性能测试：</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>ais_bench<span class="w"> </span>--models<span class="w"> </span>vllm_api_stream_chat<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--datasets<span class="w"> </span>gsm8k_gen_0_shot_cot_str_perf<span class="w"> </span><span class="se">\</span>
@@ -1638,10 +1655,10 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 </div>
 </section>
 </section>
-<section id="id17">
-<h2>故障排除<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
 <section id="id18">
-<h3>常见问题<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
+<h2>故障排除<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h2>
+<section id="id19">
+<h3>常见问题<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
 <ol class="arabic">
 <li><p><strong>Coordinator 连接失败</strong></p>
 <p>确保 Coordinator 正在运行且可访问：</p>
@@ -1703,16 +1720,16 @@ ifconfig
 </li>
 </ol>
 </section>
-<section id="id19">
-<h3>日志查看<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
+<section id="id20">
+<h3>日志查看<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
 <p>查看 vLLM 日志以获取详细错误信息：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>tail<span class="w"> </span>-f<span class="w"> </span>glm-5_yuanrong.log
 </pre></div>
 </div>
 </section>
 </section>
-<section id="id20">
-<h2>参考资料<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h2>
+<section id="id21">
+<h2>参考资料<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p><a class="reference external" href="https://atomgit.com/openeuler/yuanrong-datasystem">Yuanrong Datasystem 代码仓</a></p></li>
 <li><p><a class="reference internal" href="../deployment/dscli.html#id6"><span class="std std-ref">Coordinator 部署指南</span></a></p></li>
@@ -1781,14 +1798,15 @@ ifconfig
 <li><a class="reference internal" href="#id1">背景介绍</a><ul>
 <li><a class="reference internal" href="#id2">部署环境准备</a></li>
 <li><a class="reference internal" href="#id3">获取与运行基础环境</a></li>
+<li><a class="reference internal" href="#id4">容器补丁</a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#openyuanrong-datasystem">安装 openYuanrong datasystem</a><ul>
-<li><a class="reference internal" href="#id4">在线安装</a></li>
-<li><a class="reference internal" href="#id5">离线安装</a></li>
+<li><a class="reference internal" href="#id5">在线安装</a></li>
+<li><a class="reference internal" href="#id6">离线安装</a></li>
 </ul>
 </li>
-<li><a class="reference internal" href="#id6">部署openYuanrong datasystem</a><ul>
+<li><a class="reference internal" href="#id7">部署openYuanrong datasystem</a><ul>
 <li><a class="reference internal" href="#yuanrong">启动 Yuanrong 服务</a><ul>
 <li><a class="reference internal" href="#datasystem-worker">Datasystem Worker 参数说明</a></li>
 </ul>
@@ -1796,37 +1814,37 @@ ifconfig
 </ul>
 </li>
 <li><a class="reference internal" href="#glm-5">部署 GLM-5 模型</a><ul>
-<li><a class="reference internal" href="#id7">配置参数说明</a></li>
-<li><a class="reference internal" href="#id8">环境变量说明</a></li>
+<li><a class="reference internal" href="#id8">配置参数说明</a></li>
+<li><a class="reference internal" href="#id9">环境变量说明</a></li>
 <li><a class="reference internal" href="#d2h-set">D2H Set 并行拷贝配置</a></li>
 <li><a class="reference internal" href="#ffts-staging">FFTS staging 内存与显存预算</a></li>
 </ul>
 </li>
-<li><a class="reference internal" href="#id9">功能验证</a><ul>
-<li><a class="reference internal" href="#id10">检查服务状态</a></li>
-<li><a class="reference internal" href="#id11">测试推理</a></li>
+<li><a class="reference internal" href="#id10">功能验证</a><ul>
+<li><a class="reference internal" href="#id11">检查服务状态</a></li>
+<li><a class="reference internal" href="#id12">测试推理</a></li>
 <li><a class="reference internal" href="#kv-cache">测试 KV Cache 复用</a></li>
 </ul>
 </li>
-<li><a class="reference internal" href="#id12">缓存命中率监控</a><ul>
+<li><a class="reference internal" href="#id13">缓存命中率监控</a><ul>
 <li><a class="reference internal" href="#vllm">查看 vLLM 日志</a></li>
 <li><a class="reference internal" href="#prefix-cache">查看 Prefix Cache 命中率</a></li>
 <li><a class="reference internal" href="#yuanrong-kv-cache">查看 Yuanrong KV Cache 命中率</a></li>
-<li><a class="reference internal" href="#id13">缓存命中率指标说明</a></li>
+<li><a class="reference internal" href="#id14">缓存命中率指标说明</a></li>
 <li><a class="reference internal" href="#prometheus">使用 Prometheus 监控（可选）</a></li>
 </ul>
 </li>
-<li><a class="reference internal" href="#id14">性能测试</a><ul>
-<li><a class="reference internal" href="#id15">选项一：快速测试</a></li>
-<li><a class="reference internal" href="#id16">选项二：深度测试</a></li>
+<li><a class="reference internal" href="#id15">性能测试</a><ul>
+<li><a class="reference internal" href="#id16">选项一：快速测试</a></li>
+<li><a class="reference internal" href="#id17">选项二：深度测试</a></li>
 </ul>
 </li>
-<li><a class="reference internal" href="#id17">故障排除</a><ul>
-<li><a class="reference internal" href="#id18">常见问题</a></li>
-<li><a class="reference internal" href="#id19">日志查看</a></li>
+<li><a class="reference internal" href="#id18">故障排除</a><ul>
+<li><a class="reference internal" href="#id19">常见问题</a></li>
+<li><a class="reference internal" href="#id20">日志查看</a></li>
 </ul>
 </li>
-<li><a class="reference internal" href="#id20">参考资料</a></li>
+<li><a class="reference internal" href="#id21">参考资料</a></li>
 </ul>
 </li>
 </ul>

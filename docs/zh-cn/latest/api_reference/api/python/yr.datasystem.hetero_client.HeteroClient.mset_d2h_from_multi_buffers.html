@@ -575,7 +575,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>调用方必须保证本次调用中所有 key 的源地址都属于调用线程当前绑定的设备。SDK 只查询一次当前设备，不逐个校验地址归属。如果源缓冲区分布在多张卡上，请先按设备分组，再分别绑定对应设备并调用本接口。</p>
 <dl class="simple">
 <dt>参数：</dt><dd><ul class="simple">
-<li><p><strong>keys</strong> (list) - 待写入 host 的 key 列表，数量不能超过 30000。</p></li>
+<li><p><strong>keys</strong> (list) - 待写入 host 的 key 列表，数量不能超过 10000。</p></li>
 <li><p><strong>addrs</strong> (list) - 二维源 device 地址列表，<code class="docutils literal notranslate"><span class="pre">addrs[i]</span></code> 对应 <code class="docutils literal notranslate"><span class="pre">keys[i]</span></code>。</p></li>
 <li><p><strong>sizes</strong> (list) - 与 <code class="docutils literal notranslate"><span class="pre">addrs</span></code> 一一对应的二维内存大小列表，单位为字节。</p></li>
 <li><p><strong>set_param</strong> (<a class="reference internal" href="yr.datasystem.kv_client.SetParam.html#yr.datasystem.kv_client.SetParam" title="yr.datasystem.kv_client.SetParam"><code class="xref py py-class docutils literal notranslate"><span class="pre">yr.datasystem.kv_client.SetParam</span></code></a>) - 写入模式、存在性条件、TTL 和缓存类型，默认使用 <code class="docutils literal notranslate"><span class="pre">SetParam()</span></code>。</p></li>

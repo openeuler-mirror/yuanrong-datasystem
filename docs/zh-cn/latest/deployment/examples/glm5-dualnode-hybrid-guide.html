@@ -577,7 +577,7 @@ KV Pool 后端可以实现高效的 KV Cache 存储和请求间的复用。</p>
 <li><p>环境要求确认</p></li>
 <li><p>准备模型权重</p></li>
 <li><p>拉取镜像与创建容器</p></li>
-<li><p>容器内环境配置（升级依赖 + 打补丁，若vllm-ascend版本&gt;= 0.20则跳过）</p></li>
+<li><p>根据 vLLM Ascend 版本配置容器环境并应用补丁</p></li>
 <li><p>安装 openYuanrong Datasystem</p></li>
 <li><p>启动 openYuanrong Worker</p></li>
 <li><p>启动VLLM推理服务</p></li>
@@ -758,7 +758,7 @@ docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </spa
 </section>
 <section id="id7">
 <h3>容器内环境配置<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
-<p>以下操作均在容器内执行，<strong>若vllm-ascend版本&gt;= 0.20则跳过</strong></p>
+<p>以下依赖和补丁仅适用于本节列出的 <code class="docutils literal notranslate"><span class="pre">0.18.0</span></code> 和 <code class="docutils literal notranslate"><span class="pre">0.18.0rc1</span></code> 版本。若在 A2 或 A3 上使用 vLLM Ascend <code class="docutils literal notranslate"><span class="pre">v0.30.0rc2</span></code>，请改用<a class="reference internal" href="../../best_practices/best_practices_for_kvcache.html#id4"><span class="std std-ref">多级缓存最佳实践中的容器补丁和启动配置</span></a>。</p>
 <section id="transformers">
 <h4>升级 transformers 版本<a class="headerlink" href="#transformers" title="Link to this heading">¶</a></h4>
 <p>GLM-5 模型要求较高版本的 transformers，进入容器后需先升级：</p>

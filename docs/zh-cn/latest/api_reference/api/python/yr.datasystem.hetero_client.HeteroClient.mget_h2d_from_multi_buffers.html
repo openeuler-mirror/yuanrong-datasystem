@@ -574,7 +574,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>调用方必须保证本次调用中所有 key 的目标地址都属于调用线程当前绑定的设备。SDK 只查询一次当前设备，不逐个校验地址归属。如果目标缓冲区分布在多张卡上，请先按设备分组，再分别绑定对应设备并调用本接口。</p>
 <dl class="simple">
 <dt>参数：</dt><dd><ul class="simple">
-<li><p><strong>keys</strong> (list) - host 中的 key 列表，数量不能超过 30000。</p></li>
+<li><p><strong>keys</strong> (list) - host 中的 key 列表，数量不能超过 10000。</p></li>
 <li><p><strong>addrs</strong> (list) - 二维目标 device 地址列表，<code class="docutils literal notranslate"><span class="pre">addrs[i]</span></code> 对应 <code class="docutils literal notranslate"><span class="pre">keys[i]</span></code>。</p></li>
 <li><p><strong>sizes</strong> (list) - 与 <code class="docutils literal notranslate"><span class="pre">addrs</span></code> 一一对应的二维内存大小列表，单位为字节。</p></li>
 <li><p><strong>sub_timeout_ms</strong> (int) - 子请求超时时间，单位为毫秒，默认值为 <code class="docutils literal notranslate"><span class="pre">0</span></code>。</p></li>

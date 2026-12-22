@@ -1273,18 +1273,43 @@ lscpu<span class="w"> </span><span class="p">|</span><span class="w"> </span>gre
 </div></blockquote>
 </section>
 <section id="vllm-ascend">
-<h2>vllm-ascend端到端运行<a class="headerlink" href="#vllm-ascend" title="Link to this heading">¶</a></h2>
-<p>vllm-ascend环境配置和部署请参考<a class="reference external" href="https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/README.md">vllm-ascend + yuanrong connector 调测指南</a>以及<a class="reference external" href="https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/patch/v0.13.0rc1/0001-Implement-yuanrong-backend.patch">[PATCH] Implement yuanrong backend</a>。worker组件的启动和启用RH2D的参数参考本文档中的部署指南。</p>
-<p>vllm-ascend样例命令（调整自<code class="docutils literal notranslate"><span class="pre">[PATCH]</span> <span class="pre">Implement</span> <span class="pre">yuanrong</span> <span class="pre">backend</span></code>内容）：</p>
+<h2>vLLM Ascend 端到端运行<a class="headerlink" href="#vllm-ascend" title="Link to this heading">¶</a></h2>
+<p>本示例依赖 vLLM Ascend <code class="docutils literal notranslate"><span class="pre">v0.30.0rc2</span></code>。请按机型选择镜像。</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>机型</p></th>
+<th class="head"><p>Docker 镜像</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>A2</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">quay.io/ascend/vllm-ascend:v0.30.0rc2</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>A3</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">quay.io/ascend/vllm-ascend:v0.30.0rc2-a3</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>请按<a class="reference internal" href="best_practices_for_kvcache.html#id4"><span class="std std-ref">容器补丁说明</span></a>在每个容器内应用 <code class="docutils literal notranslate"><span class="pre">001-yuanrong-backend.patch</span></code>，并按本文的<a class="reference internal" href="#id6">部署指南</a>启动 Worker。</p>
+<p>在容器内创建 <code class="docutils literal notranslate"><span class="pre">/workspace/yuanrong.json</span></code>，将 <code class="docutils literal notranslate"><span class="pre">worker_addr</span></code> 设为 Worker 的 <code class="docutils literal notranslate"><span class="pre">--worker_address</span></code>。</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;worker_addr&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&lt;Worker IP&gt;:31501&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;data_placement_policy&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;PREFERRED_META_OWNER&quot;</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>启动 vLLM 服务。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">WORKER_IP</span><span class="si">}</span><span class="s2">:31501&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">YR_CONFIG_PATH</span><span class="o">=</span>/workspace/yuanrong.json
 
 python3<span class="w"> </span>-m<span class="w"> </span>vllm.entrypoints.openai.api_server<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--model<span class="w"> </span>/xxxxx/Qwen2.5-7B-Instruct<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--port<span class="w"> </span><span class="m">8100</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--trust-remote-code<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enforce-eager<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--no_enable_prefix_caching<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--no-enable-prefix-caching<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tensor-parallel-size<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--data-parallel-size<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-model-len<span class="w"> </span><span class="m">10000</span><span class="w"> </span><span class="se">\</span>
@@ -1430,7 +1455,7 @@ RegisterHostMemory Failed</label><div class="sd-tab-content docutils">
 </ul>
 </li>
 <li><a class="reference internal" href="#id10">性能测试</a></li>
-<li><a class="reference internal" href="#vllm-ascend">vllm-ascend端到端运行</a></li>
+<li><a class="reference internal" href="#vllm-ascend">vLLM Ascend 端到端运行</a></li>
 <li><a class="reference internal" href="#faq">常见问题FAQ</a></li>
 </ul>
 </li>
