@@ -559,6 +559,42 @@ void KVClientSpillEngineTest::EvictColdKeys(const std::shared_ptr<KVClient> &cli
     }
 }
 
+TEST_F(KVClientSpillEngineTest, LEVEL1_DeleteAfterSpillChecksumMismatch)
+{
+    std::shared_ptr<KVClient> writer;
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, writer, [](ConnectOptions &opts) { opts.enableLocalCache = true; }));
+    std::shared_ptr<KVClient> reader;
+    ASSERT_NO_FATAL_FAILURE(InitRoutedKVClient(0, reader));
+    const std::vector<std::string> keys{ "damaged", "control" };
+    constexpr size_t recordSize = 128 * 1024;
+    for (const auto &key : keys) {
+        const auto data = SpillTestValue(key, recordSize);
+        DS_ASSERT_OK(writer->Set(key, data, SetParam{ .writeMode = WriteMode::NONE_L2_CACHE }));
+    }
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(writer));
+
+    std::string value;
+    DS_ASSERT_OK(reader->Get(keys.back(), value));
+    ASSERT_EQ(value, SpillTestValue(keys.back(), recordSize));
+    std::vector<bool> exists;
+    DS_ASSERT_OK(reader->Exist(keys, exists));
+    ASSERT_EQ(exists, (std::vector<bool>{ true, true }));
+
+    constexpr char checksum[] = "worker.Spill.ChecksumResult";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, checksum, "1*call(4294967295)"));
+    const auto rc = reader->Get(keys.front(), value);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, checksum));
+    ASSERT_EQ(rc.GetCode(), K_IO_ERROR) << rc.ToString();
+    ASSERT_NE(rc.GetMsg().find("Spill object checksum mismatch"), std::string::npos);
+
+    std::vector<std::string> failedKeys;
+    DS_EXPECT_OK(writer->Del(keys, failedKeys));
+    EXPECT_TRUE(failedKeys.empty());
+    DS_ASSERT_OK(reader->Exist(keys, exists));
+    EXPECT_EQ(exists, (std::vector<bool>{ false, false }));
+    DS_EXPECT_OK(writer->Del(keys.front()));
+}
+
 TEST_F(KVClientSpillEngineTest, BatchSpillOomPreservesOnlyDiskCopies)
 {
     if (StrInWorkerLog(0, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {

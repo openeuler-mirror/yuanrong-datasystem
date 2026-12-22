@@ -2398,8 +2398,13 @@ Status SpillFileManager::DeleteFromDisk(const std::string &objectKey, uint64_t &
     }
 
     // Delete object location info.
-    ObjectLocation loc;
-    RETURN_IF_NOT_OK(GetObjectFileLocation(objectKey, loc));
+    auto location = objLocations_.find(objectKey);
+    if (location == objLocations_.end()) {
+        // A failed checksum may have already invalidated and accounted for this record.
+        decSize = 0;
+        return Status::OK();
+    }
+    const auto loc = location->second;
     const auto &filename = loc.path;
     VLOG(1) << FormatString("Id: %d, Delete object [%s], path: %s, offset: %ld, size: %ld, wait lock: %fms", id_,
                             objectKey, filename, loc.offset, loc.size, waitElapsed);
@@ -2415,7 +2420,7 @@ Status SpillFileManager::DeleteFromDisk(const std::string &objectKey, uint64_t &
     auto &fileInfo = fileInfoMap[filename];
     CHECK_FAIL_RETURN_STATUS(fileInfo.objectKeys.erase(objectKey) == 1, StatusCode::K_RUNTIME_ERROR,
                              FormatString("Failed to erase object %s from fileInfoMap", objectKey));
-    (void)objLocations_.erase(objectKey);
+    (void)objLocations_.erase(location);
     const uint64_t physicalSize = loc.physicalSize == 0 ? loc.size : loc.physicalSize;
     fileInfo.AddHole(physicalSize);
     DeleteLargeObj(objectKey, loc, fileInfoMap);

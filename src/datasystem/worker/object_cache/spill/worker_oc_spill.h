@@ -605,7 +605,7 @@ public:
     /**
      * @brief Remove the spilled data from the file.
      * @param[in] objectKey The ID of the object that data to be deleted.
-     * @param[out] decSize The size of the object that to be deleted.
+     * @param[out] decSize Bytes removed, or zero on success if the record was already absent.
      * @param[in] isEviction Whether the deletion is triggered by spill eviction.
      * @return Status of the call.
      */
