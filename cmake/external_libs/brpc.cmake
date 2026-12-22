@@ -1,4 +1,4 @@
-# brpc 1.15.0 - dual-mode RPC (alongside ZMQ)
+# brpc 1.15.0 - the RPC transport
 # Depends on: gflags, leveldb, protobuf, openssl (all provided by this project's third-party tree).
 set(brpc_VERSION 1.15.0)
 if (NOT "$ENV{DS_LOCAL_LIBS_DIR}" STREQUAL "")

@@ -34,9 +34,3 @@
 | layer | type              | protos files                  |
 | ----- | ----------------- |-------------------------------|
 | 0     | utils proto files | rpc_options.proto、utils.proto |
-
-### 1.2.4 Zmq perf proto files
-
-| layer | type              | protos files                                      |
-| ----- |-------------------|---------------------------------------------------|
-| 0     | utils proto files | rpc_options.proto、rpc_option.proto |

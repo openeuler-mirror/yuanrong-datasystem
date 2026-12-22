@@ -55,7 +55,7 @@ Options:
     -T Compiles the code for os pipeline h2d feature in kvclient. The options are on and off. The default value is 'off'.
 
     For communication layer
-    -M Build with URMA framework in addition to ZMQ, choose from on/off, default: off.
+    -M Build with URMA framework, choose from on/off, default: off.
     -D Download UB package that is needed for URMA, choose from on/off. When on, can also provide UB download options, default: off.
        Notes to compile and run with URMA:
        1. The default packages are for EulerOS-V2R10 environment
@@ -94,8 +94,6 @@ Options:
     -u CTest run the testcases in parallel using the given number of jobs, default is 8.
     -t Compiling or running testcases, default off. Choose from: off/build/run/run_except_cpp/run_cases/run_cpp/run_java/run_python/run_example.
        Field 'off' indicates that testcases are not compiled and executed.
-       Field not 'off', The 'tools' directory will be generated under the compilation result path
-             curve_keygen (generate zmq public and private keys) will be generated under the 'tools' directory.
        Field 'build' indicates that testcases are compiled but not run.
        Field 'run' indicates that testcases are compiled and run.
        Field 'run_except_cpp' indicates that testcases are run, except cpp ut.

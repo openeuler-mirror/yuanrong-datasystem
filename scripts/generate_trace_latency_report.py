@@ -13,8 +13,8 @@ Segmentation Model:
     +-- Queue Wait (Worker thread pool queue wait, [Get] Receive elapsed)
     +-- Worker Processing
         +-- Worker->Master QueryMeta
-        |   +-- RPC Network (ZMQ network_residual)
-        |   +-- Master Processing (req_queue + exec + rsp_queue)
+        |   +-- RPC Network (QueryMeta time minus Master Processing; TopN CliQ / Net drill into it)
+        |   +-- Master Processing (req_queue + exec; TopN SrvQ drills into it)
         +-- Remote Get ([Get] Remote done)
         |   +-- RPC Network (Remote done - Remote Pull)
         |   +-- Remote Worker Processing (Remote Pull)
@@ -49,7 +49,7 @@ Log Formats:
                         operation names like DS_KV_CLIENT_GET, DS_KV_CLIENT_SET
     Worker access log:  same pipe format with 'jingpai' field
     Worker info log:    pipe-separated with 'jingpai' field, contains [Get] Done,
-                        Publish done, ZMQ_RPC_FRAMEWORK_SLOW, etc.
+                        Publish done, RPC_FRAMEWORK_SLOW, etc.
 
 Report Sections:
     1. Summary              GET/SET count, avg, P50, P90, P99, P99.99, Max, Min
@@ -135,15 +135,39 @@ _RE_MASTER_DONE = re.compile(r"\[Get\] Master query done.*?cost:\s+([\d.]+)ms")
 _RE_REMOTE_DONE = re.compile(r"\[Get\] Remote done.*?cost:\s+([\d.]+)ms")
 _RE_REMOTE_PULL = re.compile(r"\[Get/RemotePull\] finish.*?cost:\s+([\d.]+)ms")
 _RE_URMA = re.compile(r"\[URMA_ELAPSED_TOTAL\].*?cost:\s*([\d.]+)ms")
-_RE_ZMQ = re.compile(
-    r"\[ZMQ_RPC_FRAMEWORK_SLOW\].*?e2e_us=(\d+)\s+"
-    r"client_req_framework_us=(\d+)\s+remote_processing_us=(\d+)\s+"
-    r"client_rsp_framework_us=(\d+)\s+"
-    r"server_req_queue_us=(\d+)\s+server_exec_us=(\d+)\s+"
-    r"server_rsp_queue_us=(\d+)\s+network_residual_us=(\d+)"
+# A request's worker log holds one slow line per RPC the worker itself issues: calls to the master and pulls from
+# remote workers. Only the metadata call to the master says how long the master took.
+_MASTER_META_RPCS = ("MasterOCService.QueryMeta", "MasterOCService.CreateMeta")
+# The BRPC slow log names the RPC right after the trace id and carries neither client_rsp_framework_us nor
+# server_rsp_queue_us; the retired ZMQ log named no RPC but logged both fields.
+_RE_RPC_SLOW = re.compile(
+    r"\[(?P<transport>ZMQ|BRPC)_RPC_FRAMEWORK_SLOW\](?: trace_id=\S+ method=(?P<method>\S+))?"
+    r".*?e2e_us=\d+\s+client_req_framework_us=(?P<client_req_fw>\d+)\s+remote_processing_us=\d+\s+"
+    r"(?:client_rsp_framework_us=\d+\s+)?"
+    r"server_req_queue_us=(?P<sreqq>\d+)\s+server_exec_us=(?P<sexec>\d+)\s+"
+    r"(?:server_rsp_queue_us=(?P<srspq>\d+)\s+)?"
+    r"network_residual_us=(?P<netres>\d+)"
 )
 _RE_GET_RECV = re.compile(r"\[Get\] Receive.*?elapsed:\s+([\d.]+)ms")
 _RE_RPC_TIMEOUT = re.compile(r"RPC timeout\.\s+time elapsed\s+(\d+)")
+
+
+def _extract_rpc_slow(msg):
+    """Return what one slow-log line says about the worker-to-master metadata RPC, in microseconds, or None."""
+    m = _RE_RPC_SLOW.search(msg)
+    if not m:
+        return None
+    if m["transport"] == "BRPC" and not (m["method"] or "").endswith(_MASTER_META_RPCS):
+        return None
+    req_queue_us, exec_us = int(m["sreqq"]), int(m["sexec"])
+    if not (req_queue_us or exec_us):
+        return None  # a call that never reached a handler carries no server timing
+    return {
+        "master_proc_us": req_queue_us + exec_us + int(m["srspq"] or 0),
+        "rpc_client_req_fw": int(m["client_req_fw"]),
+        "rpc_sreqq": req_queue_us,
+        "rpc_netres": int(m["netres"]),
+    }
 
 
 def _extract(entries):
@@ -180,17 +204,9 @@ def _extract(entries):
         m = _RE_URMA.search(msg)
         if m:
             s.setdefault("urma", []).append(float(m.group(1)))
-        m = _RE_ZMQ.search(msg)
-        if m:
-            s["zmq_e2e"] = int(m.group(1))
-            s["zmq_client_req_fw"] = int(m.group(2))
-            s["zmq_remote_proc"] = int(m.group(3))
-            s["zmq_client_rsp_fw"] = int(m.group(4))
-            s["zmq_sreqq"] = int(m.group(5))
-            s["zmq_sexec"] = int(m.group(6))
-            s["zmq_srspq"] = int(m.group(7))
-            s["zmq_netres"] = int(m.group(8))
-            s["master_proc_us"] = int(m.group(5)) + int(m.group(6)) + int(m.group(7))
+        slow = _extract_rpc_slow(msg)
+        if slow:
+            s.update(slow)
         m = _RE_GET_RECV.search(msg)
         if m:
             s.setdefault("get_recv_elapsed", []).append(float(m.group(1)))
@@ -487,14 +503,9 @@ def _fill_get(t, seg, er):
     rd2 = seg.get("rdone_max") or 0
     t["other_worker_ms"] = round(max(wc - qm - rd2 - qw, 0), 3) if wc else None
 
-    t["zmq_e2e_us"] = seg.get("zmq_e2e")
-    t["zmq_sreqq_us"] = seg.get("zmq_sreqq")
-    t["zmq_sexec_us"] = seg.get("zmq_sexec")
-    t["zmq_netres_us"] = seg.get("zmq_netres")
-
-    crfw = seg.get("zmq_client_req_fw")
-    sreqq = seg.get("zmq_sreqq")
-    netres = seg.get("zmq_netres")
+    crfw = seg.get("rpc_client_req_fw")
+    sreqq = seg.get("rpc_sreqq")
+    netres = seg.get("rpc_netres")
     t["client_queuing_ms"] = round(crfw / 1000, 3) if crfw else None
     t["server_queue_wait_ms"] = round(sreqq / 1000, 3) if sreqq else None
     t["network_ms"] = round(netres / 1000, 3) if netres else None
@@ -514,12 +525,9 @@ def _fill_set(t, seg, er):
     cm = t.get("create_meta_ms") or 0
     t["other_publish_ms"] = round(max(pc - cm, 0), 3) if pc else None
 
-    t["zmq_e2e_us"] = seg.get("zmq_e2e")
-    t["zmq_sexec_us"] = seg.get("zmq_sexec")
-
-    crfw = seg.get("zmq_client_req_fw")
-    sreqq = seg.get("zmq_sreqq")
-    netres = seg.get("zmq_netres")
+    crfw = seg.get("rpc_client_req_fw")
+    sreqq = seg.get("rpc_sreqq")
+    netres = seg.get("rpc_netres")
     t["client_queuing_ms"] = round(crfw / 1000, 3) if crfw else None
     t["server_queue_wait_ms"] = round(sreqq / 1000, 3) if sreqq else None
     t["network_ms"] = round(netres / 1000, 3) if netres else None
@@ -710,17 +718,6 @@ def generate_report(sdk_path, worker_path, output_path, since=None, until=None, 
     g_st = [t["sdk_status"] for t in gets]
     g_crpc = [t.get("req_delay_ms") or 0 for t in gets]
     g_rsp = [t.get("rsp_delay_ms") or 0 for t in gets]
-    # Req Delay decomposition: ZMQ ticks when available, else raw req_delay
-    # When ZMQ data exists: req_delay=0, show 3 sub-bars; otherwise: show raw req_delay
-    g_cliq = [t.get("client_queuing_ms") or 0 for t in gets]
-    g_net = [t.get("network_ms") or 0 for t in gets]
-    g_sqw = [t.get("server_queue_wait_ms") or 0 for t in gets]
-    g_has_zmq = [t.get("client_queuing_ms") is not None for t in gets]
-    # Adjust: when ZMQ data exists, zero out the raw req_delay to avoid double-counting
-    g_crpc_adj = [
-        0 if t.get("client_queuing_ms") is not None else (t.get("req_delay_ms") or 0)
-        for t in gets
-    ]
     g_qw = [t.get("queue_wait_ms") or 0 for t in gets]
     g_qmn = [
         t.get("query_meta_net_ms") if t.get("query_meta_net_ms") is not None else 0
@@ -747,14 +744,6 @@ def generate_report(sdk_path, worker_path, output_path, since=None, until=None, 
     s_st = [t["sdk_status"] for t in sets]
     s_crpc = [t.get("req_delay_ms") or 0 for t in sets]
     s_rsp = [t.get("rsp_delay_ms") or 0 for t in sets]
-    s_cliq = [t.get("client_queuing_ms") or 0 for t in sets]
-    s_net = [t.get("network_ms") or 0 for t in sets]
-    s_sqw = [t.get("server_queue_wait_ms") or 0 for t in sets]
-    s_has_zmq = [t.get("client_queuing_ms") is not None for t in sets]
-    s_crpc_adj = [
-        0 if t.get("client_queuing_ms") is not None else (t.get("req_delay_ms") or 0)
-        for t in sets
-    ]
     s_cr = [t.get("create_ms") or 0 for t in sets]
     s_cmn = [
         t.get("create_meta_net_ms") if t.get("create_meta_net_ms") is not None else 0
@@ -768,14 +757,14 @@ def generate_report(sdk_path, worker_path, output_path, since=None, until=None, 
     # -- Segmentation summary --
     g_segs = [s for s in [
         _seg_stat("Request Delay (SDK→Worker)", gets, "req_delay_ms"),
-        _seg_stat("  Client Queuing (SDK ZMQ框架)", gets, "client_queuing_ms"),
-        _seg_stat("  Network (网络传输残差)", gets, "network_ms"),
-        _seg_stat("  Server Queue Wait (Worker线程池排队)", gets, "server_queue_wait_ms"),
         _seg_stat("Response Delay (Worker→SDK)", gets, "rsp_delay_ms"),
         _seg_stat("Queue Wait (线程池排队)", gets, "queue_wait_ms"),
         _seg_stat("QueryMeta: RPC网络", gets, "query_meta_net_ms"),
         _seg_stat("QueryMeta: Master处理", gets, "master_proc_ms"),
         _seg_stat("QueryMeta: 总计", gets, "query_meta_ms"),
+        _seg_stat("  其中 Worker侧RPC客户端框架", gets, "client_queuing_ms"),
+        _seg_stat("  其中 网络传输残差", gets, "network_ms"),
+        _seg_stat("  其中 Master请求排队", gets, "server_queue_wait_ms"),
         _seg_stat("Remote Get: RPC网络", gets, "remote_rpc_net_ms"),
         _seg_stat("Remote Get: 远端Worker自身", gets, "remote_self_ms"),
         _seg_stat("Remote Get: URMA Write", gets, "urma_ms"),
@@ -784,14 +773,14 @@ def generate_report(sdk_path, worker_path, output_path, since=None, until=None, 
     ] if s]
     s_segs = [s for s in [
         _seg_stat("Request Delay (SDK→Worker)", sets, "req_delay_ms"),
-        _seg_stat("  Client Queuing (SDK ZMQ框架)", sets, "client_queuing_ms"),
-        _seg_stat("  Network (网络传输残差)", sets, "network_ms"),
-        _seg_stat("  Server Queue Wait (Worker线程池排队)", sets, "server_queue_wait_ms"),
         _seg_stat("Response Delay (Worker→SDK)", sets, "rsp_delay_ms"),
         _seg_stat("Worker Create (本地OC)", sets, "create_ms"),
         _seg_stat("CreateMeta: RPC网络", sets, "create_meta_net_ms"),
         _seg_stat("CreateMeta: Master处理", sets, "master_proc_ms"),
         _seg_stat("CreateMeta: 总计", sets, "create_meta_ms"),
+        _seg_stat("  其中 Worker侧RPC客户端框架", sets, "client_queuing_ms"),
+        _seg_stat("  其中 网络传输残差", sets, "network_ms"),
+        _seg_stat("  其中 Master请求排队", sets, "server_queue_wait_ms"),
         _seg_stat("Other Publish", sets, "other_publish_ms"),
     ] if s]
 
@@ -804,11 +793,9 @@ def generate_report(sdk_path, worker_path, output_path, since=None, until=None, 
     _write_html(output_path, {
         "get_st": get_st, "set_st": set_st, "top_n": top_n,
         "g_lbl": json.dumps(g_lbl), "g_sdk": json.dumps(g_sdk),
-        "g_st": json.dumps(g_st), "g_crpc": json.dumps(g_crpc_adj),
+        "g_st": json.dumps(g_st), "g_crpc": json.dumps(g_crpc),
         "g_rsp": json.dumps(g_rsp),
         "g_qw": json.dumps(g_qw),
-        "g_cliq": json.dumps(g_cliq), "g_net": json.dumps(g_net),
-        "g_sqw": json.dumps(g_sqw), "g_has_zmq": json.dumps(g_has_zmq),
         "g_qmn": json.dumps(g_qmn), "g_mp": json.dumps(g_mp),
         "g_rn": json.dumps(g_rn), "g_rs": json.dumps(g_rs),
         "g_ur": json.dumps(g_ur), "g_oth": json.dumps(g_oth),
@@ -816,10 +803,8 @@ def generate_report(sdk_path, worker_path, output_path, since=None, until=None, 
         "g_p50": json.dumps(g_p50), "g_p99": json.dumps(g_p99),
         "g_rm": json.dumps(g_rm),
         "s_lbl": json.dumps(s_lbl), "s_sdk": json.dumps(s_sdk),
-        "s_st": json.dumps(s_st), "s_crpc": json.dumps(s_crpc_adj),
+        "s_st": json.dumps(s_st), "s_crpc": json.dumps(s_crpc),
         "s_rsp": json.dumps(s_rsp),
-        "s_cliq": json.dumps(s_cliq), "s_net": json.dumps(s_net),
-        "s_sqw": json.dumps(s_sqw), "s_has_zmq": json.dumps(s_has_zmq),
         "s_cr": json.dumps(s_cr), "s_cmn": json.dumps(s_cmn),
         "s_mp": json.dumps(s_mp), "s_opub": json.dumps(s_opub),
         "s_opub_tip": json.dumps(s_opub_tip, ensure_ascii=False),
@@ -864,14 +849,12 @@ def _write_html(path, D):
         is_get = "GET" in t.get("sdk_op", "")
         req_d = f'{t["req_delay_ms"]}' if t.get("req_delay_ms") is not None else "-"
         rsp_d = f'{t["rsp_delay_ms"]}' if t.get("rsp_delay_ms") is not None else "-"
-        # Req Delay decomposition columns
-        cq = t.get("client_queuing_ms")
-        nt = t.get("network_ms")
-        sq = t.get("server_queue_wait_ms")
-        if cq is not None:
-            rq_cols = f'<td class="n">{cq:.2f}</td><td class="n">{nt:.2f}</td><td class="n">{sq:.2f}</td>'
-        else:
-            rq_cols = '<td class="n">-</td><td class="n">-</td><td class="n">-</td>'
+        # CliQ / Net / SrvQ: breakdown of the worker-to-master metadata RPC. A part measured as 0 arrives as
+        # None, so each cell is rendered on its own.
+        meta_rpc_cols = "".join(
+            f'<td class="n">{value:.2f}</td>' if value is not None else '<td class="n">-</td>'
+            for value in (t.get("client_queuing_ms"), t.get("network_ms"), t.get("server_queue_wait_ms"))
+        )
 
         if is_get:
             qw_val = t.get("queue_wait_ms")
@@ -922,7 +905,7 @@ def _write_html(path, D):
             f'<td class="tid" title="{_E(t["sdk"]["trace_id"])}">{_E(t["sdk"]["trace_id"][:16])}...</td>'
             f'<td>{t["sdk_ts"].strftime("%H:%M:%S.%f")[:11]}</td>'
             f'<td class="nb">{t["sdk_ms"]:.3f}</td>'
-            f'<td class="n">{req_d}</td>{rq_cols}<td class="n">{rsp_d}</td>{seg_cols}{retry_cell}<td>{tag}</td></tr>'
+            f'<td class="n">{req_d}</td>{meta_rpc_cols}<td class="n">{rsp_d}</td>{seg_cols}{retry_cell}<td>{tag}</td></tr>'
         )
 
     # -- Section diagnostic guides (collapsible help panels) --
@@ -983,13 +966,13 @@ def _write_html(path, D):
 <h4>各阶段含义</h4>
 <table>
 <tr><th>阶段</th><th>含义</th><th>正常</th><th>需关注</th></tr>
-<tr><td><b>Req Delay</b></td><td>SDK 发出 &rarr; Worker 开始处理 (无 ZMQ 明细时的整体值)</td><td class="good">&lt; 1ms(本地) &lt; 3ms(跨节点)</td><td class="warn">&gt; 5ms: 线程池饱和或网络延迟</td></tr>
-<tr><td><b>Client Queuing</b></td><td>SDK ZMQ 框架开销: 序列化+发送队列+Stub发送 (client_req_framework_us)</td><td class="good">&lt; 0.1ms</td><td class="warn">&gt; 1ms: SDK 发送队列积压 (ZMQ HWM 水位)</td></tr>
-<tr><td><b>Network</b></td><td>网络传输残差: ZMQ socket 发送 &rarr; Worker proxy 收到 (network_residual_us)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: 网络拥塞或跨子网</td></tr>
-<tr><td><b>Server Queue Wait</b></td><td>Worker 线程池排队: proxy 收到 &rarr; 线程取出 (server_req_queue_us)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Worker 线程池饱和</td></tr>
+<tr><td><b>Req Delay</b></td><td>SDK 发出 &rarr; Worker 开始处理</td><td class="good">&lt; 1ms(本地) &lt; 3ms(跨节点)</td><td class="warn">&gt; 5ms: 线程池饱和或网络延迟</td></tr>
 <tr><td><b>Queue Wait</b></td><td>Worker 接收请求 &rarr; 线程池开始执行的排队等待</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: 线程池严重积压</td></tr>
 <tr><td><b>QMeta Net</b></td><td>Worker&rarr;Master QueryMeta RPC 网络耗时 (= query_meta_ms - master_proc_ms)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: 见下方详细诊断</td></tr>
-<tr><td><b>Master Proc</b></td><td>Master 处理 QueryMeta 耗时 (req_queue+exec+rsp_queue)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 3ms: Master 瓶颈 (锁竞争/内存压力)</td></tr>
+<tr><td><b>Master Proc</b></td><td>Master 处理 QueryMeta 耗时 (req_queue + exec)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 3ms: Master 瓶颈 (锁竞争/内存压力)</td></tr>
+<tr><td><b>CliQ</b> (TopN 表)</td><td>QueryMeta RPC 中 Worker 侧的 RPC 客户端框架耗时 (client_req_framework_us), 已含在 QMeta Net 内</td><td class="good">&lt; 0.1ms</td><td class="warn">&gt; 1ms: Worker 侧 RPC 客户端框架开销大</td></tr>
+<tr><td><b>Net</b> (TopN 表)</td><td>QueryMeta RPC 的网络传输残差, 即 RPC 往返扣除 Master 处理后的残余 (network_residual_us), 已含在 QMeta Net 内</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Worker 与 Master 之间网络拥塞或跨子网</td></tr>
+<tr><td><b>SrvQ</b> (TopN 表)</td><td>Master 请求排队: Master 的 brpc 服务端收到请求 &rarr; handler 开始执行 (server_req_queue_us), 已含在 Master Proc 内</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Master brpc 线程池饱和</td></tr>
 <tr><td><b>Remote Net</b></td><td>Worker&rarr;远端 Worker 获取数据的 RPC 网络</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 3ms: 跨节点网络问题</td></tr>
 <tr><td><b>Remote Self</b></td><td>远端 Worker 本地处理 (不含 URMA)</td><td class="good">&lt; 3ms</td><td class="warn">&gt; 10ms: 远端负载高 / OC Miss</td></tr>
 <tr><td><b>URMA</b></td><td>URMA 远程写耗时 (RDMA/UB)</td><td class="good">&lt; 2ms</td><td class="warn">&gt; 5ms: RDMA/UB 链路异常</td></tr>
@@ -1007,18 +990,18 @@ def _write_html(path, D):
 <li><span class="tag">N 次 attempt</span> 单个 SDK 请求触发了多次 Worker attempt (重试导致)</li>
 </ul>
 <h4>QMeta Net 详细诊断 (Worker&rarr;Master QueryMeta 网络耗时)</h4>
-<p style="color:#666;font-size:11px">QMeta Net = query_meta_ms (Worker发出RPC&rarr;收到响应的总时间) - master_proc_ms (Master端 ZMQ处理: 排队+执行+响应排队)</p>
+<p style="color:#666;font-size:11px">QMeta Net = query_meta_ms (Worker发出RPC&rarr;收到响应的总时间) - master_proc_ms (Master端 RPC处理: 排队+执行)</p>
 <table>
 <tr><th>模式</th><th>query_meta_ms</th><th>master_proc_ms</th><th>QMeta Net</th><th>根因</th></tr>
 <tr><td>网络延迟高</td><td class="n">5-15ms</td><td class="n">&lt; 1ms</td><td class="n">&asymp; query_meta_ms</td><td>Worker 和 Master 跨机/跨AZ部署, 网络 RTT 高</td></tr>
-<tr><td>无 ZMQ SLOW 日志</td><td class="n">5-15ms</td><td class="n">null</td><td class="n">= query_meta_ms</td><td><span class="er">master_proc_ms 未采集</span>, QMeta Net 被高估为全部值</td></tr>
+<tr><td>无 RPC SLOW 日志</td><td class="n">5-15ms</td><td class="n">null</td><td class="n">= query_meta_ms</td><td><span class="er">master_proc_ms 未采集</span>, QMeta Net 被高估为全部值</td></tr>
 <tr><td>Master 锁竞争</td><td class="n">5-10ms</td><td class="n">3-8ms</td><td class="n">正常</td><td>metaTableMutex_ 写锁阻塞读 (Publish 占写锁)</td></tr>
 <tr><td>重试放大</td><td class="n">20ms+</td><td class="n">&lt; 1ms</td><td class="n">20ms+</td><td>QueryMeta RPC 失败后 RetryOnErrorRepent 重试, 耗时叠加</td></tr>
 <tr><td>大 payload</td><td class="n">10-30ms</td><td class="n">5-20ms</td><td class="n">小</td><td>单次 QueryMeta 查询大量 key, protobuf 序列化耗时</td></tr>
 </table>
 <h5>定位步骤</h5>
 <ol>
-<li><b>确认 master_proc_ms 是否有值</b>: Summary 表或 TopN 表中看 Master Proc 列 &mdash; 空值/0 表示无 ZMQ_RPC_FRAMEWORK_SLOW 日志, QMeta Net 被高估</li>
+<li><b>确认 master_proc_ms 是否有值</b>: Summary 表或 TopN 表中看 Master Proc 列 &mdash; 空值/0 表示无 RPC_FRAMEWORK_SLOW 日志, QMeta Net 被高估</li>
 <li><b>查 Master 日志锁竞争</b>: <code>grep "QueryMeta get lock" &lt;master_log&gt; | grep -v "0 ms"</code> 非零值表示 metaTableMutex_ 竞争, 根因通常是并发 Publish 持写锁</li>
 <li><b>查重试</b>: TopN 表异常信息列出现 <span class="tag">QueryMeta失败xN</span> 表示有重试, 检查 Master 日志中的 K_TRY_AGAIN 错误</li>
 <li><b>查网络 RTT</b>: <code>ping -c 10 &lt;master_ip&gt;</code> 同机房应 &lt; 0.5ms, &gt; 2ms 则跨子网/跨 AZ</li>
@@ -1035,7 +1018,7 @@ def _write_html(path, D):
 <ul>
 <li>Req Delay + Rsp Delay 同时高 &rarr; <b>网络问题</b> (检查 RDMA/UB 链路质量)</li>
 <li>仅 Req Delay 高 &rarr; <b>Worker 线程池饱和</b> (检查 resource report 的线程池利用率)</li>
-<li>QMeta Net 高 + Master Proc 低 &rarr; <b>网络延迟或 ZMQ 日志缺失</b> (见上方 QMeta Net 详细诊断)</li>
+<li>QMeta Net 高 + Master Proc 低 &rarr; <b>网络延迟或 RPC 日志缺失</b> (见上方 QMeta Net 详细诊断)</li>
 <li>QMeta Net 高 + Master Proc 高 &rarr; <b>Master 锁竞争</b> (grep "QueryMeta get lock" 检查非零值)</li>
 <li>Master Proc 高 + QMeta Net 低 &rarr; <b>Master 处理瓶颈</b> (检查锁等待和 Master 内存)</li>
 <li>Remote Self 高 &rarr; <b>远端 Worker 负载高</b> (检查远端 Worker 资源指标)</li>
@@ -1087,13 +1070,13 @@ def _write_html(path, D):
 <h4>各阶段含义</h4>
 <table>
 <tr><th>阶段</th><th>含义</th><th>正常</th><th>需关注</th></tr>
-<tr><td><b>Req Delay</b></td><td>SDK 发出 &rarr; Worker 开始处理 (无 ZMQ 明细时的整体值)</td><td class="good">&lt; 1ms(本地) &lt; 3ms(跨节点)</td><td class="warn">&gt; 5ms: 线程池饱和或网络延迟</td></tr>
-<tr><td><b>Client Queuing</b></td><td>SDK ZMQ 框架开销 (client_req_framework_us)</td><td class="good">&lt; 0.1ms</td><td class="warn">&gt; 1ms: SDK 发送队列积压</td></tr>
-<tr><td><b>Network</b></td><td>网络传输残差 (network_residual_us)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: 网络拥塞或跨子网</td></tr>
-<tr><td><b>Server Queue Wait</b></td><td>Worker 线程池排队 (server_req_queue_us)</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Worker 线程池饱和</td></tr>
+<tr><td><b>Req Delay</b></td><td>SDK 发出 &rarr; Worker 开始处理</td><td class="good">&lt; 1ms(本地) &lt; 3ms(跨节点)</td><td class="warn">&gt; 5ms: 线程池饱和或网络延迟</td></tr>
 <tr><td><b>Worker Create</b></td><td>Worker 在本地 Object Cache 中创建对象</td><td class="good">&lt; 0.1ms</td><td class="warn">&gt; 1ms: OC 写入慢 (内存不足/锁竞争)</td></tr>
 <tr><td><b>CMeta Net</b></td><td>Worker&rarr;Master CreateMeta RPC 网络耗时 (= create_meta_ms - master_proc_ms)</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 3ms: 参见 GET 的 QMeta Net 诊断方法</td></tr>
 <tr><td><b>Master Proc</b></td><td>Master 处理 CreateMeta 耗时 (含 metaTableMutex_ 锁等待)</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 5ms: Master 瓶颈 (锁竞争/元数据处理慢)</td></tr>
+<tr><td><b>CliQ</b> (TopN 表)</td><td>CreateMeta RPC 中 Worker 侧的 RPC 客户端框架耗时 (client_req_framework_us), 已含在 CMeta Net 内</td><td class="good">&lt; 0.1ms</td><td class="warn">&gt; 1ms: Worker 侧 RPC 客户端框架开销大</td></tr>
+<tr><td><b>Net</b> (TopN 表)</td><td>CreateMeta RPC 的网络传输残差 (network_residual_us), 已含在 CMeta Net 内</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Worker 与 Master 之间网络拥塞或跨子网</td></tr>
+<tr><td><b>SrvQ</b> (TopN 表)</td><td>Master 请求排队: Master 的 brpc 服务端收到请求 &rarr; handler 开始执行 (server_req_queue_us), 已含在 Master Proc 内</td><td class="good">&lt; 0.5ms</td><td class="warn">&gt; 2ms: Master brpc 线程池饱和</td></tr>
 <tr><td><b>Other Publish</b></td><td>Publish 中除 CreateMeta 外的时间: 重试/失败/多次 attempt</td><td class="good">&lt; 1ms</td><td class="warn">&gt; 5ms: Publish 失败重试 (hover 看详情)</td></tr>
 <tr><td><b>Rsp Delay</b></td><td>残差 = SDK 总时间 - Req Delay - Worker 处理时间, 可能含 SDK 等待 Publish 确认</td><td class="good">&lt; 2ms</td><td class="warn">&gt; 5ms: SDK 超时或 Publish 等待</td></tr>
 </table>
@@ -1106,7 +1089,7 @@ def _write_html(path, D):
 <h4>SET 瓶颈定位</h4>
 <ul>
 <li>Create 高 &rarr; <b>Worker 本地 OC 问题</b> (检查内存 / resource report)</li>
-<li>CMeta Net 高 + Master Proc 低 &rarr; <b>网络延迟或 ZMQ 日志缺失</b> (诊断方法同 GET QMeta Net)</li>
+<li>CMeta Net 高 + Master Proc 低 &rarr; <b>网络延迟或 RPC 日志缺失</b> (诊断方法同 GET QMeta Net)</li>
 <li>CMeta Net 高 + Master Proc 高 &rarr; <b>Master 锁竞争</b> (CreateMeta 写 metaTableMutex_ 占写锁)</li>
 <li>Master Proc 高 + CMeta Net 低 &rarr; <b>Master 处理瓶颈</b> (检查锁等待和 Master 内存)</li>
 <li>Other Publish 高 &rarr; <b>Publish 失败重试</b> (hover 看详情)</li>
@@ -1134,10 +1117,10 @@ def _write_html(path, D):
 <tr><th>列</th><th>含义</th></tr>
 <tr><td><b>TraceId</b></td><td>前 16 位, hover 显示完整 ID, 可用于 grep 日志</td></tr>
 <tr><td><b>SDK ms</b></td><td>SDK 端总延迟 (降序, 最慢的排最前)</td></tr>
-<tr><td><b>Req/Rsp Delay</b></td><td>请求/响应 RPC 延迟 (无 ZMQ 数据时显示整体值)</td></tr>
-<tr><td><b>CliQ / Net / SrvQ</b></td><td>Req Delay 的三段拆解 (仅当有 ZMQ_RPC_FRAMEWORK_SLOW 日志时显示):<br><b>CliQ</b>=Client Queuing (SDK ZMQ框架排队)<br><b>Net</b>=Network (网络传输残差)<br><b>SrvQ</b>=Server Queue Wait (Worker线程池排队)<br>无数据时显示 <code>-</code></td></tr>
-<tr><td><b>QMeta Net</b></td><td>QueryMeta RPC 网络耗时 (若无 ZMQ 明细则显示 QueryMeta 总耗时)</td></tr>
-<tr><td><b>Master Proc</b></td><td>Master 处理耗时 (含 req_queue + exec + rsp_queue)</td></tr>
+<tr><td><b>Req/Rsp Delay</b></td><td>SDK 发出 &rarr; Worker 开始处理 / Worker 完成 &rarr; SDK 收到响应</td></tr>
+<tr><td><b>CliQ / Net / SrvQ</b></td><td>Worker&rarr;Master 元数据 RPC (GET 为 QueryMeta, SET 为 CreateMeta) 的三段耗时, 仅当该 RPC 留下 RPC_FRAMEWORK_SLOW 日志时显示:<br><b>CliQ</b>=Worker 侧 RPC 客户端框架耗时 (client_req_framework_us)<br><b>Net</b>=网络传输残差 (network_residual_us)<br><b>SrvQ</b>=Master 请求排队 (server_req_queue_us)<br>三者分别含在 QMeta Net / CMeta Net 与 Master Proc 之内, 不单独堆叠; 无数据时显示 <code>-</code></td></tr>
+<tr><td><b>QMeta Net</b></td><td>QueryMeta RPC 耗时扣除 Master 处理后的部分 (无慢日志时显示 QueryMeta 总耗时)</td></tr>
+<tr><td><b>Master Proc</b></td><td>Master 处理耗时 (含 req_queue + exec)</td></tr>
 <tr><td><b>Remote Net/Self/URMA</b></td><td>GET 远程获取的三个子阶段</td></tr>
 <tr><td><b>Other (含详情)</b></td><td>无法归入以上阶段的时间, hover 看子项 (重试/失败/清理)</td></tr>
 <tr><td><b>异常信息</b></td><td>重试/失败/错误的关键事件汇总</td></tr>
@@ -1223,8 +1206,8 @@ SDK Total (端到端)
 +-- Queue Wait (Worker线程池排队等待, [Get] Receive elapsed)
 +-- Worker Processing
     +-- Worker->Master QueryMeta
-    |   +-- RPC Network (ZMQ network_residual)
-    |   +-- <b>Master Processing</b> (req_queue + exec + rsp_queue)
+    |   +-- RPC Network (QueryMeta time minus Master Processing; TopN CliQ / Net drill into it)
+    |   +-- <b>Master Processing</b> (req_queue + exec; TopN SrvQ drills into it)
     +-- Remote Get (Worker->远端Worker获取数据)
     |   +-- RPC Network (Remote done - Remote Pull)
     |   +-- Remote Worker Processing
@@ -1256,10 +1239,7 @@ SDK Total
 <h2>3. GET Segmentation (Per Request)</h2>
 {_G3}
 <div class="lg">
-<i style="background:#fc8452"></i>Req Delay (无ZMQ明细时整体)
-<i style="background:#ffe0b2"></i>Client Queuing (SDK框架)
-<i style="background:#80cbc4"></i>Network (网络传输)
-<i style="background:#ff8a65"></i>Server Queue Wait (Worker线程池)
+<i style="background:#fc8452"></i>Req Delay (SDK→Worker)
 <i style="background:#9b59b6"></i>Rsp Delay (Worker→SDK)
 <i style="background:#fac858"></i>Queue Wait (线程池排队)
 <i style="background:#73c0de"></i>QueryMeta: Network
@@ -1284,10 +1264,7 @@ SDK Total
 <h2>6. SET Segmentation (Per Request)</h2>
 {_G6}
 <div class="lg">
-<i style="background:#fc8452"></i>Req Delay (无ZMQ明细时整体)
-<i style="background:#ffe0b2"></i>Client Queuing (SDK框架)
-<i style="background:#80cbc4"></i>Network (网络传输)
-<i style="background:#ff8a65"></i>Server Queue Wait (Worker线程池)
+<i style="background:#fc8452"></i>Req Delay (SDK→Worker)
 <i style="background:#9b59b6"></i>Rsp Delay (Worker→SDK)
 <i style="background:#fac858"></i>Worker Create
 <i style="background:#73c0de"></i>CreateMeta: Network
@@ -1339,15 +1316,12 @@ c2.setOption({{
     }}}});
     return h;
   }}}},
-  legend:{{data:['Req Delay','Client Queuing','Network','Server Queue','Rsp Delay','Queue Wait','QMeta Net','Master Proc','Remote Net','Remote Self','URMA','Other'],top:0}},
+  legend:{{data:['Req Delay','Rsp Delay','Queue Wait','QMeta Net','Master Proc','Remote Net','Remote Self','URMA','Other'],top:0}},
   grid:{{left:58,right:12,bottom:50,top:32}},dataZoom:[{{type:'slider'}}],
   xAxis:{{type:'category',data:{D['g_lbl']},axisLabel:{{rotate:45,fontSize:9}}}},
   yAxis:{{type:'value',name:'ms',scale:true,min:0}},
   series:[
     {{name:'Req Delay',type:'bar',stack:'s',data:{D['g_crpc']},itemStyle:{{color:'#fc8452'}},barMaxWidth:8}},
-    {{name:'Client Queuing',type:'bar',stack:'s',data:{D['g_cliq']},itemStyle:{{color:'#ffe0b2'}},barMaxWidth:8}},
-    {{name:'Network',type:'bar',stack:'s',data:{D['g_net']},itemStyle:{{color:'#80cbc4'}},barMaxWidth:8}},
-    {{name:'Server Queue',type:'bar',stack:'s',data:{D['g_sqw']},itemStyle:{{color:'#ff8a65'}},barMaxWidth:8}},
     {{name:'Rsp Delay',type:'bar',stack:'s',data:{D['g_rsp']},itemStyle:{{color:'#9b59b6'}},barMaxWidth:8}},
     {{name:'Queue Wait',type:'bar',stack:'s',data:{D['g_qw']},itemStyle:{{color:'#fac858'}},barMaxWidth:8}},
     {{name:'QMeta Net',type:'bar',stack:'s',data:{D['g_qmn']},itemStyle:{{color:'#73c0de'}},barMaxWidth:8}},
@@ -1381,15 +1355,12 @@ c4.setOption({{
     }}}});
     return h;
   }}}},
-  legend:{{data:['Req Delay','Client Queuing','Network','Server Queue','Rsp Delay','Create','CMeta Net','Master Proc','Other Pub'],top:0}},
+  legend:{{data:['Req Delay','Rsp Delay','Create','CMeta Net','Master Proc','Other Pub'],top:0}},
   grid:{{left:58,right:12,bottom:50,top:32}},dataZoom:[{{type:'slider'}}],
   xAxis:{{type:'category',data:{D['s_lbl']},axisLabel:{{rotate:45,fontSize:9}}}},
   yAxis:{{type:'value',name:'ms',scale:true,min:0}},
   series:[
     {{name:'Req Delay',type:'bar',stack:'s',data:{D['s_crpc']},itemStyle:{{color:'#fc8452'}},barMaxWidth:10}},
-    {{name:'Client Queuing',type:'bar',stack:'s',data:{D['s_cliq']},itemStyle:{{color:'#ffe0b2'}},barMaxWidth:10}},
-    {{name:'Network',type:'bar',stack:'s',data:{D['s_net']},itemStyle:{{color:'#80cbc4'}},barMaxWidth:10}},
-    {{name:'Server Queue',type:'bar',stack:'s',data:{D['s_sqw']},itemStyle:{{color:'#ff8a65'}},barMaxWidth:10}},
     {{name:'Rsp Delay',type:'bar',stack:'s',data:{D['s_rsp']},itemStyle:{{color:'#9b59b6'}},barMaxWidth:10}},
     {{name:'Create',type:'bar',stack:'s',data:{D['s_cr']},itemStyle:{{color:'#fac858'}},barMaxWidth:10}},
     {{name:'CMeta Net',type:'bar',stack:'s',data:{D['s_cmn']},itemStyle:{{color:'#73c0de'}},barMaxWidth:10}},
