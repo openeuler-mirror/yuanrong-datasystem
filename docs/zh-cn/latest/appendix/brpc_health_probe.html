@@ -565,14 +565,14 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="brpc">
-<span id="brpc-健康探针与诊断接口"></span><h1>brpc 健康探针与诊断接口<a class="headerlink" href="#brpc" title="Link to this heading">¶</a></h1>
+<h1>brpc 健康探针与诊断接口<a class="headerlink" href="#brpc" title="Link to this heading">¶</a></h1>
 <p>brpc 是唯一的 RPC 传输方式。brpc server 内置一组 HTTP 服务，可用于线上诊断与可选的 K8s 探针。<strong>内置服务默认关闭</strong>（由 <code class="docutils literal notranslate"><span class="pre">FLAGS_brpc_enable_builtin_services</span></code> 控制，见下文注意事项）；开启后无需额外组件即可用于诊断与探针。</p>
 <section id="id1">
-<span id="端口说明"></span><h2>端口说明<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>端口说明<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>brpc server 监听 worker 的对外端口（与业务 RPC 同端口，brpc 内置 HTTP 服务复用该端口）。下文示例用 <code class="docutils literal notranslate"><span class="pre">31501</span></code>，实际填 <code class="docutils literal notranslate"><span class="pre">worker_address</span></code> 中的端口；单机默认常为 <code class="docutils literal notranslate"><span class="pre">127.0.0.1:31501</span></code>，跨机部署用各节点 <code class="docutils literal notranslate"><span class="pre">worker_address</span></code> 的真实 IP:Port。</p>
 </section>
 <section id="k8s">
-<span id="k8s-探针"></span><h2>K8s 探针<a class="headerlink" href="#k8s" title="Link to this heading">¶</a></h2>
+<h2>K8s 探针<a class="headerlink" href="#k8s" title="Link to this heading">¶</a></h2>
 <blockquote>
 <div><p>本仓默认 K8s 部署使用 <code class="docutils literal notranslate"><span class="pre">exec</span></code> 文件检查探针（不依赖 brpc 内置服务，见注意事项）。下文 <code class="docutils literal notranslate"><span class="pre">httpGet</span></code> 方式为<strong>可选</strong>方案，仅当设 <code class="docutils literal notranslate"><span class="pre">FLAGS_brpc_enable_builtin_services=true</span></code> 开启内置服务时可用。</p>
 </div></blockquote>
@@ -607,7 +607,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id2">
-<span id="诊断接口速查"></span><h2>诊断接口速查<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>诊断接口速查<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -658,7 +658,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id3">
-<span id="常用诊断命令"></span><h2>常用诊断命令<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>常用诊断命令<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 快速体检（worker 本机）</span>
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/health
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/status<span class="w"> </span><span class="p">|</span><span class="w"> </span>head
@@ -667,13 +667,13 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/sta
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/vars<span class="w"> </span><span class="p">|</span><span class="w"> </span>less
 
 <span class="c1"># 按需查看进程 jemalloc 指标</span>
-curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">'http://127.0.0.1:31501/vars/anon_jemalloc_*?console=1'</span>
+curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">&#39;http://127.0.0.1:31501/vars/anon_jemalloc_*?console=1&#39;</span>
 
 <span class="c1"># Prometheus 抓取（注意是 /prometheus_metrics，不是 /vars）</span>
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/prometheus_metrics
 
 <span class="c1"># 抓 30s CPU profile（需安装 go tool pprof 或用 pprof-cpu.pb.gz 离线分析）</span>
-curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">'http://127.0.0.1:31501/pprof/profile?seconds=30'</span><span class="w"> </span>-o<span class="w"> </span>cpu.pb.gz
+curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">&#39;http://127.0.0.1:31501/pprof/profile?seconds=30&#39;</span><span class="w"> </span>-o<span class="w"> </span>cpu.pb.gz
 
 <span class="c1"># 查看所有 bthread 栈（卡死时最有用）</span>
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/bthreads<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-50
@@ -681,7 +681,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:31501/bth
 </div>
 </section>
 <section id="id4">
-<span id="注意事项"></span><h2>注意事项<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>注意事项<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p><strong>brpc 内置服务默认关闭</strong>，保持无 HTTP 管理端点的安全基线。<code class="docutils literal notranslate"><span class="pre">/flags</span></code> 可 POST 翻转任意 gflag，<code class="docutils literal notranslate"><span class="pre">/pprof/heap</span></code> 可 dump 内存，默认关闭可防止经业务 RPC 端口越权操作。</p></li>
 <li><p>由 gflag <code class="docutils literal notranslate"><span class="pre">FLAGS_brpc_enable_builtin_services</span></code> 控制（默认 <code class="docutils literal notranslate"><span class="pre">false</span></code>）。仅在受信网络调试时设为 <code class="docutils literal notranslate"><span class="pre">true</span></code> 开启 <code class="docutils literal notranslate"><span class="pre">/flags</span></code>、<code class="docutils literal notranslate"><span class="pre">/pprof</span></code>、<code class="docutils literal notranslate"><span class="pre">/vars</span></code> 等诊断接口，无需改代码重新编译。</p></li>

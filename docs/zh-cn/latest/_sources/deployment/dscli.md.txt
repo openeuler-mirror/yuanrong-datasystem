@@ -917,6 +917,10 @@ dscli query route \
 }
 ```
 
+当目标集群未就绪时，`query cluster` 和 `query route` 在 `error` 中提示当前 Leader 是否有该集群的 Worker 注册记录。
+没有注册记录也可能是集群名有误，或换主后 Worker 尚未重新注册。旧版 Coordinator 未提供注册情况时，只提示可能的原因。
+两种情况均保留 `Not ready` 和退出码 1。
+
 查询不会猜测或输出部分节点、部分路由。只有 `status=OK` 且退出码为 0 的结果可用于自动化。
 
 ### dscli delete

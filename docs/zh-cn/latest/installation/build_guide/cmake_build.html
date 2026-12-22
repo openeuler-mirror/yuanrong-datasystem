@@ -565,9 +565,9 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="cmake">
-<span id="基于cmake自定义编译"></span><h1>基于Cmake自定义编译<a class="headerlink" href="#cmake" title="Link to this heading">¶</a></h1>
+<h1>基于Cmake自定义编译<a class="headerlink" href="#cmake" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="编译环境准备"></span><h2>编译环境准备<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>编译环境准备<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -637,7 +637,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </table>
 </div>
 <section id="openyuanrong">
-<span id="方式1使用openyuanrong提供的编译镜像"></span><h3>方式1：使用openYuanrong提供的编译镜像<a class="headerlink" href="#openyuanrong" title="Link to this heading">¶</a></h3>
+<h3>方式1：使用openYuanrong提供的编译镜像<a class="headerlink" href="#openyuanrong" title="Link to this heading">¶</a></h3>
 <p>如果需要快速安装，可以使用构建好的编译镜像，镜像地址：swr.cn-southwest-2.myhuaweicloud.com/openyuanrong/datasystem-compile:<version></p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -663,9 +663,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="id2">
-<span id="方式2自定义准备环境"></span><h3>方式2：自定义准备环境<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
+<h3>方式2：自定义准备环境<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
 <section id="python">
-<span id="安装-python"></span><h4>安装 Python<a class="headerlink" href="#python" title="Link to this heading">¶</a></h4>
+<h4>安装 Python<a class="headerlink" href="#python" title="Link to this heading">¶</a></h4>
 <details>
 <summary>Python安装步骤（点我展开）</summary>
 <p><a class="reference external" href="https://www.python.org/">Python</a>可通过Conda进行安装。</p>
@@ -692,7 +692,7 @@ conda<span class="w"> </span>activate<span class="w"> </span>py311
 </details>
 </section>
 <section id="wheelsetuptools">
-<span id="安装wheel和setuptools"></span><h4>安装wheel和setuptools<a class="headerlink" href="#wheelsetuptools" title="Link to this heading">¶</a></h4>
+<h4>安装wheel和setuptools<a class="headerlink" href="#wheelsetuptools" title="Link to this heading">¶</a></h4>
 <p>在安装完成Python后，使用以下命令安装。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>wheel
 pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>setuptools
@@ -700,7 +700,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
 </div>
 </section>
 <section id="id3">
-<span id="安装编译依赖库"></span><h4>安装编译依赖库<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h4>
+<h4>安装编译依赖库<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h4>
 <p>使用以下命令安装。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sudo<span class="w"> </span>yum<span class="w"> </span>install<span class="w"> </span>gcc<span class="w"> </span>gcc-c++<span class="w"> </span>git<span class="w"> </span>patch<span class="w"> </span>make<span class="w"> </span>libtool<span class="w"> </span>cmake<span class="w"> </span>-y
 </pre></div>
@@ -708,14 +708,14 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
 </section>
 </section>
 <section id="cann">
-<span id="安装-cann非必须"></span><h3>安装 CANN（非必须）<a class="headerlink" href="#cann" title="Link to this heading">¶</a></h3>
+<h3>安装 CANN（非必须）<a class="headerlink" href="#cann" title="Link to this heading">¶</a></h3>
 <blockquote>
 <div><p>如无需运行/编译异构对象特性，可跳过 CANN 安装步骤</p>
 </div></blockquote>
 <details>
 <summary>CANN安装步骤（点我展开）</summary>
 <p>CANN的安装依赖Python环境，请确保您在开始安装CANN之前环境中的Python已经就绪。</p>
-<p>在<a class="reference external" href="https://www.hiascend.com/developer/download/community/result?module=cann&amp;cann=8.2.RC1">Ascend官网</a>下载CANN run包，安装 run 包：</p>
+<p>在<a class="reference external" href="https://www.hiascend.com/developer/download/community/result?module=cann&amp;amp;cann=8.2.RC1">Ascend官网</a>下载CANN run包，安装 run 包：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>chmod<span class="w"> </span>+x<span class="w"> </span>./Ascend-cann-toolkit_&lt;version&gt;_linux-&lt;arch&gt;.run
 ./Ascend-cann-toolkit_&lt;version&gt;_linux-&lt;arch&gt;.run<span class="w"> </span>--install<span class="w"> </span>--quiet
 </pre></div>
@@ -749,7 +749,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
 </details>
 </section>
 <section id="rdma-core">
-<span id="安装-rdma-core非必须"></span><h3>安装 rdma-core（非必须）<a class="headerlink" href="#rdma-core" title="Link to this heading">¶</a></h3>
+<h3>安装 rdma-core（非必须）<a class="headerlink" href="#rdma-core" title="Link to this heading">¶</a></h3>
 <blockquote>
 <div><p>如无需运行/编译RDMA特性，可跳过 rdma-core 安装步骤</p>
 </div></blockquote>
@@ -774,15 +774,15 @@ lrwxrwxrwx.<span class="w"> </span><span class="m">1</span><span class="w"> </sp
 </section>
 </section>
 <section id="id4">
-<span id="源码编译安装"></span><h2>源码编译安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>源码编译安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <section id="id5">
-<span id="下载源码"></span><h3>下载源码<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>下载源码<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://gitcode.com/openeuler/yuanrong-datasystem.git
 </pre></div>
 </div>
 </section>
 <section id="id6">
-<span id="编译"></span><h3>编译<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
+<h3>编译<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <p>默认构建会生成主 wheel。请先在仓库根目录安装打包依赖，确保 <code class="docutils literal notranslate"><span class="pre">auditwheel</span></code> 和 <code class="docutils literal notranslate"><span class="pre">patchelf</span></code> 可从 PATH 调用。
 使用 <code class="docutils literal notranslate"><span class="pre">-P</span></code> 指定其他 Python 时，该解释器也需要安装 <code class="docutils literal notranslate"><span class="pre">packaging</span></code>。无需 Python 包时可用 <code class="docutils literal notranslate"><span class="pre">-P</span> <span class="pre">off</span></code> 跳过。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python3<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>scripts/requirements-wheel.txt
@@ -813,7 +813,7 @@ bash<span class="w"> </span>build.sh<span class="w"> </span>-X<span class="w"> <
 <p>该开关同时控制 C++、Python、Java、Go 的 Stream 接口。直接使用 CMake 时传入
 <code class="docutils literal notranslate"><span class="pre">-DBUILD_STREAM_CACHE=ON/OFF</span></code>；复用曾开启的构建目录时，关闭必须显式传入 <code class="docutils literal notranslate"><span class="pre">OFF</span></code>。</p>
 <p>Python 源码调试或测试使用构建生成的完整包（自定义构建目录时替换 <code class="docutils literal notranslate"><span class="pre">build</span></code>）：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">PYTHONPATH</span><span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/build/generated</span><span class="si">${</span><span class="nv">PYTHONPATH</span><span class="p">:+:</span><span class="nv">$PYTHONPATH</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import yr.datasystem'</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">PYTHONPATH</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/build/generated</span><span class="si">${</span><span class="nv">PYTHONPATH</span><span class="p">:+:</span><span class="nv">$PYTHONPATH</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">&#39;import yr.datasystem&#39;</span>
 </pre></div>
 </div>
 <p>如需编译异构对象带昇腾的特性，需要在开始编译前需要初始化Ascend相关的环境变量，非 root 用户执行：</p>
@@ -842,14 +842,14 @@ bash<span class="w"> </span>build.sh<span class="w"> </span>-X<span class="w"> <
 </div>
 </section>
 <section id="id7">
-<span id="安装"></span><h3>安装<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>安装<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>output/openyuanrong_datasystem-*.whl
 </pre></div>
 </div>
 </section>
 </section>
 <section id="host-kvclient">
-<span id="从源码嵌入-host-kvclient"></span><h2>从源码嵌入 Host KVClient<a class="headerlink" href="#host-kvclient" title="Link to this heading">¶</a></h2>
+<h2>从源码嵌入 Host KVClient<a class="headerlink" href="#host-kvclient" title="Link to this heading">¶</a></h2>
 <p>父工程将 DataSystem 固定为 Git 子模块，编译 bridge 时链接 <code class="docutils literal notranslate"><span class="pre">Datasystem::client_static</span></code>。</p>
 <div class="highlight-cmake notranslate"><div class="highlight"><pre><span></span><span class="nb">cmake_minimum_required</span><span class="p">(</span><span class="s">VERSION</span><span class="w"> </span><span class="s">3.20</span><span class="p">)</span>
 <span class="nb">project</span><span class="p">(</span><span class="s">Host</span><span class="w"> </span><span class="s">LANGUAGES</span><span class="w"> </span><span class="s">CXX</span><span class="p">)</span>

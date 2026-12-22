@@ -565,14 +565,14 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="cann">
-<span id="cann-运行时依赖隔离概要设计"></span><h1>CANN 运行时依赖隔离概要设计<a class="headerlink" href="#cann" title="Link to this heading">¶</a></h1>
+<h1>CANN 运行时依赖隔离概要设计<a class="headerlink" href="#cann" title="Link to this heading">¶</a></h1>
 <blockquote>
 <div><p>版本 v0.1，2026-08-06。基于 master <code class="docutils literal notranslate"><span class="pre">6b23deca</span></code> 设计。
 本文面向 Issue #971，描述 Datasystem 核心产物与可选 CANN HIXL/HCCS 能力之间的依赖隔离。</p>
 </div></blockquote>
 <hr class="docutils" />
 <section id="id1">
-<span id="术语表"></span><h2>术语表<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>术语表<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -613,20 +613,20 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 <hr class="docutils" />
 <section id="id2">
-<span id="1-背景现状"></span><h2>1. 背景（现状）<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>1. 背景（现状）<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <section id="id3">
-<span id="11-当前构建与依赖拓扑"></span><h3>1.1 当前构建与依赖拓扑<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>1.1 当前构建与依赖拓扑<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    FS["函数系统等下游"] --&gt; LDS["libdatasystem.so"]
-    SDK["Datasystem SDK"] --&gt; LDS
-    Worker["Worker 主体共享库"] --&gt; WOC["worker_object_cache"]
-    LDS --&gt; CR["common_rdma 静态目标"]
+    FS[&quot;函数系统等下游&quot;] --&gt; LDS[&quot;libdatasystem.so&quot;]
+    SDK[&quot;Datasystem SDK&quot;] --&gt; LDS
+    Worker[&quot;Worker 主体共享库&quot;] --&gt; WOC[&quot;worker_object_cache&quot;]
+    LDS --&gt; CR[&quot;common_rdma 静态目标&quot;]
     WOC --&gt; CR
-    FA["FindAscend"] --&gt; HL["ASCEND_HIXL_LIBRARIES"]
+    FA[&quot;FindAscend&quot;] --&gt; HL[&quot;ASCEND_HIXL_LIBRARIES&quot;]
     HL --&gt; CR
-    CR --&gt; ACL["libascendcl.so"]
-    CR --&gt; HIXL["libcann_hixl.so"]
-    CR --&gt; META["libmetadef.so"]
+    CR --&gt; ACL[&quot;libascendcl.so&quot;]
+    CR --&gt; HIXL[&quot;libcann_hixl.so&quot;]
+    CR --&gt; META[&quot;libmetadef.so&quot;]
 </pre></div>
 </div>
 <p>CMake 在检测到 HIXL 头文件、<code class="docutils literal notranslate"><span class="pre">libcann_hixl.so</span></code> 和 <code class="docutils literal notranslate"><span class="pre">libmetadef.so</span></code> 后，将三项 CANN 库合并为
@@ -661,13 +661,13 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="hixl">
-<span id="12-hixl-实现与主体代码的耦合现状"></span><h3>1.2 HIXL 实现与主体代码的耦合现状<a class="headerlink" href="#hixl" title="Link to this heading">¶</a></h3>
+<h3>1.2 HIXL 实现与主体代码的耦合现状<a class="headerlink" href="#hixl" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart TB
-    HT["HixlTransport"] --&gt; Header["HIXL 头文件"]
-    HT --&gt; Engine["hixl::Hixl"]
-    HT --&gt; Handle["hixl::MemHandle"]
-    HT --&gt; Options["hixl::AscendString"]
-    HT --&gt; Desc["hixl::TransferOpDesc"]
+    HT[&quot;HixlTransport&quot;] --&gt; Header[&quot;HIXL 头文件&quot;]
+    HT --&gt; Engine[&quot;hixl::Hixl&quot;]
+    HT --&gt; Handle[&quot;hixl::MemHandle&quot;]
+    HT --&gt; Options[&quot;hixl::AscendString&quot;]
+    HT --&gt; Desc[&quot;hixl::TransferOpDesc&quot;]
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">hixl_transport.h</span></code> 直接包含 HIXL 头文件，并在主体类成员中保存 <code class="docutils literal notranslate"><span class="pre">hixl::Hixl</span></code> 和
@@ -701,7 +701,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id4">
-<span id="13-下游加载现状"></span><h3>1.3 下游加载现状<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>1.3 下游加载现状<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant App as 下游应用
     participant Linker as 动态加载器
@@ -727,7 +727,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <code class="docutils literal notranslate"><span class="pre">src/datasystem/common/rdma/CMakeLists.txt:96-98</span></code>。</p>
 </section>
 <section id="remote-h2d">
-<span id="14-remote-h2d-生命周期现状"></span><h3>1.4 Remote H2D 生命周期现状<a class="headerlink" href="#remote-h2d" title="Link to this heading">¶</a></h3>
+<h3>1.4 Remote H2D 生命周期现状<a class="headerlink" href="#remote-h2d" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Caller as Remote H2D 调用方
     participant Manager as RemoteH2DManager
@@ -752,12 +752,12 @@ document.addEventListener('DOMContentLoaded', function() {
 <code class="docutils literal notranslate"><span class="pre">src/datasystem/common/rdma/npu/remote_h2d_manager.cpp:848-866</span></code>。</p>
 </section>
 <section id="id5">
-<span id="15-已有可选厂商能力加载现状"></span><h3>1.5 已有可选厂商能力加载现状<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>1.5 已有可选厂商能力加载现状<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    Main["主体代码 common_acl_device"] --&gt; DL["dlopen 与 dlsym"]
-    DL --&gt; Verify["大小与 SHA256 校验"]
-    Verify --&gt; Plugin["libacl_plugin.so"]
-    Plugin --&gt; Vendor["AscendCL 与 HCCL"]
+    Main[&quot;主体代码 common_acl_device&quot;] --&gt; DL[&quot;dlopen 与 dlsym&quot;]
+    DL --&gt; Verify[&quot;大小与 SHA256 校验&quot;]
+    Verify --&gt; Plugin[&quot;libacl_plugin.so&quot;]
+    Plugin --&gt; Vendor[&quot;AscendCL 与 HCCL&quot;]
 </pre></div>
 </div>
 <p>ACL 模块已经将厂商实现保留在 <code class="docutils literal notranslate"><span class="pre">libacl_plugin.so</span></code>：主体 <code class="docutils literal notranslate"><span class="pre">common_acl_device</span></code> 只链接 <code class="docutils literal notranslate"><span class="pre">common_util</span></code> 与
@@ -772,14 +772,14 @@ document.addEventListener('DOMContentLoaded', function() {
 <code class="docutils literal notranslate"><span class="pre">src/datasystem/common/device/ascend/CMakeLists.txt:1-20</span></code>。</p>
 </section>
 <section id="id6">
-<span id="16-构建与分发现状"></span><h3>1.6 构建与分发现状<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
+<h3>1.6 构建与分发现状<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart TB
-    CMake["CMake"] --&gt; Core["核心产物"]
-    Bazel["Bazel"] --&gt; Core
-    Core --&gt; SDK1["旧 C++ SDK"]
-    Core --&gt; SDK2["新 C++ SDK"]
-    Core --&gt; Service["Service"]
-    Core --&gt; Python["Python wheel"]
+    CMake[&quot;CMake&quot;] --&gt; Core[&quot;核心产物&quot;]
+    Bazel[&quot;Bazel&quot;] --&gt; Core
+    Core --&gt; SDK1[&quot;旧 C++ SDK&quot;]
+    Core --&gt; SDK2[&quot;新 C++ SDK&quot;]
+    Core --&gt; Service[&quot;Service&quot;]
+    Core --&gt; Python[&quot;Python wheel&quot;]
 </pre></div>
 </div>
 <p>CMake 与 Bazel 都把 HIXL 源码、编译定义和厂商链接依赖放入主体依赖图。打包侧已经把 ACL 插件安装到
@@ -793,7 +793,7 @@ HIXL 独立动态产物对应的目标、完整性文件和跨分发形态清单
 <code class="docutils literal notranslate"><span class="pre">build.sh:360-375</span></code>。</p>
 </section>
 <section id="id7">
-<span id="17-现状总结"></span><h3>1.7 现状总结<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>1.7 现状总结<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -836,11 +836,11 @@ HIXL 独立动态产物对应的目标、完整性文件和跨分发形态清单
 </section>
 <hr class="docutils" />
 <section id="id8">
-<span id="2-目标"></span><h2>2. 目标<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h2>
+<h2>2. 目标<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h2>
 <p>本章只定义使用者能够感知和验证的结果。依赖拆分方式、动态加载协议及构建目标组织属于实现约束，将在
 §4 中说明。</p>
 <section id="id9">
-<span id="21-目标一览"></span><h3>2.1 目标一览<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
+<h3>2.1 目标一览<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -871,15 +871,15 @@ HIXL 独立动态产物对应的目标、完整性文件和跨分发形态清单
 </div>
 </section>
 <section id="cann-npu-u1">
-<span id="22-无-cann-环境使用非-npu-核心能力u1"></span><h3>2.2 无 CANN 环境使用非 NPU 核心能力（U1）<a class="headerlink" href="#cann-npu-u1" title="Link to this heading">¶</a></h3>
+<h3>2.2 无 CANN 环境使用非 NPU 核心能力（U1）<a class="headerlink" href="#cann-npu-u1" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    subgraph Now["现状"]
-        NApp["非 NPU 下游"] --&gt; NDS["核心产物"]
-        NDS --&gt; NCANN["必须提供 CANN"]
+    subgraph Now[&quot;现状&quot;]
+        NApp[&quot;非 NPU 下游&quot;] --&gt; NDS[&quot;核心产物&quot;]
+        NDS --&gt; NCANN[&quot;必须提供 CANN&quot;]
     end
-    subgraph Target["目标"]
-        TApp["非 NPU 下游"] --&gt; TDS["核心产物可链接可加载"]
-        TCANN["无 CANN"] ~~~ TDS
+    subgraph Target[&quot;目标&quot;]
+        TApp[&quot;非 NPU 下游&quot;] --&gt; TDS[&quot;核心产物可链接可加载&quot;]
+        TCANN[&quot;无 CANN&quot;] ~~~ TDS
     end
     Now ~~~ Target
 </pre></div>
@@ -892,12 +892,12 @@ HIXL 独立动态产物对应的目标、完整性文件和跨分发形态清单
 </ul>
 </section>
 <section id="hccs-u2">
-<span id="23-hccs-可用性与故障可诊断u2"></span><h3>2.3 HCCS 可用性与故障可诊断（U2）<a class="headerlink" href="#hccs-u2" title="Link to this heading">¶</a></h3>
+<h3>2.3 HCCS 可用性与故障可诊断（U2）<a class="headerlink" href="#hccs-u2" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    User["HCCS 使用者"] --&gt; Check{"运行环境"}
-    Check --&gt;|依赖齐全| Ready["HCCS 正常初始化"]
-    Check --&gt;|依赖缺失| Error["返回明确错误"]
-    Check --&gt;|产物不匹配| Mismatch["拒绝初始化并说明原因"]
+    User[&quot;HCCS 使用者&quot;] --&gt; Check{&quot;运行环境&quot;}
+    Check --&gt;|依赖齐全| Ready[&quot;HCCS 正常初始化&quot;]
+    Check --&gt;|依赖缺失| Error[&quot;返回明确错误&quot;]
+    Check --&gt;|产物不匹配| Mismatch[&quot;拒绝初始化并说明原因&quot;]
 </pre></div>
 </div>
 <ul class="simple">
@@ -908,13 +908,13 @@ HIXL 独立动态产物对应的目标、完整性文件和跨分发形态清单
 </ul>
 </section>
 <section id="hccs-u3">
-<span id="24-hccs-功能与性能稳定u3"></span><h3>2.4 HCCS 功能与性能稳定（U3）<a class="headerlink" href="#hccs-u3" title="Link to this heading">¶</a></h3>
+<h3>2.4 HCCS 功能与性能稳定（U3）<a class="headerlink" href="#hccs-u3" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    subgraph Before["改造前基线"]
-        B1["连接与注册"] --&gt; B2["批量传输"] --&gt; B3["清理与重建"]
+    subgraph Before[&quot;改造前基线&quot;]
+        B1[&quot;连接与注册&quot;] --&gt; B2[&quot;批量传输&quot;] --&gt; B3[&quot;清理与重建&quot;]
     end
-    subgraph After["改造后目标"]
-        A1["相同行为"] --&gt; A2["时延吞吐稳定"] --&gt; A3["资源完整释放"]
+    subgraph After[&quot;改造后目标&quot;]
+        A1[&quot;相同行为&quot;] --&gt; A2[&quot;时延吞吐稳定&quot;] --&gt; A3[&quot;资源完整释放&quot;]
     end
     Before ~~~ After
 </pre></div>
@@ -927,7 +927,7 @@ fork 后重建语义保持不变，公共 SDK 接口不发生不兼容变化。<
 </ul>
 </section>
 <section id="id10">
-<span id="25-关键约束非用户目标"></span><h3>2.5 关键约束（非用户目标）<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h3>2.5 关键约束（非用户目标）<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">-X</span> <span class="pre">on</span></code> 的 NPU 构建机仍需提供 CANN SDK、头文件和链接库；本设计只改变核心产物的下游链接及运行时
 依赖语义。</p></li>
@@ -941,12 +941,12 @@ fork 后重建语义保持不变，公共 SDK 接口不发生不兼容变化。<
 </section>
 <hr class="docutils" />
 <section id="usecase">
-<span id="3-用户-usecase"></span><h2>3. 用户 UseCase<a class="headerlink" href="#usecase" title="Link to this heading">¶</a></h2>
+<h2>3. 用户 UseCase<a class="headerlink" href="#usecase" title="Link to this heading">¶</a></h2>
 <p>本章以 Datasystem 核心产物为黑盒，只描述使用者的操作、预期结果和可感知异常，不展开内部依赖隔离方式。</p>
 <section id="a">
-<span id="a-正常集成与使用"></span><h3>A. 正常集成与使用<a class="headerlink" href="#a" title="Link to this heading">¶</a></h3>
+<h3>A. 正常集成与使用<a class="headerlink" href="#a" title="Link to this heading">¶</a></h3>
 <section id="usecase1-cann-datasystem-sdk">
-<span id="usecase1--无-cann-环境集成-datasystem-sdk"></span><h4>UseCase1 — 无 CANN 环境集成 Datasystem SDK<a class="headerlink" href="#usecase1-cann-datasystem-sdk" title="Link to this heading">¶</a></h4>
+<h4>UseCase1 — 无 CANN 环境集成 Datasystem SDK<a class="headerlink" href="#usecase1-cann-datasystem-sdk" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant User as 函数系统开发者
     participant DS as Datasystem 核心 SDK
@@ -968,7 +968,7 @@ CANN，也不启用 HCCS。</p>
 </ul>
 </section>
 <section id="usecase2-cann-npu-worker">
-<span id="usecase2--无-cann-节点部署非-npu-worker"></span><h4>UseCase2 — 无 CANN 节点部署非 NPU Worker<a class="headerlink" href="#usecase2-cann-npu-worker" title="Link to this heading">¶</a></h4>
+<h4>UseCase2 — 无 CANN 节点部署非 NPU Worker<a class="headerlink" href="#usecase2-cann-npu-worker" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Ops as 部署运维
     participant DS as Datasystem 服务
@@ -987,7 +987,7 @@ CANN，也不启用 HCCS。</p>
 </ul>
 </section>
 <section id="usecase3-hccs">
-<span id="usecase3--依赖齐全时使用-hccs"></span><h4>UseCase3 — 依赖齐全时使用 HCCS<a class="headerlink" href="#usecase3-hccs" title="Link to this heading">¶</a></h4>
+<h4>UseCase3 — 依赖齐全时使用 HCCS<a class="headerlink" href="#usecase3-hccs" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant User as HCCS 使用者
     participant DS as Datasystem HCCS 能力
@@ -1012,9 +1012,9 @@ Remote H2D HCCS。</p>
 </section>
 </section>
 <section id="e">
-<span id="e-故障与变更"></span><h3>E. 故障与变更<a class="headerlink" href="#e" title="Link to this heading">¶</a></h3>
+<h3>E. 故障与变更<a class="headerlink" href="#e" title="Link to this heading">¶</a></h3>
 <section id="usecase4-hccs">
-<span id="usecase4--hccs-运行依赖不可用"></span><h4>UseCase4 — HCCS 运行依赖不可用<a class="headerlink" href="#usecase4-hccs" title="Link to this heading">¶</a></h4>
+<h4>UseCase4 — HCCS 运行依赖不可用<a class="headerlink" href="#usecase4-hccs" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant User as HCCS 使用者
     participant DS as Datasystem HCCS 能力
@@ -1040,7 +1040,7 @@ Remote H2D HCCS。</p>
 </ul>
 </section>
 <section id="usecase5-hccs">
-<span id="usecase5--升级后运行现有-hccs-负载"></span><h4>UseCase5 — 升级后运行现有 HCCS 负载<a class="headerlink" href="#usecase5-hccs" title="Link to this heading">¶</a></h4>
+<h4>UseCase5 — 升级后运行现有 HCCS 负载<a class="headerlink" href="#usecase5-hccs" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Ops as HCCS 集群运维
     participant DS as Datasystem HCCS 能力
@@ -1062,7 +1062,7 @@ Remote H2D HCCS。</p>
 </section>
 </section>
 <section id="id11">
-<span id="usecase-与目标映射"></span><h3>UseCase 与目标映射<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
+<h3>UseCase 与目标映射<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1093,24 +1093,24 @@ Remote H2D HCCS。</p>
 </section>
 <hr class="docutils" />
 <section id="id12">
-<span id="4-整体设计"></span><h2>4. 整体设计<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
+<h2>4. 整体设计<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
 <section id="id13">
-<span id="41-模块划分"></span><h3>4.1 模块划分<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
+<h3>4.1 模块划分<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    subgraph Core["核心产物"]
-        Manager["RemoteH2DManager"] --&gt; Transport["HixlTransport"]
-        Transport --&gt; Loader["HixlPluginLoader"]
-        Loader --&gt; ABI["HIXL Plugin ABI"]
+    subgraph Core[&quot;核心产物&quot;]
+        Manager[&quot;RemoteH2DManager&quot;] --&gt; Transport[&quot;HixlTransport&quot;]
+        Transport --&gt; Loader[&quot;HixlPluginLoader&quot;]
+        Loader --&gt; ABI[&quot;HIXL Plugin ABI&quot;]
     end
-    subgraph Optional["可选叶子产物"]
-        Plugin["libds_hixl_plugin.so"]
-        Plugin --&gt; ACL["libascendcl.so"]
-        Plugin --&gt; HIXL["libcann_hixl.so"]
-        Plugin --&gt; META["libmetadef.so"]
+    subgraph Optional[&quot;可选叶子产物&quot;]
+        Plugin[&quot;libds_hixl_plugin.so&quot;]
+        Plugin --&gt; ACL[&quot;libascendcl.so&quot;]
+        Plugin --&gt; HIXL[&quot;libcann_hixl.so&quot;]
+        Plugin --&gt; META[&quot;libmetadef.so&quot;]
     end
     Loader -.-&gt;|按需加载| Plugin
     ABI -.-&gt;|版本化 C ABI| Plugin
-    Build["构建与分发集成"] --&gt; Core
+    Build[&quot;构建与分发集成&quot;] --&gt; Core
     Build --&gt; Optional
 </pre></div>
 </div>
@@ -1293,7 +1293,7 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 </div>
 </section>
 <section id="hixl-plugin-abi-libds-hixl-plugin-so">
-<span id="hixl-plugin-abi-与-libds_hixl_pluginso"></span><h4>HIXL Plugin ABI 与 libds_hixl_plugin.so<a class="headerlink" href="#hixl-plugin-abi-libds-hixl-plugin-so" title="Link to this heading">¶</a></h4>
+<h4>HIXL Plugin ABI 与 libds_hixl_plugin.so<a class="headerlink" href="#hixl-plugin-abi-libds-hixl-plugin-so" title="Link to this heading">¶</a></h4>
 <p>插件只导出一个 C 入口；函数表中的具体操作集合在 §4.6 定义：</p>
 <div class="highlight-c notranslate"><div class="highlight"><pre><span></span><span class="kt">int32_t</span><span class="w"> </span><span class="nf">DsHixlGetApi</span><span class="p">(</span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">requestedAbiVersion</span><span class="p">,</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">DsHixlApi</span><span class="w"> </span><span class="o">**</span><span class="n">api</span><span class="p">);</span>
 </pre></div>
@@ -1332,7 +1332,7 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 </div>
 </section>
 <section id="id14">
-<span id="构建与分发集成"></span><h4>构建与分发集成<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h4>
+<h4>构建与分发集成<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h4>
 <p>该模块没有运行时 C++ 接口。它负责形成以下目标边界：核心目标只链接 <code class="docutils literal notranslate"><span class="pre">dl</span></code> 和 ABI 定义；插件目标私有链接
 <code class="docutils literal notranslate"><span class="pre">libascendcl.so</span></code>、<code class="docutils literal notranslate"><span class="pre">libcann_hixl.so</span></code>、<code class="docutils literal notranslate"><span class="pre">libmetadef.so</span></code>。CMake 与 Bazel 产物语义保持一致，插件安装到与
 实际加载主体相邻的 SDK、Service 和 Python 库目录，并纳入 hash、strip 顺序及依赖闭包检查。</p>
@@ -1368,9 +1368,9 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 </section>
 </section>
 <section id="id15">
-<span id="42-模块交互"></span><h3>4.2 模块交互<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
+<h3>4.2 模块交互<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
 <section id="npu">
-<span id="非-npu-路径"></span><h4>非 NPU 路径<a class="headerlink" href="#npu" title="Link to this heading">¶</a></h4>
+<h4>非 NPU 路径<a class="headerlink" href="#npu" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant App as 下游应用
     participant Runtime as 动态加载器
@@ -1388,7 +1388,7 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 也不访问 CANN 文件。插件是否随包分发、目标节点是否安装 CANN，都不影响该路径。</p>
 </section>
 <section id="hccs">
-<span id="首次-hccs-初始化"></span><h4>首次 HCCS 初始化<a class="headerlink" href="#hccs" title="Link to this heading">¶</a></h4>
+<h4>首次 HCCS 初始化<a class="headerlink" href="#hccs" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Caller as HCCS 调用方
     participant Manager as RemoteH2DManager
@@ -1425,7 +1425,7 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 实例；HIXL 插件不承担 ACL 全局初始化职责。</p>
 </section>
 <section id="id16">
-<span id="hccs-批量传输热路径"></span><h4>HCCS 批量传输热路径<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h4>
+<h4>HCCS 批量传输热路径<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Caller as Remote H2D 调用方
     participant Manager as RemoteH2DManager
@@ -1451,7 +1451,7 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 稳态堆分配；现有 <code class="docutils literal notranslate"><span class="pre">transferMutex_</span></code> 继续覆盖传输与临时注册句柄生命周期。</p>
 </section>
 <section id="id17">
-<span id="插件或运行时不可用"></span><h4>插件或运行时不可用<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h4>
+<h4>插件或运行时不可用<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Caller as HCCS 调用方
     participant Manager as RemoteH2DManager
@@ -1488,7 +1488,7 @@ SDK 参数，也不承担插件路径、符号和厂商错误码解析。HCCS tr
 方式是修复部署后重启进程，避免同一进程出现混合版本函数表。</p>
 </section>
 <section id="fork">
-<span id="正常卸载与-fork-重建"></span><h4>正常卸载与 fork 重建<a class="headerlink" href="#fork" title="Link to this heading">¶</a></h4>
+<h4>正常卸载与 fork 重建<a class="headerlink" href="#fork" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant Manager as RemoteH2DManager
     participant Transport as HixlTransport
@@ -1517,19 +1517,19 @@ transport 清理与重新初始化，并通过缓存函数表创建子进程自�
 </section>
 </section>
 <section id="id18">
-<span id="43-关键设计机制"></span><h3>4.3 关键设计机制<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
+<h3>4.3 关键设计机制<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
 <section id="d1-elf-hixl-usecase1usecase2">
-<span id="d1-拆分核心-elf-与-hixl-插件依赖usecase1usecase2"></span><h4>D1. 拆分核心 ELF 与 HIXL 插件依赖（UseCase1、UseCase2）<a class="headerlink" href="#d1-elf-hixl-usecase1usecase2" title="Link to this heading">¶</a></h4>
+<h4>D1. 拆分核心 ELF 与 HIXL 插件依赖（UseCase1、UseCase2）<a class="headerlink" href="#d1-elf-hixl-usecase1usecase2" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    subgraph Core["核心链接闭包"]
-        LDS["libdatasystem.so"] --&gt; CR["common_rdma"]
-        Worker["Worker 主体共享库"] --&gt; CR
-        CR --&gt; DL["libdl"]
+    subgraph Core[&quot;核心链接闭包&quot;]
+        LDS[&quot;libdatasystem.so&quot;] --&gt; CR[&quot;common_rdma&quot;]
+        Worker[&quot;Worker 主体共享库&quot;] --&gt; CR
+        CR --&gt; DL[&quot;libdl&quot;]
     end
-    subgraph Leaf["可选链接闭包"]
-        Plugin["libds_hixl_plugin.so"] --&gt; ACL["libascendcl.so"]
-        Plugin --&gt; HIXL["libcann_hixl.so"]
-        Plugin --&gt; META["libmetadef.so"]
+    subgraph Leaf[&quot;可选链接闭包&quot;]
+        Plugin[&quot;libds_hixl_plugin.so&quot;] --&gt; ACL[&quot;libascendcl.so&quot;]
+        Plugin --&gt; HIXL[&quot;libcann_hixl.so&quot;]
+        Plugin --&gt; META[&quot;libmetadef.so&quot;]
     end
     CR -.-&gt;|运行期加载| Plugin
 </pre></div>
@@ -1544,13 +1544,13 @@ transport、加载器和 ABI 定义，并只新增对 <code class="docutils lite
 </div></blockquote>
 </section>
 <section id="d2-c-abi-usecase3usecase4usecase5">
-<span id="d2-新增版本化-c-abi-函数表usecase3usecase4usecase5"></span><h4>D2. 新增版本化 C ABI 函数表（UseCase3、UseCase4、UseCase5）<a class="headerlink" href="#d2-c-abi-usecase3usecase4usecase5" title="Link to this heading">¶</a></h4>
+<h4>D2. 新增版本化 C ABI 函数表（UseCase3、UseCase4、UseCase5）<a class="headerlink" href="#d2-c-abi-usecase3usecase4usecase5" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    Core["核心 C++ 代码"] --&gt; POD["定长 POD 与不透明句柄"]
-    POD --&gt; Entry["DsHixlGetApi"]
-    Entry --&gt; Table["只读函数表"]
-    Table --&gt; Adapter["插件 C++ 适配层"]
-    Adapter --&gt; Vendor["HIXL C++ API"]
+    Core[&quot;核心 C++ 代码&quot;] --&gt; POD[&quot;定长 POD 与不透明句柄&quot;]
+    POD --&gt; Entry[&quot;DsHixlGetApi&quot;]
+    Entry --&gt; Table[&quot;只读函数表&quot;]
+    Table --&gt; Adapter[&quot;插件 C++ 适配层&quot;]
+    Adapter --&gt; Vendor[&quot;HIXL C++ API&quot;]
 </pre></div>
 </div>
 <p>主体不直接 <code class="docutils literal notranslate"><span class="pre">dlsym</span></code> HIXL 的 C++ 方法。HIXL 方法包含 C++ 名字修饰、STL 容器和 <code class="docutils literal notranslate"><span class="pre">AscendString</span></code>，直接解析
@@ -1572,15 +1572,15 @@ transport、加载器和 ABI 定义，并只新增对 <code class="docutils lite
 </div></blockquote>
 </section>
 <section id="d3-usecase3usecase4">
-<span id="d3-新增确定且可信的插件加载usecase3usecase4"></span><h4>D3. 新增确定且可信的插件加载（UseCase3、UseCase4）<a class="headerlink" href="#d3-usecase3usecase4" title="Link to this heading">¶</a></h4>
+<h4>D3. 新增确定且可信的插件加载（UseCase3、UseCase4）<a class="headerlink" href="#d3-usecase3usecase4" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart TB
-    Trigger["首次 HCCS 初始化"] --&gt; Locate["定位核心产物同目录"]
-    Locate --&gt; Size["检查文件类型与大小"]
-    Size --&gt; Hash["校验构建期 SHA256"]
-    Hash --&gt; Load["RTLD_NOW 与 RTLD_LOCAL"]
-    Load --&gt; Symbol["解析唯一入口"]
-    Symbol --&gt; ABI["校验 ABI 版本与长度"]
-    ABI --&gt; Cache["缓存不可变结果"]
+    Trigger[&quot;首次 HCCS 初始化&quot;] --&gt; Locate[&quot;定位核心产物同目录&quot;]
+    Locate --&gt; Size[&quot;检查文件类型与大小&quot;]
+    Size --&gt; Hash[&quot;校验构建期 SHA256&quot;]
+    Hash --&gt; Load[&quot;RTLD_NOW 与 RTLD_LOCAL&quot;]
+    Load --&gt; Symbol[&quot;解析唯一入口&quot;]
+    Symbol --&gt; ABI[&quot;校验 ABI 版本与长度&quot;]
+    ABI --&gt; Cache[&quot;缓存不可变结果&quot;]
 </pre></div>
 </div>
 <p>加载器通过 <code class="docutils literal notranslate"><span class="pre">dladdr</span></code> 获取自身所在核心共享库的真实路径，只接受同目录下固定名称
@@ -1597,15 +1597,15 @@ Service 和 Python 分发按 <code class="docutils literal notranslate"><span cl
 或反复装载不兼容依赖。</p>
 </section>
 <section id="d4-usecase3usecase4">
-<span id="d4-改造为事务式初始化与错误闭环usecase3usecase4"></span><h4>D4. 改造为事务式初始化与错误闭环（UseCase3、UseCase4）<a class="headerlink" href="#d4-usecase3usecase4" title="Link to this heading">¶</a></h4>
+<h4>D4. 改造为事务式初始化与错误闭环（UseCase3、UseCase4）<a class="headerlink" href="#d4-usecase3usecase4" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart TB
-    Start["开始 HCCS 初始化"] --&gt; Load["获得插件 API"]
-    Load --&gt; Devices["逐设备创建 engine"]
-    Devices --&gt; Complete{"全部成功"}
-    Complete --&gt;|是| Commit["提交 initialized 状态"]
-    Complete --&gt;|否| Rollback["逆序销毁本次资源"]
-    Rollback --&gt; Manager["撤销 Manager 启动资源"]
-    Manager --&gt; Error["向调用方返回错误"]
+    Start[&quot;开始 HCCS 初始化&quot;] --&gt; Load[&quot;获得插件 API&quot;]
+    Load --&gt; Devices[&quot;逐设备创建 engine&quot;]
+    Devices --&gt; Complete{&quot;全部成功&quot;}
+    Complete --&gt;|是| Commit[&quot;提交 initialized 状态&quot;]
+    Complete --&gt;|否| Rollback[&quot;逆序销毁本次资源&quot;]
+    Rollback --&gt; Manager[&quot;撤销 Manager 启动资源&quot;]
+    Manager --&gt; Error[&quot;向调用方返回错误&quot;]
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">HixlTransport::Init</span></code> 在本地临时集合中创建 engine。只有插件加载、ABI 校验和全部目标设备初始化成功后，
@@ -1651,14 +1651,14 @@ fork 子进程重建后覆盖 <code class="docutils literal notranslate"><span c
 <p>任何 HIXL 初始化失败都不修改 <code class="docutils literal notranslate"><span class="pre">ascend_transfer_type</span></code>，不创建部分可用状态，也不触发 RoCE 自动降级。</p>
 </section>
 <section id="d5-usecase3usecase5">
-<span id="d5-改造资源所有权与热路径边界usecase3usecase5"></span><h4>D5. 改造资源所有权与热路径边界（UseCase3、UseCase5）<a class="headerlink" href="#d5-usecase3usecase5" title="Link to this heading">¶</a></h4>
+<h4>D5. 改造资源所有权与热路径边界（UseCase3、UseCase5）<a class="headerlink" href="#d5-usecase3usecase5" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart TB
-    Loader["进程级 Loader"] --&gt;|持有| Handle["插件 handle 与函数表"]
-    Transport["HixlTransport"] --&gt;|持有| Engines["不透明 engine 句柄"]
-    Transport --&gt;|持有| Registrations["不透明注册句柄"]
-    Engines --&gt;|插件内部拥有| VendorEngine["HIXL engine"]
-    Registrations --&gt;|插件内部拥有| VendorMem["HIXL MemHandle"]
-    VendorEngine --&gt; Scratch["可复用描述符缓冲"]
+    Loader[&quot;进程级 Loader&quot;] --&gt;|持有| Handle[&quot;插件 handle 与函数表&quot;]
+    Transport[&quot;HixlTransport&quot;] --&gt;|持有| Engines[&quot;不透明 engine 句柄&quot;]
+    Transport --&gt;|持有| Registrations[&quot;不透明注册句柄&quot;]
+    Engines --&gt;|插件内部拥有| VendorEngine[&quot;HIXL engine&quot;]
+    Registrations --&gt;|插件内部拥有| VendorMem[&quot;HIXL MemHandle&quot;]
+    VendorEngine --&gt; Scratch[&quot;可复用描述符缓冲&quot;]
 </pre></div>
 </div>
 <p>所有权与并发约束如下：</p>
@@ -1700,15 +1700,15 @@ fork 子进程重建后覆盖 <code class="docutils literal notranslate"><span c
 厂商描述符预留并复用容量。性能验收采用 §2 U3 的 P99 和吞吐阈值。</p>
 </section>
 <section id="d6-elf-usecase1usecase2usecase3">
-<span id="d6-新增构建分发一致性与-elf-守卫usecase1usecase2usecase3"></span><h4>D6. 新增构建分发一致性与 ELF 守卫（UseCase1、UseCase2、UseCase3）<a class="headerlink" href="#d6-elf-usecase1usecase2usecase3" title="Link to this heading">¶</a></h4>
+<h4>D6. 新增构建分发一致性与 ELF 守卫（UseCase1、UseCase2、UseCase3）<a class="headerlink" href="#d6-elf-usecase1usecase2usecase3" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    Source["同一 ABI 与插件源码"] --&gt; CMake["CMake 产物"]
-    Source --&gt; Bazel["Bazel 产物"]
-    CMake --&gt; Audit["ELF 与符号审计"]
+    Source[&quot;同一 ABI 与插件源码&quot;] --&gt; CMake[&quot;CMake 产物&quot;]
+    Source --&gt; Bazel[&quot;Bazel 产物&quot;]
+    CMake --&gt; Audit[&quot;ELF 与符号审计&quot;]
     Bazel --&gt; Audit
-    Audit --&gt; SDK["两套 C++ SDK"]
-    Audit --&gt; Service["Service"]
-    Audit --&gt; Python["Python wheel"]
+    Audit --&gt; SDK[&quot;两套 C++ SDK&quot;]
+    Audit --&gt; Service[&quot;Service&quot;]
+    Audit --&gt; Python[&quot;Python wheel&quot;]
 </pre></div>
 </div>
 <p>CMake 与 Bazel 均建立独立插件共享目标，核心目标只能依赖 ABI 头、加载器和 <code class="docutils literal notranslate"><span class="pre">libdl</span></code>。分发阶段将最终插件
@@ -1725,7 +1725,7 @@ fork 子进程重建后覆盖 <code class="docutils literal notranslate"><span c
 </ul>
 </section>
 <section id="id19">
-<span id="方案决策对比"></span><h4>方案决策对比<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h4>
+<h4>方案决策对比<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1765,7 +1765,7 @@ fork 子进程重建后覆盖 <code class="docutils literal notranslate"><span c
 </section>
 </section>
 <section id="id20">
-<span id="44-模块边界约束"></span><h3>4.4 模块边界约束<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
+<h3>4.4 模块边界约束<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1830,24 +1830,24 @@ fork 子进程重建后覆盖 <code class="docutils literal notranslate"><span c
 </section>
 <hr class="docutils" />
 <section id="id21">
-<span id="5-对外参数与接口汇总"></span><h2>5. 对外参数与接口汇总<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
+<h2>5. 对外参数与接口汇总<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
 <p>插件加载不需要额外的开关。Worker 使用 <code class="docutils literal notranslate"><span class="pre">ascend_transfer_type</span></code>，SDK 在注册时获取生效的传输类型；
 配置和部署示例见 RH2D 最佳实践。</p>
 <section id="sdk">
-<span id="51-sdk-初始化参数"></span><h3>5.1 SDK 初始化参数<a class="headerlink" href="#sdk" title="Link to this heading">¶</a></h3>
+<h3>5.1 SDK 初始化参数<a class="headerlink" href="#sdk" title="Link to this heading">¶</a></h3>
 <p>无新增或变更。未使用 NPU 能力的 SDK 初始化不再受目标 CANN SO 是否存在影响；明确启用 HCCS 时仍通过
 现有 Remote H2D 配置触发能力检查。</p>
 </section>
 <section id="worker">
-<span id="52-worker-部署参数"></span><h3>5.2 Worker 部署参数<a class="headerlink" href="#worker" title="Link to this heading">¶</a></h3>
+<h3>5.2 Worker 部署参数<a class="headerlink" href="#worker" title="Link to this heading">¶</a></h3>
 <p>无新增或变更。运维不需要配置插件路径，插件必须由发布包安装到核心主体同目录。</p>
 </section>
 <section id="id22">
-<span id="53-环境变量"></span><h3>5.3 环境变量<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
+<h3>5.3 环境变量<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
 <p>无新增或变更。不提供覆盖插件路径、关闭完整性校验或切换 ABI 版本的环境变量。</p>
 </section>
 <section id="id23">
-<span id="54-新增分发产物"></span><h3>5.4 新增分发产物<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
+<h3>5.4 新增分发产物<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1870,7 +1870,7 @@ fork 子进程重建后覆盖 <code class="docutils literal notranslate"><span c
 </div>
 </section>
 <section id="id24">
-<span id="55-新增错误行为"></span><h3>5.5 新增错误行为<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
+<h3>5.5 新增错误行为<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>

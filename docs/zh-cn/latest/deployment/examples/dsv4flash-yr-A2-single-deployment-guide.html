@@ -565,9 +565,9 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="openyuanrong-deepseek-v4-flash-w8a8-mtp-8-a2-ep-pd">
-<span id="基于-openyuanrong-的-deepseek-v4-flash-w8a8-mtp-8机-a2-大ep-pd分离部署"></span><h1>基于 openYuanrong 的 DeepSeek-V4-Flash-w8a8-mtp 8机 A2 大EP PD分离部署<a class="headerlink" href="#openyuanrong-deepseek-v4-flash-w8a8-mtp-8-a2-ep-pd" title="Link to this heading">¶</a></h1>
+<h1>基于 openYuanrong 的 DeepSeek-V4-Flash-w8a8-mtp 8机 A2 大EP PD分离部署<a class="headerlink" href="#openyuanrong-deepseek-v4-flash-w8a8-mtp-8-a2-ep-pd" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="概述"></span><h2>概述<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>概述<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>本指南提供在 1 台 Atlas 800I A2 服务器上部署 DeepSeek-V4-Flash-w8a8-mtp 模型，使用 PD 混部并叠加 openYuanrong Datasystem 作为 KV Pool 后端的详细步骤。</p>
 <p><strong>部署全景流程</strong>：</p>
 <p>前置检查：环境要求确认</p>
@@ -582,21 +582,21 @@ document.addEventListener('DOMContentLoaded', function() {
 </ol>
 </section>
 <section id="id2">
-<span id="环境要求"></span><h2>环境要求<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>环境要求<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <section id="id3">
-<span id="硬件要求"></span><h3>硬件要求<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>硬件要求<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p><strong>1 × Atlas 800I A2 服务器</strong>，每台配备 8 张 NPU 卡（每张 64G 显存）</p></li>
 <li><p>已配置 RoCE 网络以获得最佳性能</p></li>
 </ul>
 </section>
 <section id="id4">
-<span id="软件要求"></span><h3>软件要求<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>软件要求<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>采用模型配套的 Docker 镜像，软件版本与 Docker 镜像内置版本保持一致，确保 HDK、固件等软件在配套范围内。
 此外：CANN 版本要求至少高于 8.5.0，HDK 版本要求至少高于 25.2.3（启用 RH2D 通过 RoCE 传输时，HDK 版本需要 25.5.0 以上）。</p>
 </section>
 <section id="id5">
-<span id="环境信息"></span><h3>环境信息<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>环境信息<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -632,18 +632,18 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id6">
-<span id="部署流程"></span><h2>部署流程<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>部署流程<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <section id="id7">
-<span id="1-准备模型权重"></span><h3>1. 准备模型权重<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>1. 准备模型权重<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <p>下载 DeepSeek-V4-Flash-w8a8-mtp 模型权重并放置到指定目录，如 <code class="docutils literal notranslate"><span class="pre">/home/models/DeepSeek-V4-Flash-w8a8-mtp/</span></code>。</p>
 <blockquote>
 <div><p><strong>模型下载地址</strong>：<a class="reference external" href="https://www.modelscope.cn/models/Eco-Tech/DeepSeek-V4-Flash-w8a8-mtp/files">魔搭社区</a></p>
 </div></blockquote>
 </section>
 <section id="id8">
-<span id="2-拉取镜像与创建容器"></span><h3>2. 拉取镜像与创建容器<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>2. 拉取镜像与创建容器<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <section id="id9">
-<span id="拉取镜像"></span><h4>拉取镜像<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
+<h4>拉取镜像<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
 <p>本教程使用的 Docker 镜像版本为 <code class="docutils literal notranslate"><span class="pre">vllm-ascend:v0.20.2rc1</span></code>。如本地尚未下载，可执行以下命令：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>quay.io/ascend/vllm-ascend:v0.20.2rc1
 </pre></div>
@@ -651,14 +651,14 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>如果下载较慢，可将 <code class="docutils literal notranslate"><span class="pre">quay.io</span></code> 替换为 <code class="docutils literal notranslate"><span class="pre">m.daocloud.io/quay.io</span></code> 或 <code class="docutils literal notranslate"><span class="pre">quay.nju.edu.cn</span></code> 以加速拉取。安装与部署见<a class="reference internal" href="../../installation/index.html"><span class="std std-doc">安装指南</span></a>。</p>
 </section>
 <section id="id10">
-<span id="创建容器"></span><h4>创建容器<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
+<h4>创建容器<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
 <p>在所有节点上分别保存同一份 <code class="docutils literal notranslate"><span class="pre">start-docker.sh</span></code>：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nv">IMAGES_ID</span><span class="o">=</span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span>
-<span class="nv">NAME</span><span class="o">=</span><span class="s2">"</span><span class="nv">$2</span><span class="s2">"</span>
+<span class="nv">IMAGES_ID</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$1</span><span class="s2">&quot;</span>
+<span class="nv">NAME</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$2</span><span class="s2">&quot;</span>
 
-docker<span class="w"> </span>run<span class="w"> </span>--name<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">NAME</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>-it<span class="w"> </span>-d<span class="w"> </span>--net<span class="o">=</span>host<span class="w"> </span>--shm-size<span class="o">=</span>800g<span class="w"> </span><span class="se">\</span>
+docker<span class="w"> </span>run<span class="w"> </span>--name<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">NAME</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>-it<span class="w"> </span>-d<span class="w"> </span>--net<span class="o">=</span>host<span class="w"> </span>--shm-size<span class="o">=</span>800g<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--privileged<span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-w<span class="w"> </span>/home<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--device<span class="o">=</span>/dev/davinci_manager<span class="w"> </span><span class="se">\</span>
@@ -676,9 +676,9 @@ docker<span class="w"> </span>run<span class="w"> </span>--name<span class="w"> 
 <span class="w">    </span>-v<span class="w"> </span>/tmp:/tmp<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-v<span class="w"> </span>/data:/data<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-v<span class="w"> </span>/usr/share/zoneinfo/Asia/Shanghai:/etc/localtime<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-e<span class="w"> </span><span class="nv">http_proxy</span><span class="o">=</span><span class="s2">"</span><span class="nv">$http_proxy</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-e<span class="w"> </span><span class="nv">https_proxy</span><span class="o">=</span><span class="s2">"</span><span class="nv">$https_proxy</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="s2">"</span><span class="si">${</span><span class="nv">IMAGES_ID</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">    </span>-e<span class="w"> </span><span class="nv">http_proxy</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$http_proxy</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-e<span class="w"> </span><span class="nv">https_proxy</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$https_proxy</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">IMAGES_ID</span><span class="si">}</span><span class="s2">&quot;</span>
 </pre></div>
 </div>
 <p>查看镜像 ID：</p>
@@ -697,13 +697,13 @@ bash<span class="w"> </span>start-docker.sh<span class="w"> </span>quay.io/ascen
 </div>
 </section>
 <section id="id11">
-<span id="打补丁根据版本选择"></span><h4>打补丁（根据版本选择）<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
+<h4>打补丁（根据版本选择）<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
 <p>需要根据镜像版本打对应的补丁。建议先将补丁文件上传到容器内固定目录 <code class="docutils literal notranslate"><span class="pre">/workspace/yuanrong_patches/</span></code>，然后按版本执行。</p>
 <p><strong>准备工作</strong>（所有版本通用）：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>/workspace/yuanrong_patches
 
-git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.email<span class="w"> </span><span class="s2">"deploy@local"</span>
-git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.name<span class="w"> </span><span class="s2">"deploy"</span>
+git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.email<span class="w"> </span><span class="s2">&quot;deploy@local&quot;</span>
+git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.name<span class="w"> </span><span class="s2">&quot;deploy&quot;</span>
 </pre></div>
 </div>
 <section id="vllm-ascend-0-21">
@@ -734,29 +734,29 @@ git<span class="w"> </span>am<span class="w"> </span>/workspace/yuanrong_patches
 </section>
 </section>
 <section id="openyuanrong-datasystem">
-<span id="3-安装-openyuanrong-datasystem"></span><h3>3. 安装 openYuanrong Datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h3>
+<h3>3. 安装 openYuanrong Datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>wget<span class="w"> </span>https://gitcode.com/openeuler/yuanrong-datasystem/releases/download/v0.7.6.rc1/openyuanrong_datasystem-0.7.6rc1-cp311-cp311-manylinux_2_35_aarch64.whl
 
 pip<span class="w"> </span>install<span class="w"> </span>openyuanrong_datasystem-0.7.6rc1-cp311-cp311-manylinux_2_35_aarch64.whl
 </pre></div>
 </div>
 <p>验证安装：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import yr.datasystem; print('openYuanrong Datasystem 安装成功')"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;import yr.datasystem; print(&#39;openYuanrong Datasystem 安装成功&#39;)&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="etcd">
-<span id="4-安装并启动-etcd"></span><h3>4. 安装并启动 etcd<a class="headerlink" href="#etcd" title="Link to this heading">¶</a></h3>
+<h3>4. 安装并启动 etcd<a class="headerlink" href="#etcd" title="Link to this heading">¶</a></h3>
 <section id="id12">
-<span id="安装-etcd"></span><h4>安装 etcd<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h4>
+<h4>安装 etcd<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h4>
 <p>后续 openYuanrong 服务启动脚本依赖 <code class="docutils literal notranslate"><span class="pre">etcd</span></code> 和 <code class="docutils literal notranslate"><span class="pre">etcdctl</span></code>。至少在 P 主节点安装。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 1、下载etcd安装包（如果存在，则跳过）</span>
 
-<span class="nv">ETCD_VERSION</span><span class="o">=</span><span class="s2">"v3.5.12"</span>
-<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>uname<span class="w"> </span>-m<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"aarch64"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">"linux-arm64"</span>
+<span class="nv">ETCD_VERSION</span><span class="o">=</span><span class="s2">&quot;v3.5.12&quot;</span>
+<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>uname<span class="w"> </span>-m<span class="k">)</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;aarch64&quot;</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">&quot;linux-arm64&quot;</span>
 <span class="k">else</span>
-<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">"linux-amd64"</span>
+<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">&quot;linux-amd64&quot;</span>
 <span class="k">fi</span>
 wget<span class="w"> </span>https://github.com/etcd-io/etcd/releases/download/<span class="si">${</span><span class="nv">ETCD_VERSION</span><span class="si">}</span>/etcd-<span class="si">${</span><span class="nv">ETCD_VERSION</span><span class="si">}</span>-<span class="si">${</span><span class="nv">ETCD_ARCH</span><span class="si">}</span>.tar.gz
 
@@ -774,11 +774,11 @@ etcdctl<span class="w"> </span>version
 </div>
 </section>
 <section id="id13">
-<span id="启动-etcd"></span><h4>启动 etcd<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
+<h4>启动 etcd<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
 <p>创建启动脚本 <code class="docutils literal notranslate"><span class="pre">run_etcd.sh</span></code>，在节点0启动 etcd，<code class="docutils literal notranslate"><span class="pre">ETCD_IP</span></code>默认设置为当前节点IP：</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">" "</span><span class="w"> </span><span class="s1">'{print$1}'</span><span class="sb">`</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">&quot; &quot;</span><span class="w"> </span><span class="s1">&#39;{print$1}&#39;</span><span class="sb">`</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PORT</span><span class="o">=</span><span class="m">2379</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PEER_PORT</span><span class="o">=</span><span class="m">2380</span>
 
@@ -794,16 +794,16 @@ etcd<span class="w"> </span><span class="se">\</span>
 
 sleep<span class="w"> </span><span class="m">3</span>
 
-etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>put<span class="w"> </span>key<span class="w"> </span><span class="s2">"value"</span>
-etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>get<span class="w"> </span>key
+etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>put<span class="w"> </span>key<span class="w"> </span><span class="s2">&quot;value&quot;</span>
+etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>get<span class="w"> </span>key
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"ETCD start finished, log dir: /tmp/etcd.log"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;ETCD start finished, log dir: /tmp/etcd.log&quot;</span>
 </pre></div>
 </div>
 <p>验证：</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># 方式1，预期输出：{"health":"true","reason":""}</span>
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># 方式1，预期输出：{&quot;health&quot;:&quot;true&quot;,&quot;reason&quot;:&quot;&quot;}</span>
 
-etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>endpoint<span class="w"> </span>health
+etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>endpoint<span class="w"> </span>health
 
 <span class="c1"># 方式2，预期输出：100.100.xxx.xxx:2379 is healthy: successfully committed proposal: took = 1.43913ms</span>
 
@@ -858,15 +858,15 @@ curl<span class="w"> </span>-L<span class="w"> </span>http://<span class="si">${
 </section>
 </section>
 <section id="openyuanrong-worker">
-<span id="5-启动-openyuanrong-worker"></span><h3>5. 启动 openYuanrong Worker<a class="headerlink" href="#openyuanrong-worker" title="Link to this heading">¶</a></h3>
+<h3>5. 启动 openYuanrong Worker<a class="headerlink" href="#openyuanrong-worker" title="Link to this heading">¶</a></h3>
 <p>每个节点创建启动脚本 <code class="docutils literal notranslate"><span class="pre">run_yr_worker.sh</span></code>：</p>
 <blockquote>
 <div><p><code class="docutils literal notranslate"><span class="pre">SHM_SIZE</span></code>为当前机器的<code class="docutils literal notranslate"><span class="pre">DRAM</span></code>内存，默认为500G，需要根据当前机器可用内存修改</p>
 </div></blockquote>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">" "</span><span class="w"> </span><span class="s1">'{print$1}'</span><span class="sb">`</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">" "</span><span class="w"> </span><span class="s1">'{print$1}'</span><span class="sb">`</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">&quot; &quot;</span><span class="w"> </span><span class="s1">&#39;{print$1}&#39;</span><span class="sb">`</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">&quot; &quot;</span><span class="w"> </span><span class="s1">&#39;{print$1}&#39;</span><span class="sb">`</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">WORKER_PORT</span><span class="o">=</span><span class="m">18481</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PORT</span><span class="o">=</span><span class="m">2379</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">SHM_SIZE</span><span class="o">=</span><span class="m">512000</span>
@@ -882,7 +882,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 <span class="w">  </span>--node_dead_timeout_s<span class="w"> </span><span class="si">${</span><span class="nv">NODE_DEAD_TIMEOUT</span><span class="si">}</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--health_check_path<span class="w"> </span><span class="si">${</span><span class="nv">WORKER_PROBE_PATH</span><span class="si">}</span>
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"Yuanrong service start finished!"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;Yuanrong service start finished!&quot;</span>
 </pre></div>
 </div>
 <p><strong>Datasystem Worker 参数说明</strong>：</p>
@@ -927,15 +927,15 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 </div></blockquote>
 </section>
 <section id="vllm">
-<span id="6-启动vllm服务"></span><h3>6. 启动VLLM服务<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
+<h3>6. 启动VLLM服务<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
 <p>新建脚本 <code class="docutils literal notranslate"><span class="pre">run_ds_v4_flash_w8a8_mtp.sh</span></code>, 按需修改<code class="docutils literal notranslate"><span class="pre">nic_name</span></code></p>
 <blockquote>
 <div><p>查看网卡nic_name：ifconfig</p>
 </div></blockquote>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nv">nic_name</span><span class="o">=</span><span class="s2">"enp61s0f2"</span>
-<span class="nv">local_ip</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">" "</span><span class="w"> </span><span class="s1">'{print$1}'</span><span class="sb">`</span>
+<span class="nv">nic_name</span><span class="o">=</span><span class="s2">&quot;enp61s0f2&quot;</span>
+<span class="nv">local_ip</span><span class="o">=</span><span class="sb">`</span>hostname<span class="w"> </span>-I<span class="p">|</span>awk<span class="w"> </span>-F<span class="w"> </span><span class="s2">&quot; &quot;</span><span class="w"> </span><span class="s1">&#39;{print$1}&#39;</span><span class="sb">`</span>
 
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_IF_IP</span><span class="o">=</span><span class="nv">$local_ip</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GLOO_SOCKET_IFNAME</span><span class="o">=</span><span class="nv">$nic_name</span>
@@ -949,11 +949,11 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_BUFFSIZE</span><span class="o">=</span><span class="m">1024</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_ASCEND_APPLY_DSV4_PATCH</span><span class="o">=</span><span class="m">1</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TASK_QUEUE_ENABLE</span><span class="o">=</span><span class="m">1</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">"AIV"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">&quot;AIV&quot;</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$local_ip</span><span class="s2">:18481"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$local_ip</span><span class="s2">:18481&quot;</span>
 <span class="nb">unset</span><span class="w"> </span>GOOGLE_LOGTOSTDERR<span class="w"> </span>GOOGLE_ALSOLOGTOSTDERR
-<span class="nv">timestamp</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span><span class="s2">"+%Y%m%d%H%M%S"</span><span class="k">)</span>
+<span class="nv">timestamp</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span><span class="s2">&quot;+%Y%m%d%H%M%S&quot;</span><span class="k">)</span>
 
 vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/DeepSeek-V4-Flash-w8a8-mtp<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max_model_len<span class="w"> </span><span class="m">204800</span><span class="w"> </span><span class="se">\</span>
@@ -968,36 +968,36 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 <span class="w">    </span>--tool-call-parser<span class="w"> </span>deepseek_v4<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable-auto-tool-choice<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--reasoning-parser<span class="w"> </span>deepseek_v4<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--safetensors-load-strategy<span class="w"> </span><span class="s1">'prefetch'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--safetensors-load-strategy<span class="w"> </span><span class="s1">&#39;prefetch&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable-prefix-caching<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--model-loader-extra-config<span class="o">=</span><span class="s1">'{"enable_multithread_load": "true", "num_threads": 128}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--model-loader-extra-config<span class="o">=</span><span class="s1">&#39;{&quot;enable_multithread_load&quot;: &quot;true&quot;, &quot;num_threads&quot;: 128}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--quantization<span class="w"> </span>ascend<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--trust-remote-code<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--port<span class="w"> </span><span class="m">8080</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--block-size<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--no-disable-hybrid-kv-cache-manager<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--kv-transfer-config<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="s1">'{</span>
-<span class="s1">    "kv_connector": "AscendStoreConnector",</span>
-<span class="s1">    "kv_role": "kv_both",</span>
-<span class="s1">    "kv_connector_extra_config": {</span>
-<span class="s1">        "lookup_rpc_port":"1",</span>
-<span class="s1">        "backend": "yuanrong"</span>
+<span class="w">  </span><span class="s1">&#39;{</span>
+<span class="s1">    &quot;kv_connector&quot;: &quot;AscendStoreConnector&quot;,</span>
+<span class="s1">    &quot;kv_role&quot;: &quot;kv_both&quot;,</span>
+<span class="s1">    &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">        &quot;lookup_rpc_port&quot;:&quot;1&quot;,</span>
+<span class="s1">        &quot;backend&quot;: &quot;yuanrong&quot;</span>
 <span class="s1">      }</span>
-<span class="s1">    }'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--speculative-config<span class="w"> </span><span class="s1">'{"num_speculative_tokens": 1,"method": "mtp","enforce_eager": true}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--compilation-config<span class="w"> </span><span class="s1">'{"cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes":[8]}'</span><span class="se">\</span>
+<span class="s1">    }&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speculative-config<span class="w"> </span><span class="s1">&#39;{&quot;num_speculative_tokens&quot;: 1,&quot;method&quot;: &quot;mtp&quot;,&quot;enforce_eager&quot;: true}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--compilation-config<span class="w"> </span><span class="s1">&#39;{&quot;cudagraph_mode&quot;: &quot;FULL_DECODE_ONLY&quot;, &quot;cudagraph_capture_sizes&quot;:[8]}&#39;</span><span class="se">\</span>
 <span class="w">    </span>--async-scheduling<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--additional-config<span class="w"> </span><span class="s1">'</span>
-<span class="s1">    {"ascend_compilation_config":{</span>
-<span class="s1">        "enable_npugraph_ex":true,</span>
-<span class="s1">        "enable_static_kernel":false</span>
+<span class="w">    </span>--additional-config<span class="w"> </span><span class="s1">&#39;</span>
+<span class="s1">    {&quot;ascend_compilation_config&quot;:{</span>
+<span class="s1">        &quot;enable_npugraph_ex&quot;:true,</span>
+<span class="s1">        &quot;enable_static_kernel&quot;:false</span>
 <span class="s1">        },</span>
-<span class="s1">    "enable_flashcomm1": false,</span>
-<span class="s1">    "enable_dsa_cp": false,</span>
-<span class="s1">    "enable_cpu_binding": "true",</span>
-<span class="s1">    "enable_shared_expert_dp": false,</span>
-<span class="s1">    "multistream_overlap_shared_expert":true}'</span><span class="w"> </span><span class="se">\</span>
+<span class="s1">    &quot;enable_flashcomm1&quot;: false,</span>
+<span class="s1">    &quot;enable_dsa_cp&quot;: false,</span>
+<span class="s1">    &quot;enable_cpu_binding&quot;: &quot;true&quot;,</span>
+<span class="s1">    &quot;enable_shared_expert_dp&quot;: false,</span>
+<span class="s1">    &quot;multistream_overlap_shared_expert&quot;:true}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>deepseekv4_yuanrong_<span class="nv">$timestamp</span>.log
 </pre></div>
 </div>
@@ -1007,37 +1007,37 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 </div>
 </section>
 <section id="id14">
-<span id="7-功能验证"></span><h3>7. 功能验证<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
+<h3>7. 功能验证<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
 <p>服务启动后，验证部署是否成功。</p>
 <section id="id15">
-<span id="测试推理"></span><h4>测试推理<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h4>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Accept: application/json"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Content-type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<h4>测试推理<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h4>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Accept: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">&quot;Content-type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">        "model": "dsv4",</span>
-<span class="s1">        "messages": [{</span>
-<span class="s1">            "role": "user",</span>
-<span class="s1">            "content": "你好, 你是谁"</span>
+<span class="w">    </span>-d<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">        &quot;model&quot;: &quot;dsv4&quot;,</span>
+<span class="s1">        &quot;messages&quot;: [{</span>
+<span class="s1">            &quot;role&quot;: &quot;user&quot;,</span>
+<span class="s1">            &quot;content&quot;: &quot;你好, 你是谁&quot;</span>
 <span class="s1">        }],</span>
-<span class="s1">        "stream": false,</span>
-<span class="s1">        "ignore_eos": false,</span>
-<span class="s1">        "temperature": 0,</span>
-<span class="s1">        "max_tokens": 200</span>
-<span class="s1">    }'</span><span class="w"> </span>http://localhost:8080/v1/chat/completions
+<span class="s1">        &quot;stream&quot;: false,</span>
+<span class="s1">        &quot;ignore_eos&quot;: false,</span>
+<span class="s1">        &quot;temperature&quot;: 0,</span>
+<span class="s1">        &quot;max_tokens&quot;: 200</span>
+<span class="s1">    }&#39;</span><span class="w"> </span>http://localhost:8080/v1/chat/completions
 </pre></div>
 </div>
 </section>
 </section>
 </section>
 <section id="id16">
-<span id="性能测试"></span><h2>性能测试<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h2>
+<h2>性能测试<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h2>
 <section id="vllm-bench">
-<span id="vllm-bench测试"></span><h3>VLLM bench测试<a class="headerlink" href="#vllm-bench" title="Link to this heading">¶</a></h3>
+<h3>VLLM bench测试<a class="headerlink" href="#vllm-bench" title="Link to this heading">¶</a></h3>
 <p>新建<code class="docutils literal notranslate"><span class="pre">vllm_bench_test/run_vllm_bench.py</span></code>,  修改<code class="docutils literal notranslate"><span class="pre">TOKENIZER_PATH</span></code>为对应模型的权重路径:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/usr/bin/env python3</span>
 
-<span class="sd">"""</span>
+<span class="sd">&quot;&quot;&quot;</span>
 <span class="sd">vLLM Benchmark Runner - Single Test</span>
 <span class="sd">运行单个 vLLM benchmark 测试</span>
 
@@ -1054,7 +1054,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 <span class="sd">    --output-dir      输出目录（默认: 当前目录）</span>
 <span class="sd">    --seed            随机种子（默认: 1000）</span>
 <span class="sd">    --request-rate    请求速率（不传则不限制）</span>
-<span class="sd">"""</span>
+<span class="sd">&quot;&quot;&quot;</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">argparse</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
@@ -1067,10 +1067,10 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 
 <span class="c1"># TODO： Need to modify</span>
 
-<span class="n">BENCH_HOST</span> <span class="o">=</span> <span class="s2">"localhost"</span>
+<span class="n">BENCH_HOST</span> <span class="o">=</span> <span class="s2">&quot;localhost&quot;</span>
 <span class="n">BENCH_PORT</span> <span class="o">=</span> <span class="mi">8080</span>
-<span class="n">MODEL</span> <span class="o">=</span> <span class="s2">"dsv4"</span>
-<span class="n">TOKENIZER_PATH</span> <span class="o">=</span> <span class="s2">"/mnt/cephfs/models/DeepSeek-V4-Flash-w8a8-mtp"</span>
+<span class="n">MODEL</span> <span class="o">=</span> <span class="s2">&quot;dsv4&quot;</span>
+<span class="n">TOKENIZER_PATH</span> <span class="o">=</span> <span class="s2">&quot;/mnt/cephfs/models/DeepSeek-V4-Flash-w8a8-mtp&quot;</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">run_bench</span><span class="p">(</span>
     <span class="n">total_len</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -1083,7 +1083,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
     <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1000</span><span class="p">,</span>
     <span class="n">request_rate</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;</span>
 <span class="sd">    运行 vLLM benchmark 测试</span>
 
 <span class="sd">    Args:</span>
@@ -1096,17 +1096,17 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 <span class="sd">        output_dir: 输出目录</span>
 <span class="sd">        seed: 随机种子</span>
 <span class="sd">        request_rate: 请求速率（None 表示不限制）</span>
-<span class="sd">    """</span>
+<span class="sd">    &quot;&quot;&quot;</span>
     <span class="c1"># 计算前缀和后缀长度</span>
     <span class="n">prefix_len</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">total_len</span> <span class="o">*</span> <span class="n">repeat_prefix_ratio</span><span class="p">)</span>
     <span class="n">suffix_len</span> <span class="o">=</span> <span class="n">total_len</span> <span class="o">-</span> <span class="n">prefix_len</span>
 
-    <span class="nb">print</span><span class="p">(</span><span class="s2">"=======bench info========"</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"总长度: </span><span class="si">{</span><span class="n">total_len</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"重复前缀率: </span><span class="si">{</span><span class="n">repeat_prefix_ratio</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"前缀长度: </span><span class="si">{</span><span class="n">prefix_len</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"输出长度: </span><span class="si">{</span><span class="n">output_len</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"并发数: </span><span class="si">{</span><span class="n">concurrency</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;=======bench info========&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;总长度: </span><span class="si">{</span><span class="n">total_len</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;重复前缀率: </span><span class="si">{</span><span class="n">repeat_prefix_ratio</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;前缀长度: </span><span class="si">{</span><span class="n">prefix_len</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;输出长度: </span><span class="si">{</span><span class="n">output_len</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;并发数: </span><span class="si">{</span><span class="n">concurrency</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
 
     <span class="c1"># 创建输出目录</span>
     <span class="k">if</span> <span class="n">output_dir</span><span class="p">:</span>
@@ -1114,32 +1114,32 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 
     <span class="c1"># 构建 vllm bench serve 命令</span>
     <span class="n">cmd</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"vllm"</span><span class="p">,</span> <span class="s2">"bench"</span><span class="p">,</span> <span class="s2">"serve"</span><span class="p">,</span>
-        <span class="s2">"--backend"</span><span class="p">,</span> <span class="s2">"openai-chat"</span><span class="p">,</span>
-        <span class="s2">"--endpoint"</span><span class="p">,</span> <span class="s2">"/v1/chat/completions"</span><span class="p">,</span>
-        <span class="s2">"--dataset-name"</span><span class="p">,</span> <span class="s2">"prefix_repetition"</span><span class="p">,</span>
-        <span class="s2">"--prefix-repetition-prefix-len"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">prefix_len</span><span class="p">),</span>
-        <span class="s2">"--prefix-repetition-suffix-len"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">suffix_len</span><span class="p">),</span>
-        <span class="s2">"--prefix-repetition-output-len"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">output_len</span><span class="p">),</span>
-        <span class="s2">"--num-prompts"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">num_prompts</span><span class="p">),</span>
-        <span class="s2">"--prefix-repetition-num-prefixes"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">num_prefixes</span><span class="p">),</span>
-        <span class="s2">"--ignore-eos"</span><span class="p">,</span>
-        <span class="s2">"--model"</span><span class="p">,</span> <span class="n">MODEL</span><span class="p">,</span>
-        <span class="s2">"--tokenizer"</span><span class="p">,</span> <span class="n">TOKENIZER_PATH</span><span class="p">,</span>
-        <span class="s2">"--seed"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">seed</span><span class="p">),</span>
-        <span class="s2">"--host"</span><span class="p">,</span> <span class="n">BENCH_HOST</span><span class="p">,</span>
-        <span class="s2">"--port"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">BENCH_PORT</span><span class="p">),</span>
-        <span class="s2">"--max-concurrency"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">concurrency</span><span class="p">),</span>
+        <span class="s2">&quot;vllm&quot;</span><span class="p">,</span> <span class="s2">&quot;bench&quot;</span><span class="p">,</span> <span class="s2">&quot;serve&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--backend&quot;</span><span class="p">,</span> <span class="s2">&quot;openai-chat&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--endpoint&quot;</span><span class="p">,</span> <span class="s2">&quot;/v1/chat/completions&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--dataset-name&quot;</span><span class="p">,</span> <span class="s2">&quot;prefix_repetition&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--prefix-repetition-prefix-len&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">prefix_len</span><span class="p">),</span>
+        <span class="s2">&quot;--prefix-repetition-suffix-len&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">suffix_len</span><span class="p">),</span>
+        <span class="s2">&quot;--prefix-repetition-output-len&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">output_len</span><span class="p">),</span>
+        <span class="s2">&quot;--num-prompts&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">num_prompts</span><span class="p">),</span>
+        <span class="s2">&quot;--prefix-repetition-num-prefixes&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">num_prefixes</span><span class="p">),</span>
+        <span class="s2">&quot;--ignore-eos&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;--model&quot;</span><span class="p">,</span> <span class="n">MODEL</span><span class="p">,</span>
+        <span class="s2">&quot;--tokenizer&quot;</span><span class="p">,</span> <span class="n">TOKENIZER_PATH</span><span class="p">,</span>
+        <span class="s2">&quot;--seed&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">seed</span><span class="p">),</span>
+        <span class="s2">&quot;--host&quot;</span><span class="p">,</span> <span class="n">BENCH_HOST</span><span class="p">,</span>
+        <span class="s2">&quot;--port&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">BENCH_PORT</span><span class="p">),</span>
+        <span class="s2">&quot;--max-concurrency&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">concurrency</span><span class="p">),</span>
     <span class="p">]</span>
 
     <span class="c1"># 如果指定了 request_rate，添加到命令</span>
     <span class="k">if</span> <span class="n">request_rate</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">cmd</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="s2">"--request-rate"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">request_rate</span><span class="p">)])</span>
+        <span class="n">cmd</span><span class="o">.</span><span class="n">extend</span><span class="p">([</span><span class="s2">&quot;--request-rate&quot;</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">request_rate</span><span class="p">)])</span>
 
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="se">\n</span><span class="s2">执行命令:"</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="s2">" "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">cmd</span><span class="p">))</span>
-    <span class="nb">print</span><span class="p">(</span><span class="s2">"==============="</span><span class="p">)</span>
-    <span class="nb">print</span><span class="p">(</span><span class="s2">""</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="se">\n</span><span class="s2">执行命令:&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot; &quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">cmd</span><span class="p">))</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;===============&quot;</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;&quot;</span><span class="p">)</span>
 
     <span class="c1"># 运行命令</span>
     <span class="n">result</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">cmd</span><span class="p">,</span> <span class="n">capture_output</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
@@ -1147,29 +1147,29 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
     <span class="k">return</span> <span class="n">result</span><span class="o">.</span><span class="n">returncode</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
-    <span class="n">parser</span> <span class="o">=</span> <span class="n">argparse</span><span class="o">.</span><span class="n">ArgumentParser</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="s2">"运行 vLLM benchmark 单次测试"</span><span class="p">)</span>
+    <span class="n">parser</span> <span class="o">=</span> <span class="n">argparse</span><span class="o">.</span><span class="n">ArgumentParser</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="s2">&quot;运行 vLLM benchmark 单次测试&quot;</span><span class="p">)</span>
 
     <span class="c1"># 必需参数</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--total-len"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"总长度（例如 32768 表示 32k）"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--repeat-prefix-ratio"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"重复前缀率（例如 0.9）"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--output-len"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"输出长度"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--num-prompts"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"prompt 数量"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--num-prefixes"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"prefix 数量"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--concurrency"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"并发数"</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--total-len&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;总长度（例如 32768 表示 32k）&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--repeat-prefix-ratio&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;重复前缀率（例如 0.9）&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--output-len&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;输出长度&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--num-prompts&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;prompt 数量&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--num-prefixes&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;prefix 数量&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--concurrency&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;并发数&quot;</span><span class="p">)</span>
 
     <span class="c1"># 可选参数</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--output-dir"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="s2">"."</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"输出目录（默认: 当前目录）"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--seed"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="mi">1000</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"随机种子（默认: 1000）"</span><span class="p">)</span>
-    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">"--request-rate"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-                        <span class="n">help</span><span class="o">=</span><span class="s2">"请求速率（不传则不限制）"</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--output-dir&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">str</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="s2">&quot;.&quot;</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;输出目录（默认: 当前目录）&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--seed&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">int</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="mi">1000</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;随机种子（默认: 1000）&quot;</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s2">&quot;--request-rate&quot;</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+                        <span class="n">help</span><span class="o">=</span><span class="s2">&quot;请求速率（不传则不限制）&quot;</span><span class="p">)</span>
 
     <span class="n">args</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">parse_args</span><span class="p">()</span>
 
@@ -1187,7 +1187,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/mnt/cephfs/models/Deep
 
     <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="n">returncode</span><span class="p">)</span>
 
-<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">&quot;__main__&quot;</span><span class="p">:</span>
     <span class="n">main</span><span class="p">()</span>
 </pre></div>
 </div>
@@ -1244,9 +1244,9 @@ nohup<span class="w"> </span>python<span class="w"> </span>run_vllm_bench.py<spa
 </div>
 </section>
 <section id="id17">
-<span id="缓存命中率监控"></span><h3>缓存命中率监控<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
+<h3>缓存命中率监控<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
 <section id="id18">
-<span id="查看-vllm-日志"></span><h4>查看 vLLM 日志<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h4>
+<h4>查看 vLLM 日志<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h4>
 <p>按需修改日志文件路径<code class="docutils literal notranslate"><span class="pre">vllm_log.log</span></code></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 查看最新日志</span>
 
@@ -1254,12 +1254,12 @@ tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log
 
 <span class="c1"># 实时监控命中率相关日志</span>
 
-tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"Prefix cache hit rate|External prefix cache hit rate|num_computed_tokens"</span>
+tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;Prefix cache hit rate|External prefix cache hit rate|num_computed_tokens&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="id19">
-<span id="使用脚本持续监控命中率"></span><h4>使用脚本持续监控命中率<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h4>
+<h4>使用脚本持续监控命中率<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h4>
 <p>如果当前环境包含 <code class="docutils literal notranslate"><span class="pre">vllm-ascend</span></code> 仓库源码，可以使用仓库自带脚本持续观测命中率：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span>-u<span class="w"> </span>http://localhost:18020/metrics<span class="w"> </span>-i<span class="w"> </span><span class="m">10</span>
 
@@ -1281,7 +1281,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 </ul>
 </section>
 <section id="id20">
-<span id="缓存命中率指标说明"></span><h4>缓存命中率指标说明<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h4>
+<h4>缓存命中率指标说明<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1311,7 +1311,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 </pre></div>
 </div>
 <p><strong>查看单次请求是否命中</strong>：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>grep<span class="w"> </span><span class="s2">"num_computed_tokens"</span><span class="w"> </span><span class="nv">$LOG_FILE</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>grep<span class="w"> </span><span class="s2">&quot;num_computed_tokens&quot;</span><span class="w"> </span><span class="nv">$LOG_FILE</span>
 </pre></div>
 </div>
 <p>如果 <code class="docutils literal notranslate"><span class="pre">num_computed_tokens</span> <span class="pre">&gt;</span> <span class="pre">0</span></code>，表示该请求命中了缓存。</p>
@@ -1319,9 +1319,9 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 </section>
 </section>
 <section id="id21">
-<span id="可靠性检查"></span><h2>可靠性检查<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
+<h2>可靠性检查<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
 <section id="id22">
-<span id="可靠性方案介绍"></span><h3>可靠性方案介绍<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
+<h3>可靠性方案介绍<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
 <p>在8机大EP部署场景中，可靠性方案主要依赖健康检查实现。建议使用监控系统通过存活探针周期性针对vllm服务、元戎、ETCD进行存活检测，若检测失败则重启推理服务容器，进行一次完整推理部署操作。 健康检查脚本目录结构如下图所示：</p>
 <p><img alt="image-20260526154318108" src="https://gitee.com/iamk123/md_pic/raw/master/image-20260526154318108.png" /></p>
 <p>注意事项：</p>
@@ -1331,7 +1331,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 </ul>
 </section>
 <section id="id23">
-<span id="就绪探针检查脚本"></span><h3>就绪探针检查脚本<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
+<h3>就绪探针检查脚本<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
 <p>拉起服务后进行首次可用性检查，脚本执行操作如下：</p>
 <ul class="simple">
 <li><p>在主节点构造http协议请求模型服务(v1/chat/comoletions)；</p></li>
@@ -1346,28 +1346,28 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 
 <span class="n">logging</span><span class="o">.</span><span class="n">basicConfig</span><span class="p">(</span>
-    <span class="nb">format</span><span class="o">=</span><span class="s1">'</span><span class="si">%(asctime)s</span><span class="s1"> [</span><span class="si">%(levelname)s</span><span class="s1">] [</span><span class="si">%(filename)s</span><span class="s1">:</span><span class="si">%(lineno)d</span><span class="s1">] </span><span class="si">%(message)s</span><span class="s1">'</span><span class="p">,</span>
-    <span class="n">datefmt</span><span class="o">=</span><span class="s1">'%Y-%m-</span><span class="si">%d</span><span class="s1"> %H:%M:%S'</span><span class="p">,</span>
+    <span class="nb">format</span><span class="o">=</span><span class="s1">&#39;</span><span class="si">%(asctime)s</span><span class="s1"> [</span><span class="si">%(levelname)s</span><span class="s1">] [</span><span class="si">%(filename)s</span><span class="s1">:</span><span class="si">%(lineno)d</span><span class="s1">] </span><span class="si">%(message)s</span><span class="s1">&#39;</span><span class="p">,</span>
+    <span class="n">datefmt</span><span class="o">=</span><span class="s1">&#39;%Y-%m-</span><span class="si">%d</span><span class="s1"> %H:%M:%S&#39;</span><span class="p">,</span>
     <span class="n">level</span><span class="o">=</span><span class="n">logging</span><span class="o">.</span><span class="n">INFO</span><span class="p">,</span>
-    <span class="n">filename</span><span class="o">=</span><span class="s1">'./health_check_probe.log'</span><span class="p">,</span>
-    <span class="n">filemode</span><span class="o">=</span><span class="s1">'a'</span>
+    <span class="n">filename</span><span class="o">=</span><span class="s1">&#39;./health_check_probe.log&#39;</span><span class="p">,</span>
+    <span class="n">filemode</span><span class="o">=</span><span class="s1">&#39;a&#39;</span>
 <span class="p">)</span>
 
-<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">&quot;__main__&quot;</span><span class="p">:</span>
     <span class="n">hostname</span> <span class="o">=</span> <span class="n">socket</span><span class="o">.</span><span class="n">gethostname</span><span class="p">()</span>
     <span class="n">local_ip</span> <span class="o">=</span> <span class="n">socket</span><span class="o">.</span><span class="n">gethostbyname</span><span class="p">(</span><span class="n">hostname</span><span class="p">)</span>
-    <span class="n">api_url</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"http://</span><span class="si">{</span><span class="n">local_ip</span><span class="si">}</span><span class="s2">:18020/v1/chat/completions"</span>
+    <span class="n">api_url</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">&quot;http://</span><span class="si">{</span><span class="n">local_ip</span><span class="si">}</span><span class="s2">:18020/v1/chat/completions&quot;</span>
 
     <span class="n">headers</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="s1">'Content-Type'</span><span class="p">:</span> <span class="s1">'application/json'</span><span class="p">,</span>
+        <span class="s1">&#39;Content-Type&#39;</span><span class="p">:</span> <span class="s1">&#39;application/json&#39;</span><span class="p">,</span>
     <span class="p">}</span>
     <span class="n">request_data</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"deepseek_v4"</span><span class="p">,</span>
-        <span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"hello"</span><span class="p">}],</span>
-        <span class="s2">"stream"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="s2">"max_tokens"</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span>
-        <span class="s2">"temperature"</span><span class="p">:</span> <span class="mf">0.6</span><span class="p">,</span>
-        <span class="s2">"chat_template_kwargs"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"enable_thinking"</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
+        <span class="s2">&quot;model&quot;</span><span class="p">:</span> <span class="s2">&quot;deepseek_v4&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;messages&quot;</span><span class="p">:</span> <span class="p">[{</span><span class="s2">&quot;role&quot;</span><span class="p">:</span> <span class="s2">&quot;user&quot;</span><span class="p">,</span> <span class="s2">&quot;content&quot;</span><span class="p">:</span> <span class="s2">&quot;hello&quot;</span><span class="p">}],</span>
+        <span class="s2">&quot;stream&quot;</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="s2">&quot;max_tokens&quot;</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span>
+        <span class="s2">&quot;temperature&quot;</span><span class="p">:</span> <span class="mf">0.6</span><span class="p">,</span>
+        <span class="s2">&quot;chat_template_kwargs&quot;</span><span class="p">:</span> <span class="p">{</span><span class="s2">&quot;enable_thinking&quot;</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
     <span class="p">}</span>
 
     <span class="k">try</span><span class="p">:</span>
@@ -1379,25 +1379,25 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
             <span class="n">timeout</span><span class="o">=</span><span class="mi">1200</span>
         <span class="p">)</span>
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"requests post failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;requests post failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">response</span><span class="o">.</span><span class="n">status_code</span> <span class="o">!=</span> <span class="mi">200</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Response error, status code: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">status_code</span><span class="si">}</span><span class="s2">, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Response error, status code: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">status_code</span><span class="si">}</span><span class="s2">, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="k">try</span><span class="p">:</span>
         <span class="n">response_info</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">response_info</span><span class="p">[</span><span class="s1">'choices'</span><span class="p">][</span><span class="mi">0</span><span class="p">][</span><span class="s1">'message'</span><span class="p">][</span><span class="s1">'content'</span><span class="p">])</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"response content len is 0"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">response_info</span><span class="p">[</span><span class="s1">&#39;choices&#39;</span><span class="p">][</span><span class="mi">0</span><span class="p">][</span><span class="s1">&#39;message&#39;</span><span class="p">][</span><span class="s1">&#39;content&#39;</span><span class="p">])</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">&quot;response content len is 0&quot;</span><span class="p">)</span>
             <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-        <span class="nb">print</span><span class="p">(</span><span class="s2">"vLLM serve check success!"</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;vLLM serve check success!&quot;</span><span class="p">)</span>
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"json parse failed, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;json parse failed, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"health check success, response: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Master node health check completed"</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;health check success, response: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">&quot;Master node health check completed&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">vllm_probe.py</span></code>用法：</p>
@@ -1413,7 +1413,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 </div>
 </section>
 <section id="id24">
-<span id="存活探针检查脚本"></span><h3>存活探针检查脚本<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
+<h3>存活探针检查脚本<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
 <p>部署过程中可手动执行以下脚本验证各组件状态；部署后运行期间，可将这些脚本加入监控系统中周期性执行。</p>
 <p>脚本执行流程如下：</p>
 <ul class="simple">
@@ -1431,69 +1431,69 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 
 <span class="n">logging</span><span class="o">.</span><span class="n">basicConfig</span><span class="p">(</span>
-    <span class="nb">format</span><span class="o">=</span><span class="s1">'</span><span class="si">%(asctime)s</span><span class="s1"> [</span><span class="si">%(levelname)s</span><span class="s1">] [</span><span class="si">%(filename)s</span><span class="s1">:</span><span class="si">%(lineno)d</span><span class="s1">] </span><span class="si">%(message)s</span><span class="s1">'</span><span class="p">,</span>
-    <span class="n">datefmt</span><span class="o">=</span><span class="s1">'%Y-%m-</span><span class="si">%d</span><span class="s1"> %H:%M:%S'</span><span class="p">,</span>
+    <span class="nb">format</span><span class="o">=</span><span class="s1">&#39;</span><span class="si">%(asctime)s</span><span class="s1"> [</span><span class="si">%(levelname)s</span><span class="s1">] [</span><span class="si">%(filename)s</span><span class="s1">:</span><span class="si">%(lineno)d</span><span class="s1">] </span><span class="si">%(message)s</span><span class="s1">&#39;</span><span class="p">,</span>
+    <span class="n">datefmt</span><span class="o">=</span><span class="s1">&#39;%Y-%m-</span><span class="si">%d</span><span class="s1"> %H:%M:%S&#39;</span><span class="p">,</span>
     <span class="n">level</span><span class="o">=</span><span class="n">logging</span><span class="o">.</span><span class="n">INFO</span><span class="p">,</span>
-    <span class="n">filename</span><span class="o">=</span><span class="s1">'./health_check_probe.log'</span><span class="p">,</span>
-    <span class="n">filemode</span><span class="o">=</span><span class="s1">'a'</span>
+    <span class="n">filename</span><span class="o">=</span><span class="s1">&#39;./health_check_probe.log&#39;</span><span class="p">,</span>
+    <span class="n">filemode</span><span class="o">=</span><span class="s1">&#39;a&#39;</span>
 <span class="p">)</span>
 
-<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">&quot;__main__&quot;</span><span class="p">:</span>
     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"Please specify node role: master or slave"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">&quot;Please specify node role: master or slave&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="n">node_role</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
-    <span class="k">if</span> <span class="n">node_role</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"master"</span><span class="p">,</span> <span class="s2">"slave"</span><span class="p">]:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Invalid node role: </span><span class="si">{</span><span class="n">node_role</span><span class="si">}</span><span class="s2">. Please use 'master' or 'slave'"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">node_role</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">&quot;master&quot;</span><span class="p">,</span> <span class="s2">&quot;slave&quot;</span><span class="p">]:</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Invalid node role: </span><span class="si">{</span><span class="n">node_role</span><span class="si">}</span><span class="s2">. Please use &#39;master&#39; or &#39;slave&#39;&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="c1"># 1、Check yuanrong</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="n">ret</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">([</span><span class="s2">"bash"</span><span class="p">,</span> <span class="s2">"./yr_liveness_check.sh"</span><span class="p">])</span>
+        <span class="n">ret</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">([</span><span class="s2">&quot;bash&quot;</span><span class="p">,</span> <span class="s2">&quot;./yr_liveness_check.sh&quot;</span><span class="p">])</span>
         <span class="k">if</span> <span class="n">ret</span><span class="o">.</span><span class="n">returncode</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"yuanrong check fail !"</span><span class="p">)</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">&quot;yuanrong check fail !&quot;</span><span class="p">)</span>
             <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"yuanrong check failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;yuanrong check failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"yuanrong check success !"</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">&quot;yuanrong check success !&quot;</span><span class="p">)</span>
 
     <span class="c1"># only master node need to check etcd &amp; vllm serve</span>
-    <span class="k">if</span> <span class="n">node_role</span> <span class="o">==</span> <span class="s2">"slave"</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Slave node health check completed (only yuanrong check)"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">node_role</span> <span class="o">==</span> <span class="s2">&quot;slave&quot;</span><span class="p">:</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">&quot;Slave node health check completed (only yuanrong check)&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Master node health check start"</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">&quot;Master node health check start&quot;</span><span class="p">)</span>
 
     <span class="n">local_ip</span> <span class="o">=</span> <span class="n">socket</span><span class="o">.</span><span class="n">gethostbyname</span><span class="p">(</span><span class="n">socket</span><span class="o">.</span><span class="n">gethostname</span><span class="p">())</span>
 
     <span class="c1"># 2、Check ETCD：Master node should check etcd</span>
     <span class="n">etcd_port</span> <span class="o">=</span> <span class="mi">12379</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="n">ret</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">([</span><span class="s2">"bash"</span><span class="p">,</span> <span class="s2">"./etcd_liveness_check.sh"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">local_ip</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">etcd_port</span><span class="si">}</span><span class="s2">"</span><span class="p">])</span>
+        <span class="n">ret</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">([</span><span class="s2">&quot;bash&quot;</span><span class="p">,</span> <span class="s2">&quot;./etcd_liveness_check.sh&quot;</span><span class="p">,</span> <span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">local_ip</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">etcd_port</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">])</span>
         <span class="k">if</span> <span class="n">ret</span><span class="o">.</span><span class="n">returncode</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"etcd check fail !"</span><span class="p">)</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">&quot;etcd check fail !&quot;</span><span class="p">)</span>
             <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"etcd check failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;etcd check failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"yuanrong etcd check success !"</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">&quot;yuanrong etcd check success !&quot;</span><span class="p">)</span>
 
     <span class="c1"># Check vllm serve</span>
-    <span class="n">api_url</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"http://</span><span class="si">{</span><span class="n">local_ip</span><span class="si">}</span><span class="s2">:18020/v1/chat/completions"</span>
+    <span class="n">api_url</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">&quot;http://</span><span class="si">{</span><span class="n">local_ip</span><span class="si">}</span><span class="s2">:18020/v1/chat/completions&quot;</span>
 
     <span class="n">headers</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="s1">'Content-Type'</span><span class="p">:</span> <span class="s1">'application/json'</span><span class="p">,</span>
+        <span class="s1">&#39;Content-Type&#39;</span><span class="p">:</span> <span class="s1">&#39;application/json&#39;</span><span class="p">,</span>
     <span class="p">}</span>
     <span class="n">request_data</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="s2">"model"</span><span class="p">:</span> <span class="s2">"deepseek_v4"</span><span class="p">,</span>
-        <span class="s2">"messages"</span><span class="p">:</span> <span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"hello"</span><span class="p">}],</span>
-        <span class="s2">"stream"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="s2">"max_tokens"</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span>
-        <span class="s2">"temperature"</span><span class="p">:</span> <span class="mf">0.6</span><span class="p">,</span>
-        <span class="s2">"chat_template_kwargs"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"enable_thinking"</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
+        <span class="s2">&quot;model&quot;</span><span class="p">:</span> <span class="s2">&quot;deepseek_v4&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;messages&quot;</span><span class="p">:</span> <span class="p">[{</span><span class="s2">&quot;role&quot;</span><span class="p">:</span> <span class="s2">&quot;user&quot;</span><span class="p">,</span> <span class="s2">&quot;content&quot;</span><span class="p">:</span> <span class="s2">&quot;hello&quot;</span><span class="p">}],</span>
+        <span class="s2">&quot;stream&quot;</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="s2">&quot;max_tokens&quot;</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span>
+        <span class="s2">&quot;temperature&quot;</span><span class="p">:</span> <span class="mf">0.6</span><span class="p">,</span>
+        <span class="s2">&quot;chat_template_kwargs&quot;</span><span class="p">:</span> <span class="p">{</span><span class="s2">&quot;enable_thinking&quot;</span><span class="p">:</span> <span class="kc">False</span><span class="p">}</span>
     <span class="p">}</span>
 
     <span class="k">try</span><span class="p">:</span>
@@ -1505,26 +1505,26 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
             <span class="n">timeout</span><span class="o">=</span><span class="mi">1200</span>
         <span class="p">)</span>
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"requests post failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;requests post failed, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">response</span><span class="o">.</span><span class="n">status_code</span> <span class="o">!=</span> <span class="mi">200</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"response error, status code: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">status_code</span><span class="si">}</span><span class="s2">, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;response error, status code: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">status_code</span><span class="si">}</span><span class="s2">, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
     <span class="k">try</span><span class="p">:</span>
         <span class="n">response_info</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="p">)</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">response_info</span><span class="p">[</span><span class="s2">"choices"</span><span class="p">][</span><span class="mi">0</span><span class="p">][</span><span class="s2">"message"</span><span class="p">][</span><span class="s2">"content"</span><span class="p">])</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"response content len is 0"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">response_info</span><span class="p">[</span><span class="s2">&quot;choices&quot;</span><span class="p">][</span><span class="mi">0</span><span class="p">][</span><span class="s2">&quot;message&quot;</span><span class="p">][</span><span class="s2">&quot;content&quot;</span><span class="p">])</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">&quot;response content len is 0&quot;</span><span class="p">)</span>
             <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-        <span class="nb">print</span><span class="p">(</span><span class="s2">"vLLM serve check success!"</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;vLLM serve check success!&quot;</span><span class="p">)</span>
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"json parse failed, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">logging</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;json parse failed, text: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">, Exception: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
         <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">"health check success, response: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;health check success, response: </span><span class="si">{</span><span class="n">response</span><span class="o">.</span><span class="n">text</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
 
-    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"end"</span><span class="p">)</span>
+    <span class="n">logging</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">&quot;end&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">vllm_probe_yr.py</span></code>脚本依赖<code class="docutils literal notranslate"><span class="pre">utils.sh</span></code>、<code class="docutils literal notranslate"><span class="pre">etcd_liveness_check.sh</span></code>、<code class="docutils literal notranslate"><span class="pre">yr_liveness_check.sh</span></code>, 内容如下：</p>
@@ -1533,7 +1533,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 
 <span class="c1"># Copyright (c) Huawei Technologies Co., Ltd. 2024. All rights reserved.</span>
 
-<span class="c1"># # Licensed under the Apache License, Version 2.0 (the "License");</span>
+<span class="c1"># # Licensed under the Apache License, Version 2.0 (the &quot;License&quot;);</span>
 
 <span class="c1"># you may not use this file except in compliance with the License.</span>
 
@@ -1543,7 +1543,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 
 <span class="c1"># # Unless required by applicable law or agreed to in writing, software</span>
 
-<span class="c1"># distributed under the License is distributed on an "AS IS" BASIS,</span>
+<span class="c1"># distributed under the License is distributed on an &quot;AS IS&quot; BASIS,</span>
 
 <span class="c1"># WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.</span>
 
@@ -1555,7 +1555,7 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 
 <span class="nb">shopt</span><span class="w"> </span>-s<span class="w"> </span>expand_aliases
 
-<span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_WORK_DIR</span><span class="o">=</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>readlink<span class="w"> </span>-f<span class="w"> </span><span class="s2">"</span><span class="nv">$0</span><span class="s2">"</span><span class="k">)</span><span class="s2">"</span><span class="k">)</span>
+<span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_WORK_DIR</span><span class="o">=</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>readlink<span class="w"> </span>-f<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$0</span><span class="s2">&quot;</span><span class="k">)</span><span class="s2">&quot;</span><span class="k">)</span>
 <span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_LOG_FILE</span><span class="o">=</span><span class="si">${</span><span class="nv">WORKER_LOG_DIR</span><span class="si">}</span>/container.log
 <span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_LOCK_FILE</span><span class="o">=</span><span class="si">${</span><span class="nv">WORKER_LOG_DIR</span><span class="si">}</span>/.loglock
 <span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_LOCK_DIR</span><span class="o">=</span><span class="si">${</span><span class="nv">WORKER_LOG_DIR</span><span class="si">}</span>/.loglockdir
@@ -1563,26 +1563,26 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 <span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_MAX_LOG_COUNT</span><span class="o">=</span><span class="m">9</span><span class="w"> </span><span class="c1"># not include the current log file.</span>
 <span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_PREFIX</span><span class="o">=</span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="p">%.*</span><span class="si">}</span>
 <span class="nb">readonly</span><span class="w"> </span><span class="nv">UTILS_SUFFIX</span><span class="o">=</span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="p">##*.</span><span class="si">}</span>
-<span class="nb">alias</span><span class="w"> </span><span class="nv">ilog</span><span class="o">=</span><span class="s1">'utils_log I ${BASH_SOURCE##*/}:$LINENO'</span>
-<span class="nb">alias</span><span class="w"> </span><span class="nv">wlog</span><span class="o">=</span><span class="s1">'utils_log W ${BASH_SOURCE##*/}:$LINENO'</span>
-<span class="nb">alias</span><span class="w"> </span><span class="nv">elog</span><span class="o">=</span><span class="s1">'utils_log E ${BASH_SOURCE##*/}:$LINENO'</span>
+<span class="nb">alias</span><span class="w"> </span><span class="nv">ilog</span><span class="o">=</span><span class="s1">&#39;utils_log I ${BASH_SOURCE##*/}:$LINENO&#39;</span>
+<span class="nb">alias</span><span class="w"> </span><span class="nv">wlog</span><span class="o">=</span><span class="s1">&#39;utils_log W ${BASH_SOURCE##*/}:$LINENO&#39;</span>
+<span class="nb">alias</span><span class="w"> </span><span class="nv">elog</span><span class="o">=</span><span class="s1">&#39;utils_log E ${BASH_SOURCE##*/}:$LINENO&#39;</span>
 
 <span class="k">function</span><span class="w"> </span>utils_log_impl<span class="o">()</span><span class="w"> </span><span class="o">{</span>
-<span class="w">    </span><span class="nb">echo</span><span class="w"> </span>-e<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>date<span class="w"> </span>-u<span class="w"> </span><span class="s1">'+%Y-%m-%dT%H:%M:%S.%6N'</span><span class="k">)</span><span class="s2"> | </span><span class="nv">$1</span><span class="s2"> | </span><span class="nv">$2</span><span class="s2"> |  | </span><span class="nv">$$</span><span class="s2"> |  |  | </span><span class="nv">$3</span><span class="s2">"</span><span class="w"> </span>&gt;&gt;<span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span>
-<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s2">"E"</span><span class="w"> </span>-o<span class="w"> </span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s2">"W"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">        </span><span class="nb">echo</span><span class="w"> </span>-e<span class="w"> </span><span class="s2">"</span><span class="nv">$3</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="w">    </span><span class="nb">echo</span><span class="w"> </span>-e<span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>date<span class="w"> </span>-u<span class="w"> </span><span class="s1">&#39;+%Y-%m-%dT%H:%M:%S.%6N&#39;</span><span class="k">)</span><span class="s2"> | </span><span class="nv">$1</span><span class="s2"> | </span><span class="nv">$2</span><span class="s2"> |  | </span><span class="nv">$$</span><span class="s2"> |  |  | </span><span class="nv">$3</span><span class="s2">&quot;</span><span class="w"> </span>&gt;&gt;<span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$1</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s2">&quot;E&quot;</span><span class="w"> </span>-o<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$1</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s2">&quot;W&quot;</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">        </span><span class="nb">echo</span><span class="w"> </span>-e<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$3</span><span class="s2">&quot;</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
 <span class="w">    </span><span class="k">fi</span>
 <span class="o">}</span>
 
 <span class="k">function</span><span class="w"> </span>utils_rm_logfile<span class="o">()</span><span class="w"> </span><span class="o">{</span>
 <span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">files</span><span class="o">=(</span><span class="k">$(</span>ls<span class="w"> </span><span class="si">${</span><span class="nv">UTILS_PREFIX</span><span class="si">}</span>.*.<span class="si">${</span><span class="nv">UTILS_SUFFIX</span><span class="si">}</span><span class="k">)</span><span class="o">)</span>
 <span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">to_del_count</span><span class="o">=</span><span class="k">$((</span><span class="si">${#</span><span class="nv">files</span><span class="p">[@]</span><span class="si">}</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nv">$UTILS_MAX_LOG_COUNT</span><span class="k">))</span>
-<span class="w">    </span><span class="k">for</span><span class="w"> </span>file<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">files</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">    </span><span class="k">for</span><span class="w"> </span>file<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">files</span><span class="p">[@]</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
 <span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="si">${</span><span class="nv">to_del_count</span><span class="si">}</span><span class="w"> </span>-lt<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
 <span class="w">            </span><span class="k">break</span>
 <span class="w">        </span><span class="k">fi</span>
 <span class="w">        </span><span class="nv">to_del_count</span><span class="o">=</span><span class="k">$((</span><span class="nv">to_del_count</span><span class="o">-</span><span class="m">1</span><span class="k">))</span>
-<span class="w">        </span>utils_log_impl<span class="w"> </span>I<span class="w"> </span><span class="si">${</span><span class="nv">BASH_SOURCE</span><span class="p">##*/</span><span class="si">}</span>:<span class="nv">$LINENO</span><span class="w"> </span><span class="s2">"rm log file </span><span class="si">${</span><span class="nv">file</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">        </span>utils_log_impl<span class="w"> </span>I<span class="w"> </span><span class="si">${</span><span class="nv">BASH_SOURCE</span><span class="p">##*/</span><span class="si">}</span>:<span class="nv">$LINENO</span><span class="w"> </span><span class="s2">&quot;rm log file </span><span class="si">${</span><span class="nv">file</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">        </span>rm<span class="w"> </span><span class="si">${</span><span class="nv">file</span><span class="si">}</span>
 <span class="w">    </span><span class="k">done</span>
 <span class="o">}</span>
@@ -1590,9 +1590,9 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 <span class="c1"># rotate the logs if log file exceeds the max size</span>
 
 <span class="k">function</span><span class="w"> </span>utils_rotate_logfile<span class="o">()</span><span class="w"> </span><span class="o">{</span>
-<span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">cur_time_str</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>-u<span class="w"> </span><span class="s2">"+%Y%m%d%H%M%S"</span><span class="k">)</span>
+<span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">cur_time_str</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>-u<span class="w"> </span><span class="s2">&quot;+%Y%m%d%H%M%S&quot;</span><span class="k">)</span>
 <span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">new_log_file</span><span class="o">=</span><span class="si">${</span><span class="nv">UTILS_PREFIX</span><span class="si">}</span>.<span class="si">${</span><span class="nv">cur_time_str</span><span class="si">}</span>.<span class="si">${</span><span class="nv">UTILS_SUFFIX</span><span class="si">}</span>
-<span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">file_size</span><span class="o">=</span><span class="k">$((</span><span class="nv">du</span><span class="w"> </span><span class="o">-</span><span class="nv">b</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">echo</span><span class="w"> </span><span class="m">0</span><span class="o">)</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="nv">awk</span><span class="w"> </span><span class="s1">'{print $1}'</span><span class="o">)</span>
+<span class="w">    </span><span class="nb">local</span><span class="w"> </span><span class="nv">file_size</span><span class="o">=</span><span class="k">$((</span><span class="nv">du</span><span class="w"> </span><span class="o">-</span><span class="nv">b</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">echo</span><span class="w"> </span><span class="m">0</span><span class="o">)</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="nv">awk</span><span class="w"> </span><span class="s1">&#39;{print $1}&#39;</span><span class="o">)</span>
 <span class="w">    </span><span class="nv">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="si">${</span><span class="nv">file_size</span><span class="si">}</span><span class="w"> </span><span class="o">-</span><span class="nv">gt</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_MAX_LOG_SIZE</span><span class="si">}</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
 <span class="w">        </span><span class="nv">mv</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span><span class="w"> </span><span class="si">${</span><span class="nv">new_log_file</span><span class="si">}</span>
 <span class="w">        </span><span class="nv">touch</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span>
@@ -1601,32 +1601,32 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 <span class="o">}</span>
 
 <span class="nv">function</span><span class="w"> </span><span class="nv">utils_trylock_exec</span><span class="o">()</span><span class="w"> </span><span class="o">{</span>
-<span class="w">    </span><span class="nv">local</span><span class="w"> </span><span class="nv">cmd</span><span class="o">=</span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span>
+<span class="w">    </span><span class="nv">local</span><span class="w"> </span><span class="nv">cmd</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$1</span><span class="s2">&quot;</span>
 <span class="w">    </span><span class="nv">if</span><span class="w"> </span><span class="nv">command</span><span class="w"> </span><span class="o">-</span><span class="nv">v</span><span class="w"> </span><span class="nv">flock</span><span class="w"> </span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;&amp;</span><span class="m">1</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
-<span class="w">        </span><span class="nv">flock</span><span class="w"> </span><span class="o">-</span><span class="nv">n</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOCK_FILE</span><span class="si">}</span><span class="w"> </span><span class="o">-</span><span class="nv">c</span><span class="w"> </span><span class="s2">"</span><span class="nv">$cmd</span><span class="s2">"</span>
+<span class="w">        </span><span class="nv">flock</span><span class="w"> </span><span class="o">-</span><span class="nv">n</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOCK_FILE</span><span class="si">}</span><span class="w"> </span><span class="o">-</span><span class="nv">c</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$cmd</span><span class="s2">&quot;</span>
 <span class="w">    </span><span class="nv">else</span>
 <span class="w">        </span><span class="c1"># using create dir to simulate flock.</span>
-<span class="w">        </span><span class="nv">if</span><span class="w"> </span><span class="nv">mkdir</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
+<span class="w">        </span><span class="nv">if</span><span class="w"> </span><span class="nv">mkdir</span><span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
 <span class="w">            </span><span class="si">${</span><span class="nv">cmd</span><span class="si">}</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">true</span>
-<span class="w">            </span><span class="nv">rmdir</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">            </span><span class="nv">rmdir</span><span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">        </span><span class="nv">else</span>
 <span class="w">            </span><span class="c1"># remove dir if the lock dir was created 30s ago.</span>
 <span class="w">            </span><span class="nv">local</span><span class="w"> </span><span class="nv">current_time</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span>
 <span class="w">            </span><span class="nv">local</span><span class="w"> </span><span class="nv">update_time</span><span class="o">=</span><span class="k">$(</span>stat<span class="w"> </span>-c<span class="w"> </span>%Z<span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="p">|</span><span class="w">  </span><span class="p">|</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="si">${</span><span class="nv">current_time</span><span class="si">}</span><span class="k">)</span>
 <span class="w">            </span><span class="nv">local</span><span class="w"> </span><span class="nv">timeout</span><span class="o">=</span><span class="m">30</span>
 <span class="w">            </span><span class="nv">if</span><span class="w"> </span><span class="o">[[</span><span class="w"> </span><span class="k">$((</span><span class="nv">current_time</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nv">update_time</span><span class="k">))</span><span class="w"> </span><span class="o">-</span><span class="nv">gt</span><span class="w"> </span><span class="nv">$timeout</span><span class="w"> </span><span class="o">]]</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
-<span class="w">                </span><span class="nv">utils_log_impl</span><span class="w"> </span><span class="nv">I</span><span class="w"> </span><span class="si">${</span><span class="nv">BASH_SOURCE</span><span class="p">##*/</span><span class="si">}</span>:<span class="nv">$LINENO</span><span class="w"> </span><span class="s2">"rm timeout lock dir </span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">"</span>
-<span class="w">                </span><span class="nv">rmdir</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span>
+<span class="w">                </span><span class="nv">utils_log_impl</span><span class="w"> </span><span class="nv">I</span><span class="w"> </span><span class="si">${</span><span class="nv">BASH_SOURCE</span><span class="p">##*/</span><span class="si">}</span>:<span class="nv">$LINENO</span><span class="w"> </span><span class="s2">&quot;rm timeout lock dir </span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">&quot;</span>
+<span class="w">                </span><span class="nv">rmdir</span><span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">UTILS_LOCK_DIR</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span>
 <span class="w">	        </span><span class="nv">fi</span>
 <span class="w">        </span><span class="nv">fi</span>
 <span class="w">    </span><span class="nv">fi</span>
 <span class="o">}</span>
 
 <span class="nv">function</span><span class="w"> </span><span class="nv">utils_log</span><span class="o">()</span><span class="w"> </span><span class="o">{</span>
-<span class="w">    </span><span class="nv">utils_log_impl</span><span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
-<span class="w">    </span><span class="nv">local</span><span class="w"> </span><span class="nv">file_size</span><span class="o">=</span><span class="k">$((</span><span class="nv">du</span><span class="w"> </span><span class="o">-</span><span class="nv">b</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">echo</span><span class="w"> </span><span class="m">0</span><span class="o">)</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="nv">awk</span><span class="w"> </span><span class="s1">'{print $1}'</span><span class="o">)</span>
+<span class="w">    </span><span class="nv">utils_log_impl</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$@</span><span class="s2">&quot;</span>
+<span class="w">    </span><span class="nv">local</span><span class="w"> </span><span class="nv">file_size</span><span class="o">=</span><span class="k">$((</span><span class="nv">du</span><span class="w"> </span><span class="o">-</span><span class="nv">b</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">echo</span><span class="w"> </span><span class="m">0</span><span class="o">)</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="nv">awk</span><span class="w"> </span><span class="s1">&#39;{print $1}&#39;</span><span class="o">)</span>
 <span class="w">    </span><span class="nv">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="si">${</span><span class="nv">file_size</span><span class="si">}</span><span class="w"> </span><span class="o">-</span><span class="nv">gt</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_MAX_LOG_SIZE</span><span class="si">}</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
-<span class="w">        </span><span class="nv">utils_trylock_exec</span><span class="w"> </span><span class="s2">"bash </span><span class="si">${</span><span class="nv">UTILS_WORK_DIR</span><span class="si">}</span><span class="s2">/utils.sh ROTATE_LOG"</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">true</span>
+<span class="w">        </span><span class="nv">utils_trylock_exec</span><span class="w"> </span><span class="s2">&quot;bash </span><span class="si">${</span><span class="nv">UTILS_WORK_DIR</span><span class="si">}</span><span class="s2">/utils.sh ROTATE_LOG&quot;</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">true</span>
 <span class="w">    </span><span class="nv">fi</span>
 <span class="w">    </span><span class="nv">chmod</span><span class="w"> </span><span class="m">640</span><span class="w"> </span><span class="si">${</span><span class="nv">UTILS_LOG_FILE</span><span class="si">}</span><span class="w"> </span><span class="m">2</span><span class="o">&gt;/</span><span class="nv">dev</span><span class="o">/</span><span class="nv">null</span><span class="w"> </span><span class="o">|</span><span class="w">  </span><span class="o">|</span><span class="w"> </span><span class="nv">true</span>
 <span class="o">}</span>
@@ -1634,19 +1634,19 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 <span class="c1"># get value from datasystem_worker args, like: --key=value</span>
 
 <span class="nv">function</span><span class="w"> </span><span class="nv">utils_get_worker_arg_value</span><span class="o">()</span><span class="w"> </span><span class="o">{</span>
-<span class="w">    </span><span class="nv">local</span><span class="w"> </span><span class="nv">key</span><span class="o">=</span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span>
-<span class="w">    </span><span class="nv">ps</span><span class="w"> </span><span class="o">-</span><span class="nv">ef</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="nv">awk</span><span class="w"> </span><span class="o">-</span><span class="nv">v</span><span class="w"> </span><span class="nv">key</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">key</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="s1">'/datasystem_worker/ {</span>
+<span class="w">    </span><span class="nv">local</span><span class="w"> </span><span class="nv">key</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$1</span><span class="s2">&quot;</span>
+<span class="w">    </span><span class="nv">ps</span><span class="w"> </span><span class="o">-</span><span class="nv">ef</span><span class="w"> </span><span class="o">|</span><span class="w"> </span><span class="nv">awk</span><span class="w"> </span><span class="o">-</span><span class="nv">v</span><span class="w"> </span><span class="nv">key</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">key</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="s1">&#39;/datasystem_worker/ {</span>
 <span class="s1">        for (i = 1; i &lt;= NF; i++) {</span>
-<span class="s1">            idx = index($i, "=")</span>
-<span class="s1">            if(idx &gt; 1 &amp;&amp; substr($i, 0, idx - 1) == "--" key) {</span>
+<span class="s1">            idx = index($i, &quot;=&quot;)</span>
+<span class="s1">            if(idx &gt; 1 &amp;&amp; substr($i, 0, idx - 1) == &quot;--&quot; key) {</span>
 <span class="s1">                print substr($i, idx + 1)</span>
 <span class="s1">                exit</span>
 <span class="s1">            }</span>
 <span class="s1">        }</span>
-<span class="s1">    }'</span>
+<span class="s1">    }&#39;</span>
 <span class="o">}</span>
 
-<span class="nv">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">1</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s2">"ROTATE_LOG"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
+<span class="nv">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">1</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="s2">&quot;ROTATE_LOG&quot;</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="nv">then</span>
 <span class="w">    </span><span class="nv">utils_rotate_logfile</span>
 <span class="nv">fi</span>
 </pre></div>
@@ -1656,60 +1656,60 @@ bash<span class="w"> </span>tools/watch_cache_hit_rate.sh<span class="w"> </span
 
 <span class="nb">set</span><span class="w"> </span>-euo<span class="w"> </span>pipefail
 
-<span class="nv">ETCD_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">1</span><span class="k">:-</span><span class="p">&lt;IP_ADDRESS&gt;:</span><span class="nv">2379</span><span class="si">}</span><span class="s2">"</span>
+<span class="nv">ETCD_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">1</span><span class="k">:-</span><span class="p">&lt;IP_ADDRESS&gt;:</span><span class="nv">2379</span><span class="si">}</span><span class="s2">&quot;</span>
 
-<span class="k">if</span><span class="w"> </span>etcdctl<span class="w"> </span>--endpoints<span class="o">=</span><span class="s2">"http://</span><span class="si">${</span><span class="nv">ETCD_ADDR</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>endpoint<span class="w"> </span>health<span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">    </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"etcd is ready: </span><span class="si">${</span><span class="nv">ETCD_ADDR</span><span class="si">}</span><span class="s2">"</span>
+<span class="k">if</span><span class="w"> </span>etcdctl<span class="w"> </span>--endpoints<span class="o">=</span><span class="s2">&quot;http://</span><span class="si">${</span><span class="nv">ETCD_ADDR</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>endpoint<span class="w"> </span>health<span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">    </span><span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;etcd is ready: </span><span class="si">${</span><span class="nv">ETCD_ADDR</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">    </span><span class="nb">exit</span><span class="w"> </span><span class="m">0</span>
 <span class="k">fi</span>
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"etcd is not ready: </span><span class="si">${</span><span class="nv">ETCD_ADDR</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;etcd is not ready: </span><span class="si">${</span><span class="nv">ETCD_ADDR</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
 <span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
 </pre></div>
 </div>
 <p>创建脚本 <code class="docutils literal notranslate"><span class="pre">yr_liveness_check.sh</span></code>, 用于 openYuanrong Worker 健康检查：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">set</span><span class="w"> </span>-e
 
-<span class="nb">readonly</span><span class="w"> </span><span class="nv">USAGE</span><span class="o">=</span><span class="s2">"Options:</span>
+<span class="nb">readonly</span><span class="w"> </span><span class="nv">USAGE</span><span class="o">=</span><span class="s2">&quot;Options:</span>
 <span class="s2">-f location of the liveness probe file, it must be set.</span>
-<span class="s2">  For example, set to \"../datasystem/liveness\"</span>
+<span class="s2">  For example, set to \&quot;../datasystem/liveness\&quot;</span>
 <span class="s2">-t liveness probe timeout in seconds.</span>
-<span class="s2">"</span>
-<span class="nb">readonly</span><span class="w"> </span><span class="nv">WORK_DIR</span><span class="o">=</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>readlink<span class="w"> </span>-f<span class="w"> </span><span class="s2">"</span><span class="nv">$0</span><span class="s2">"</span><span class="k">)</span><span class="s2">"</span><span class="k">)</span>
+<span class="s2">&quot;</span>
+<span class="nb">readonly</span><span class="w"> </span><span class="nv">WORK_DIR</span><span class="o">=</span><span class="k">$(</span>dirname<span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>readlink<span class="w"> </span>-f<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$0</span><span class="s2">&quot;</span><span class="k">)</span><span class="s2">&quot;</span><span class="k">)</span>
 <span class="nb">source</span><span class="w"> </span><span class="si">${</span><span class="nv">WORK_DIR</span><span class="si">}</span>/utils.sh
 
 <span class="k">function</span><span class="w"> </span>main<span class="o">()</span><span class="w"> </span><span class="o">{</span>
 <span class="w">    </span><span class="nv">PROBE_PATH</span><span class="o">=</span>/workspace/worker
 <span class="w">    </span><span class="nv">PROBE_TIMEOUT</span><span class="o">=</span><span class="m">30</span>
 
-<span class="w">    </span><span class="k">while</span><span class="w"> </span><span class="nb">getopts</span><span class="w"> </span><span class="s1">'f:t:'</span><span class="w"> </span>OPT<span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">OPT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
+<span class="w">    </span><span class="k">while</span><span class="w"> </span><span class="nb">getopts</span><span class="w"> </span><span class="s1">&#39;f:t:&#39;</span><span class="w"> </span>OPT<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">        </span><span class="k">case</span><span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">OPT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="k">in</span>
 <span class="w">            </span>f<span class="o">)</span>
-<span class="w">                </span><span class="nv">PROBE_PATH</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">OPTARG</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">                </span><span class="nv">PROBE_PATH</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">OPTARG</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">                </span><span class="p">;;</span>
 <span class="w">            </span>t<span class="o">)</span>
-<span class="w">                </span><span class="nv">PROBE_TIMEOUT</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">OPTARG</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">                </span><span class="nv">PROBE_TIMEOUT</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">OPTARG</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">                </span><span class="p">;;</span>
 <span class="w">            </span>?<span class="o">)</span>
-<span class="w">                </span><span class="nb">echo</span><span class="w"> </span>-e<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">USAGE</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">                </span><span class="nb">echo</span><span class="w"> </span>-e<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">USAGE</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">                </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
 <span class="w">                </span><span class="p">;;</span>
 <span class="w">        </span><span class="k">esac</span>
 <span class="w">    </span><span class="k">done</span>
 
-<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>!<span class="w"> </span>-e<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">PROBE_PATH</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">        </span>elog<span class="w"> </span><span class="s2">"liveness probe file </span><span class="si">${</span><span class="nv">PROBE_PATH</span><span class="si">}</span><span class="s2"> not exists!"</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>!<span class="w"> </span>-e<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">PROBE_PATH</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">        </span>elog<span class="w"> </span><span class="s2">&quot;liveness probe file </span><span class="si">${</span><span class="nv">PROBE_PATH</span><span class="si">}</span><span class="s2"> not exists!&quot;</span>
 <span class="w">        </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
 <span class="w">    </span><span class="k">fi</span>
 
 <span class="w">    </span><span class="nv">PROBE_LAST_UPDATE_TIME</span><span class="o">=</span><span class="k">$(</span>stat<span class="w"> </span>-c<span class="w"> </span>%Y<span class="w"> </span><span class="si">${</span><span class="nv">PROBE_PATH</span><span class="si">}</span><span class="k">)</span>
 <span class="w">    </span><span class="nv">CURRENT_TIME</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="o">[[</span><span class="w"> </span><span class="k">$((</span><span class="nv">CURRENT_TIME</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nv">PROBE_LAST_UPDATE_TIME</span><span class="k">))</span><span class="w"> </span>-gt<span class="w"> </span><span class="nv">$PROBE_TIMEOUT</span><span class="w"> </span><span class="o">]]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">        </span>elog<span class="w"> </span><span class="s2">"liveness probe not update in </span><span class="si">${</span><span class="nv">PROBE_TIMEOUT</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">        </span>elog<span class="w"> </span><span class="s2">&quot;liveness probe not update in </span><span class="si">${</span><span class="nv">PROBE_TIMEOUT</span><span class="si">}</span><span class="s2">&quot;</span>
 <span class="w">        </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
 <span class="w">    </span><span class="k">fi</span>
 <span class="o">}</span>
-main<span class="w"> </span><span class="s2">"</span><span class="nv">$@</span><span class="s2">"</span>
+main<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$@</span><span class="s2">&quot;</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">vllm_probe_yr.py</span></code>用法：</p>
@@ -1732,11 +1732,11 @@ vLLM serve check success!
 </section>
 </section>
 <section id="id25">
-<span id="附录"></span><h2>附录<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h2>
+<h2>附录<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h2>
 <section id="openyuanrong">
-<span id="openyuanrong-性能优化"></span><h3>openYuanrong 性能优化<a class="headerlink" href="#openyuanrong" title="Link to this heading">¶</a></h3>
+<h3>openYuanrong 性能优化<a class="headerlink" href="#openyuanrong" title="Link to this heading">¶</a></h3>
 <section id="id26">
-<span id="使用大页内存"></span><h4>使用大页内存<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h4>
+<h4>使用大页内存<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h4>
 <p><strong>1. 配置大页内存</strong></p>
 <p>1）检查是否分配</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">grep</span> <span class="o">-</span><span class="n">i</span> <span class="n">huge</span> <span class="o">/</span><span class="n">proc</span><span class="o">/</span><span class="n">meminfo</span>
@@ -1751,7 +1751,7 @@ vLLM serve check success!
 </pre></div>
 </div>
 <p>3）分配大页（此处分配250页，共500G，按需调整）：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="s2">"echo 250000 &gt; /proc/sys/vm/nr_hugepages"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="s2">&quot;echo 250000 &gt; /proc/sys/vm/nr_hugepages&quot;</span>
 </pre></div>
 </div>
 <p>4）验证分配结果：</p>
@@ -1794,8 +1794,8 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 <p>完整的 openYuanrong worker启动脚本 <code class="docutils literal notranslate"><span class="pre">run_yr_worker.sh</span></code>如下：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">"&lt;当前节点IP&gt;"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">"&lt;ETCD_IP&gt;"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">&quot;&lt;当前节点IP&gt;&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">&quot;&lt;ETCD_IP&gt;&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">WORKER_PORT</span><span class="o">=</span><span class="m">18481</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PORT</span><span class="o">=</span><span class="m">2379</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">SHM_SIZE</span><span class="o">=</span><span class="m">512000</span>
@@ -1813,12 +1813,12 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 <span class="w">  </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"Yuanrong service start finished!"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;Yuanrong service start finished!&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="rh2d">
-<span id="开启rh2d"></span><h4>开启RH2D<a class="headerlink" href="#rh2d" title="Link to this heading">¶</a></h4>
+<h4>开启RH2D<a class="headerlink" href="#rh2d" title="Link to this heading">¶</a></h4>
 <p>RH2D（Remote Host to Device）是一种基于昇腾 NPU 的跨节点数据传输机制，支持从远端节点主机侧共享内存到设备侧 HBM 内存的直接传输，可显著提升 KV Cache 跨节点传输性能。</p>
 <blockquote>
 <div><p><strong>前提条件</strong>：HDK 版本需 ≥ 25.5.0，CANN 版本需 ≥ 8.5.0。</p>
@@ -1833,7 +1833,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </span><span class="m">600</span><span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>......
 <span class="w">  </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0,1,2,3,4,5,6,7"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0,1,2,3,4,5,6,7&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
@@ -1865,8 +1865,8 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 <p>完整的 openYuanrong worker启动脚本 <code class="docutils literal notranslate"><span class="pre">run_yr_worker.sh</span></code>如下：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">"&lt;当前节点IP&gt;"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">"&lt;ETCD_IP&gt;"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">&quot;&lt;当前节点IP&gt;&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">&quot;&lt;ETCD_IP&gt;&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">WORKER_PORT</span><span class="o">=</span><span class="m">18481</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PORT</span><span class="o">=</span><span class="m">2379</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">SHM_SIZE</span><span class="o">=</span><span class="m">512000</span>
@@ -1882,17 +1882,17 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 <span class="w">  </span>--node_dead_timeout_s<span class="w"> </span><span class="si">${</span><span class="nv">NODE_DEAD_TIMEOUT</span><span class="si">}</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--health_check_path<span class="w"> </span><span class="si">${</span><span class="nv">WORKER_PROBE_PATH</span><span class="si">}</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0,1,2,3,4,5,6,7"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0,1,2,3,4,5,6,7&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"Yuanrong service start finished!"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;Yuanrong service start finished!&quot;</span>
 </pre></div>
 </div>
 <p><strong>3. 客户端（vLLM）开启 RH2D</strong></p>
 <p>在 Prefill 和 Decode 节点的 <code class="docutils literal notranslate"><span class="pre">run_dp_template.sh</span></code> 中指定与 Worker 匹配的传输类型，在 vLLM 启动前生效：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># openYuanrong Datasystem</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
 <span class="nb">unset</span><span class="w"> </span>GOOGLE_LOGTOSTDERR<span class="w"> </span>GOOGLE_ALSOLOGTOSTDERR
 </pre></div>
 </div>
@@ -1900,13 +1900,13 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 </section>
 </section>
 <section id="id27">
-<span id="常见问题"></span><h3>常见问题<a class="headerlink" href="#id27" title="Link to this heading">¶</a></h3>
+<h3>常见问题<a class="headerlink" href="#id27" title="Link to this heading">¶</a></h3>
 <ol class="arabic">
 <li><p><strong>etcd 连接失败</strong></p>
 <p>确保 etcd 正在运行且可访问：</p>
 </li>
 </ol>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="w">   </span>etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:2379"</span><span class="w"> </span>endpoint<span class="w"> </span>health
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="w">   </span>etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:2379&quot;</span><span class="w"> </span>endpoint<span class="w"> </span>health
 </pre></div>
 </div>
 <ol class="arabic" start="2">
@@ -1932,7 +1932,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-t<span class="w"> </s
 </li>
 </ol>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="w">   </span>pip<span class="w"> </span>install<span class="w"> </span>openyuanrong-datasystem
-<span class="w">   </span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from yr.datasystem.hetero_client import HeteroClient; print('OK')"</span>
+<span class="w">   </span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;from yr.datasystem.hetero_client import HeteroClient; print(&#39;OK&#39;)&quot;</span>
 </pre></div>
 </div>
 <ol class="arabic" start="5">
@@ -1975,7 +1975,7 @@ etcd数据目录：/tmp/etcd-data</p>
 </div>
 </section>
 <section id="id28">
-<span id="参考资料"></span><h3>参考资料<a class="headerlink" href="#id28" title="Link to this heading">¶</a></h3>
+<h3>参考资料<a class="headerlink" href="#id28" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p><a class="reference external" href="https://atomgit.com/openeuler/yuanrong-datasystem">openYuanrong Datasystem 文档</a></p></li>
 <li><p><a class="reference external" href="https://etcd.io/docs/">etcd 文档</a></p></li>

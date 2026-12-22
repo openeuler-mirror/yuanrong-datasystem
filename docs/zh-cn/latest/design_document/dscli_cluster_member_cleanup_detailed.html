@@ -565,7 +565,7 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="dscli-worker">
-<span id="子模块dscli-集群成员清理命令按-worker-地址精确清理拓扑残留"></span><h1>子模块：dscli 集群成员清理命令（按 worker 地址精确清理拓扑残留）<a class="headerlink" href="#dscli-worker" title="Link to this heading">¶</a></h1>
+<h1>子模块：dscli 集群成员清理命令（按 worker 地址精确清理拓扑残留）<a class="headerlink" href="#dscli-worker" title="Link to this heading">¶</a></h1>
 <blockquote>
 <div><p>当前版本通过 Coordinator 执行集群成员查询和清理。命令与参数见 <a class="reference internal" href="../deployment/dscli.html"><span class="std std-doc">dscli 使用教程</span></a>。</p>
 </div></blockquote>
@@ -594,9 +594,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 <hr class="docutils" />
 <section id="id1">
-<span id="1-需求背景与目标"></span><h2>§1 需求背景与目标<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>§1 需求背景与目标<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <section id="id2">
-<span id="背景"></span><h3>背景<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
+<h3>背景<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
 <p>Worker 正常退出时会执行迁移和拓扑移除。进程被强制终止时，成员租约到期和拓扑故障确认之间可能存在延迟。</p>
 <p>在 DaemonSet 部署、地址复用场景下，新 worker 用新 lease 覆盖同一 membership key，controller 看不到 member 缺席，topologyTable 里的死 worker token 不会被及时移除，导致路由持续指向异常节点。实测 4 个测试用例跨 4 分钟，membership key 全程存在，最后一个 worker 死亡后还要等 60s lease 过期才清理。</p>
 <p>现状代码证据：</p>
@@ -611,7 +611,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="id3">
-<span id="目标"></span><h3>目标<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>目标<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -653,10 +653,10 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id4">
-<span id="2-需求边界"></span><h2>§2 需求边界<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>§2 需求边界<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <p>本模块是一个 dscli 管理子命令，用于在 worker 异常退出后、controller 自动清理完成前，手动按 worker 地址精确清理协调后端中的拓扑残留记录，使后续用例不会路由到异常节点。</p>
 <section id="id5">
-<span id="关键概念定义"></span><h3>关键概念定义<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>关键概念定义<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -685,7 +685,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id6">
-<span id="做什么"></span><h3>做什么<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
+<h3>做什么<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -708,7 +708,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id7">
-<span id="不做什么"></span><h3>不做什么<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>不做什么<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -738,9 +738,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="usecase">
-<span id="3-usecase"></span><h2>§3 UseCase<a class="headerlink" href="#usecase" title="Link to this heading">¶</a></h2>
+<h2>§3 UseCase<a class="headerlink" href="#usecase" title="Link to this heading">¶</a></h2>
 <section id="worker">
-<span id="测试用例间清理残留-worker"></span><h3>测试用例间清理残留 worker<a class="headerlink" href="#worker" title="Link to this heading">¶</a></h3>
+<h3>测试用例间清理残留 worker<a class="headerlink" href="#worker" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
     Operator[测试框架] --&gt;|dscli delete cluster --coordinator_address| Dscli
     Dscli --&gt;|brpc| Coordinator[Coordinator 服务]
@@ -771,7 +771,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id8">
-<span id="usecase-总表"></span><h3>UseCase 总表<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>UseCase 总表<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -818,9 +818,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id9">
-<span id="4-方案设计"></span><h2>§4 方案设计<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
+<h2>§4 方案设计<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
 <section id="id10">
-<span id="41-类图"></span><h3>§4.1 类图<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h3>§4.1 类图<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>classDiagram
     class ClusterAdminClient {
         +ClusterAdminClient(ClusterAdminOptions options)
@@ -864,10 +864,10 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id11">
-<span id="42-开发视图"></span><h3>§4.2 开发视图<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
+<h3>§4.2 开发视图<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span>cli/
 ├── delete.py                          # dscli delete 子命令（新增）
-├── command.py                         # COMMAND_MODULES 加 "delete"（修改）
+├── command.py                         # COMMAND_MODULES 加 &quot;delete&quot;（修改）
 
 src/datasystem/client/cluster_admin/   # 新增目录
 ├── CMakeLists.txt                     # 构建配置（新增）
@@ -885,9 +885,9 @@ tests/python/
 </div>
 </section>
 <section id="id12">
-<span id="43-关键交互"></span><h3>§4.3 关键交互<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
+<h3>§4.3 关键交互<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
 <section id="dscli-delete-cluster-coordinator">
-<span id="场景dscli-delete-cluster-执行流程coordinator-后端"></span><h4>场景：dscli delete cluster 执行流程（Coordinator 后端）<a class="headerlink" href="#dscli-delete-cluster-coordinator" title="Link to this heading">¶</a></h4>
+<h4>场景：dscli delete cluster 执行流程（Coordinator 后端）<a class="headerlink" href="#dscli-delete-cluster-coordinator" title="Link to this heading">¶</a></h4>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>sequenceDiagram
     participant CLI as cli/delete.py
     participant Native as libds_client_py
@@ -928,7 +928,7 @@ tests/python/
 </div>
 </section>
 <section id="id13">
-<span id="错误码映射"></span><h4>错误码映射<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
+<h4>错误码映射<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -960,7 +960,7 @@ tests/python/
 </section>
 </section>
 <section id="id14">
-<span id="44-模块依赖图"></span><h3>§4.4 模块依赖图<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
+<h3>§4.4 模块依赖图<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart TD
     DeleteCLI[cli/delete.py] --&gt;|pybind| ClusterAdminPy[pybind_register_cluster_admin.cpp]
     ClusterAdminPy --&gt; ClusterAdminClient[cluster_admin_client]
@@ -972,7 +972,7 @@ tests/python/
 </div>
 </section>
 <section id="id15">
-<span id="45-关键数据结构"></span><h3>§4.5 关键数据结构<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
+<h3>§4.5 关键数据结构<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
 <section id="clusteradminoptions">
 <h4><code class="docutils literal notranslate"><span class="pre">ClusterAdminOptions</span></code><a class="headerlink" href="#clusteradminoptions" title="Link to this heading">¶</a></h4>
 <div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="k">struct</span><span class="w"> </span><span class="nc">ClusterAdminOptions</span><span class="w"> </span><span class="p">{</span>
@@ -1002,14 +1002,14 @@ tests/python/
 <p>并发安全：每个 address 的 result 独立，无共享状态。</p>
 </section>
 <section id="topologytable-clustertopologypb">
-<span id="topologytable-的-clustertopologypb"></span><h4>topologyTable 的 <code class="docutils literal notranslate"><span class="pre">ClusterTopologyPb</span></code><a class="headerlink" href="#topologytable-clustertopologypb" title="Link to this heading">¶</a></h4>
+<h4>topologyTable 的 <code class="docutils literal notranslate"><span class="pre">ClusterTopologyPb</span></code><a class="headerlink" href="#topologytable-clustertopologypb" title="Link to this heading">¶</a></h4>
 <p>来自 <code class="docutils literal notranslate"><span class="pre">src/datasystem/protos/cluster_topology.proto:78-85</span></code>，CLI 操作的核心字段是 <code class="docutils literal notranslate"><span class="pre">map&lt;string,</span> <span class="pre">MembershipPb&gt;</span> <span class="pre">members</span></code>，以 address 为键。CLI 从 members 中 erase 指定 address，version+1 后 CAS 写回。</p>
 </section>
 </section>
 <section id="id16">
-<span id="46-组件接口设计"></span><h3>§4.6 组件接口设计<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<h3>§4.6 组件接口设计<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
 <section id="id17">
-<span id="总览"></span><h4>总览<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h4>
+<h4>总览<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1048,13 +1048,13 @@ tests/python/
 </section>
 </section>
 <section id="id18">
-<span id="5-对外接口"></span><h2>§5 对外接口<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h2>
+<h2>§5 对外接口<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h2>
 <section id="sdk">
-<span id="51-sdk-接口"></span><h3>§5.1 SDK 接口<a class="headerlink" href="#sdk" title="Link to this heading">¶</a></h3>
+<h3>§5.1 SDK 接口<a class="headerlink" href="#sdk" title="Link to this heading">¶</a></h3>
 <p>本模块不提供 SDK 接口，只提供 CLI 命令。</p>
 </section>
 <section id="id19">
-<span id="52-部署参数"></span><h3>§5.2 部署参数<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
+<h3>§5.2 部署参数<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1095,14 +1095,14 @@ tests/python/
 </div>
 </section>
 <section id="id20">
-<span id="53-环境变量"></span><h3>§5.3 环境变量<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
+<h3>§5.3 环境变量<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
 <p>无新增环境变量。pybind 库加载复用 <code class="docutils literal notranslate"><span class="pre">query.py</span></code> 的 <code class="docutils literal notranslate"><span class="pre">_load_native()</span></code> 机制。</p>
 </section>
 </section>
 <section id="id21">
-<span id="6-约束--风险"></span><h2>§6 约束 + 风险<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
+<h2>§6 约束 + 风险<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
 <section id="id22">
-<span id="约束"></span><h3>约束<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
+<h3>约束<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1149,7 +1149,7 @@ tests/python/
 </div>
 </section>
 <section id="id23">
-<span id="风险"></span><h3>风险<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
+<h3>风险<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1197,9 +1197,9 @@ tests/python/
 </section>
 </section>
 <section id="id24">
-<span id="7-落地步骤"></span><h2>§7 落地步骤<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h2>
+<h2>§7 落地步骤<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h2>
 <section id="dscli">
-<span id="dscli-端"></span><h3>dscli 端<a class="headerlink" href="#dscli" title="Link to this heading">¶</a></h3>
+<h3>dscli 端<a class="headerlink" href="#dscli" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1230,12 +1230,12 @@ tests/python/
 </div>
 </section>
 <section id="id25">
-<span id="服务端"></span><h3>服务端<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h3>
+<h3>服务端<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h3>
 <p>无服务端改动。所有后端接口（<code class="docutils literal notranslate"><span class="pre">ICoordinatorServiceProxy::DeleteRange/CAS/GetClusterRawSnapshot</span></code>）都是已有的。</p>
 </section>
 </section>
 <section id="id26">
-<span id="8-测试方案"></span><h2>§8 测试方案<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h2>
+<h2>§8 测试方案<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h2>
 <section id="ut">
 <h3>UT<a class="headerlink" href="#ut" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">

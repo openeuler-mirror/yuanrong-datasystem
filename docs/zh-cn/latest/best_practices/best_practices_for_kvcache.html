@@ -565,14 +565,14 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="vllm-ascendopenyuanrong">
-<span id="vllm-ascend使用openyuanrong作为多级缓存最佳实践"></span><h1>vLLM Ascend使用OpenYuanrong作为多级缓存最佳实践<a class="headerlink" href="#vllm-ascendopenyuanrong" title="Link to this heading">¶</a></h1>
+<h1>vLLM Ascend使用OpenYuanrong作为多级缓存最佳实践<a class="headerlink" href="#vllm-ascendopenyuanrong" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="背景介绍"></span><h2>背景介绍<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>背景介绍<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>本指南以 GLM-5 模型部署为例，提供在 Atlas 800T/I A2 服务器（双机）或 Atlas 800T/I A3 服务器（单机）上使用 Yuanrong Datasystem 作为 KV Cache 多级缓存后端的详细部署步骤。</p>
 <p>GLM-5 是采用混合专家架构的高效推理模型，专为复杂系统工程和长时序智能体任务设计。使用 Yuanrong 作为 KV Pool 后端可以实现高效的 KV Cache 存储和请求间的复用。
 <img alt="Yuanronng 部署架构图" src="../_images/images_deployment.png" /></p>
 <section id="id2">
-<span id="部署环境准备"></span><h3>部署环境准备<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
+<h3>部署环境准备<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
 <p>GLM-5 单实例部署所需的软硬件环境依赖如下：</p>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-0" name="sd-tab-set-0" type="radio">
@@ -643,7 +643,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>下面给出以上依赖的获取与环境准备方法。</p>
 </section>
 <section id="id3">
-<span id="获取与运行基础环境"></span><h3>获取与运行基础环境<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>获取与运行基础环境<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <p><strong>1. 准备模型权重</strong></p>
 <p>下载 GLM-5 W4A8 模型权重并放置到宿主机指定目录，例如 <code class="docutils literal notranslate"><span class="pre">/home/models/GLM-5-w4a8/</span></code>。
 下载地址：<a class="reference external" href="https://modelscope.cn/models/Eco-Tech/GLM-5-w4a8">魔搭社区</a></p>
@@ -760,35 +760,35 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 </section>
 </section>
 <section id="openyuanrong-datasystem">
-<span id="安装-openyuanrong-datasystem"></span><h2>安装 openYuanrong datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h2>
+<h2>安装 openYuanrong datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h2>
 <p>根据部署环境的网络情况，选择在线或离线安装方式。</p>
 <section id="id4">
-<span id="在线安装"></span><h3>在线安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>在线安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>openyuanrong-datasystem
 </pre></div>
 </div>
 </section>
 <section id="id5">
-<span id="离线安装"></span><h3>离线安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>离线安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <p>离线安装请参考<a class="reference external" href="https://pages.openeuler.openatom.cn/openyuanrong/docs/zh-cn/latest/deploy/installation.html">安装指南</a></p>
 <p>验证安装：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import yr.datasystem; print('Yuanrong Datasystem 安装成功')"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;import yr.datasystem; print(&#39;Yuanrong Datasystem 安装成功&#39;)&quot;</span>
 </pre></div>
 </div>
 </section>
 </section>
 <section id="id6">
-<span id="部署openyuanrong-datasystem"></span><h2>部署openYuanrong datasystem<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>部署openYuanrong datasystem<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>本教程为单实例部署方式，Coordinator 和 Datasystem Worker 均在 vLLM-Ascend 容器内启动。</p>
 <section id="yuanrong">
-<span id="启动-yuanrong-服务"></span><h3>启动 Yuanrong 服务<a class="headerlink" href="#yuanrong" title="Link to this heading">¶</a></h3>
+<h3>启动 Yuanrong 服务<a class="headerlink" href="#yuanrong" title="Link to this heading">¶</a></h3>
 <p>先在 Coordinator 节点运行脚本，确认启动成功后再在其余节点运行。所有节点的 <code class="docutils literal notranslate"><span class="pre">COORDINATOR_IP</span></code> 和 <code class="docutils literal notranslate"><span class="pre">COORDINATOR_PORT</span></code> 必须相同。</p>
 <p>创建启动脚本 <code class="docutils literal notranslate"><span class="pre">run_yr.sh</span></code>：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
 <span class="c1"># 配置参数</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">"&lt;您的节点IP地址&gt;"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">COORDINATOR_IP</span><span class="o">=</span><span class="s2">"&lt;Coordinator节点IPv4&gt;"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">&quot;&lt;您的节点IP地址&gt;&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">COORDINATOR_IP</span><span class="o">=</span><span class="s2">&quot;&lt;Coordinator节点IPv4&gt;&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">WORKER_PORT</span><span class="o">=</span><span class="m">18481</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">COORDINATOR_PORT</span><span class="o">=</span><span class="m">31511</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">SHM_SIZE</span><span class="o">=</span><span class="m">512000</span>
@@ -796,8 +796,8 @@ docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </
 <span class="nb">export</span><span class="w"> </span><span class="nv">NODE_DEAD_TIMEOUT</span><span class="o">=</span><span class="m">60</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">WORKER_PROBE_PATH</span><span class="o">=</span>/workspace/worker
 
-<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="nv">$HOST_IP</span><span class="s2">"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"</span><span class="nv">$COORDINATOR_IP</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">    </span>dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="nv">$COORDINATOR_IP</span><span class="s2">:</span><span class="nv">$COORDINATOR_PORT</span><span class="s2">"</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
+<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$HOST_IP</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;</span><span class="nv">$COORDINATOR_IP</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">    </span>dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$COORDINATOR_IP</span><span class="s2">:</span><span class="nv">$COORDINATOR_PORT</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">exit</span><span class="w"> </span><span class="m">1</span>
 <span class="k">fi</span>
 
 <span class="c1"># 启动 Datasystem Worker</span>
@@ -809,7 +809,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </s
 <span class="w">  </span>--node_dead_timeout_s<span class="w"> </span><span class="si">${</span><span class="nv">NODE_DEAD_TIMEOUT</span><span class="si">}</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--health_check_path<span class="w"> </span><span class="si">${</span><span class="nv">WORKER_PROBE_PATH</span><span class="si">}</span>
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"Yuanrong 服务启动完成"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;Yuanrong 服务启动完成&quot;</span>
 </pre></div>
 </div>
 <p>运行脚本：</p>
@@ -817,7 +817,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </s
 </pre></div>
 </div>
 <section id="datasystem-worker">
-<span id="datasystem-worker-参数说明"></span><h4>Datasystem Worker 参数说明<a class="headerlink" href="#datasystem-worker" title="Link to this heading">¶</a></h4>
+<h4>Datasystem Worker 参数说明<a class="headerlink" href="#datasystem-worker" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -865,7 +865,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </s
 </section>
 </section>
 <section id="glm-5">
-<span id="部署-glm-5-模型"></span><h2>部署 GLM-5 模型<a class="headerlink" href="#glm-5" title="Link to this heading">¶</a></h2>
+<h2>部署 GLM-5 模型<a class="headerlink" href="#glm-5" title="Link to this heading">¶</a></h2>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-6" name="sd-tab-set-3" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-6">
@@ -874,7 +874,7 @@ A3 单机部署</label><div class="sd-tab-content docutils">
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
 <span class="c1"># NPU 性能优化配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">"AIV"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">&quot;AIV&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">OMP_PROC_BIND</span><span class="o">=</span><span class="nb">false</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">OMP_NUM_THREADS</span><span class="o">=</span><span class="m">1</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_BUFFSIZE</span><span class="o">=</span><span class="m">200</span>
@@ -887,11 +887,11 @@ A3 单机部署</label><div class="sd-tab-content docutils">
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 <span class="c1"># Yuanrong Datasystem 配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"&lt;您的节点IP&gt;:18481"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">"direct"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">"direct"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;&lt;您的节点IP&gt;:18481&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 
-<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">"/home/models/GLM-5-w4a8"</span>
+<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">&quot;/home/models/GLM-5-w4a8&quot;</span>
 
 vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL_PATH</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span><span class="se">\</span>
@@ -910,17 +910,17 @@ vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL
 <span class="w">  </span>--enable-chunked-prefill<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-prefix-caching<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--async-scheduling<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--additional-config<span class="w"> </span><span class="s1">'{"multistream_overlap_shared_expert":true}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--speculative-config<span class="w"> </span><span class="s1">'{"num_speculative_tokens": 3, "method": "deepseek_mtp"}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--compilation-config<span class="w"> </span><span class="s1">'{"cudagraph_mode": "FULL_DECODE_ONLY"}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--kv-transfer-config<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">      "kv_connector": "AscendStoreConnector",</span>
-<span class="s1">      "kv_role": "kv_both",</span>
-<span class="s1">      "kv_connector_extra_config": {</span>
-<span class="s1">          "lookup_rpc_port": "0",</span>
-<span class="s1">          "backend": "yuanrong"</span>
+<span class="w">  </span>--additional-config<span class="w"> </span><span class="s1">&#39;{&quot;multistream_overlap_shared_expert&quot;:true}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--speculative-config<span class="w"> </span><span class="s1">&#39;{&quot;num_speculative_tokens&quot;: 3, &quot;method&quot;: &quot;deepseek_mtp&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--compilation-config<span class="w"> </span><span class="s1">&#39;{&quot;cudagraph_mode&quot;: &quot;FULL_DECODE_ONLY&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--kv-transfer-config<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">      &quot;kv_connector&quot;: &quot;AscendStoreConnector&quot;,</span>
+<span class="s1">      &quot;kv_role&quot;: &quot;kv_both&quot;,</span>
+<span class="s1">      &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">          &quot;lookup_rpc_port&quot;: &quot;0&quot;,</span>
+<span class="s1">          &quot;backend&quot;: &quot;yuanrong&quot;</span>
 <span class="s1">      }</span>
-<span class="s1">  }'</span><span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>./glm-5_yuanrong.log
+<span class="s1">  }&#39;</span><span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>./glm-5_yuanrong.log
 </pre></div>
 </div>
 </div>
@@ -932,11 +932,11 @@ A2 双机部署</label><div class="sd-tab-content docutils">
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
 <span class="c1"># 网络配置 - 根据实际环境修改</span>
-<span class="nv">nic_name</span><span class="o">=</span><span class="s2">"bond0"</span>
-<span class="nv">local_ip</span><span class="o">=</span><span class="s2">"100.100.135.173"</span>
-<span class="nv">node0_ip</span><span class="o">=</span><span class="s2">"100.100.135.173"</span>
+<span class="nv">nic_name</span><span class="o">=</span><span class="s2">&quot;bond0&quot;</span>
+<span class="nv">local_ip</span><span class="o">=</span><span class="s2">&quot;100.100.135.173&quot;</span>
+<span class="nv">node0_ip</span><span class="o">=</span><span class="s2">&quot;100.100.135.173&quot;</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">"AIV"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">&quot;AIV&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_IF_IP</span><span class="o">=</span><span class="nv">$local_ip</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GLOO_SOCKET_IFNAME</span><span class="o">=</span><span class="nv">$nic_name</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TP_SOCKET_IFNAME</span><span class="o">=</span><span class="nv">$nic_name</span>
@@ -955,11 +955,11 @@ A2 双机部署</label><div class="sd-tab-content docutils">
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 <span class="c1"># Yuanrong Datasystem 配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">"direct"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">"direct"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 
-<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">"/home/models/GLM-5-w4a8"</span>
+<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">&quot;/home/models/GLM-5-w4a8&quot;</span>
 
 vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL_PATH</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span><span class="se">\</span>
@@ -978,31 +978,31 @@ vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL
 <span class="w">  </span>--max-num-batched-tokens<span class="w"> </span><span class="m">4096</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--trust-remote-code<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--gpu-memory-utilization<span class="w"> </span><span class="m">0</span>.95<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--compilation-config<span class="w"> </span><span class="s1">'{"cudagraph_mode": "FULL_DECODE_ONLY"}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--additional-config<span class="w"> </span><span class="s1">'{"multistream_overlap_shared_expert":true}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--speculative-config<span class="w"> </span><span class="s1">'{"num_speculative_tokens": 3, "method": "deepseek_mtp"}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--compilation-config<span class="w"> </span><span class="s1">&#39;{&quot;cudagraph_mode&quot;: &quot;FULL_DECODE_ONLY&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--additional-config<span class="w"> </span><span class="s1">&#39;{&quot;multistream_overlap_shared_expert&quot;:true}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--speculative-config<span class="w"> </span><span class="s1">&#39;{&quot;num_speculative_tokens&quot;: 3, &quot;method&quot;: &quot;deepseek_mtp&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-chunked-prefill<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-prefix-caching<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--async-scheduling<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--kv-transfer-config<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">      "kv_connector": "AscendStoreConnector",</span>
-<span class="s1">      "kv_role": "kv_both",</span>
-<span class="s1">      "kv_connector_extra_config": {</span>
-<span class="s1">          "lookup_rpc_port": "0",</span>
-<span class="s1">          "backend": "yuanrong"</span>
+<span class="w">  </span>--kv-transfer-config<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">      &quot;kv_connector&quot;: &quot;AscendStoreConnector&quot;,</span>
+<span class="s1">      &quot;kv_role&quot;: &quot;kv_both&quot;,</span>
+<span class="s1">      &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">          &quot;lookup_rpc_port&quot;: &quot;0&quot;,</span>
+<span class="s1">          &quot;backend&quot;: &quot;yuanrong&quot;</span>
 <span class="s1">      }</span>
-<span class="s1">  }'</span><span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>./glm-5_yuanrong.log
+<span class="s1">  }&#39;</span><span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>./glm-5_yuanrong.log
 </pre></div>
 </div>
 <p><strong>节点 1</strong> 创建 <code class="docutils literal notranslate"><span class="pre">run_glm5_w4a8_yuanrong_a2_node1.sh</span></code>：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
 <span class="c1"># 网络配置 - 根据实际环境修改</span>
-<span class="nv">nic_name</span><span class="o">=</span><span class="s2">"enp61s0f2"</span>
-<span class="nv">local_ip</span><span class="o">=</span><span class="s2">"100.100.135.190"</span>
-<span class="nv">node0_ip</span><span class="o">=</span><span class="s2">"100.100.135.173"</span>
+<span class="nv">nic_name</span><span class="o">=</span><span class="s2">&quot;enp61s0f2&quot;</span>
+<span class="nv">local_ip</span><span class="o">=</span><span class="s2">&quot;100.100.135.190&quot;</span>
+<span class="nv">node0_ip</span><span class="o">=</span><span class="s2">&quot;100.100.135.173&quot;</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">"AIV"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">&quot;AIV&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_IF_IP</span><span class="o">=</span><span class="nv">$local_ip</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GLOO_SOCKET_IFNAME</span><span class="o">=</span><span class="nv">$nic_name</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">TP_SOCKET_IFNAME</span><span class="o">=</span><span class="nv">$nic_name</span>
@@ -1021,11 +1021,11 @@ vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 <span class="c1"># Yuanrong Datasystem 配置</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">"direct"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">"direct"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_H2D_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_D2H_MEMCPY_POLICY</span><span class="o">=</span><span class="s2">&quot;direct&quot;</span>
 
-<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">"/home/models/GLM-5-w4a8"</span>
+<span class="nv">MODEL_PATH</span><span class="o">=</span><span class="s2">&quot;/home/models/GLM-5-w4a8&quot;</span>
 
 vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL_PATH</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span><span class="se">\</span>
@@ -1046,26 +1046,26 @@ vllm<span class="w"> </span>serve<span class="w"> </span><span class="nv">$MODEL
 <span class="w">  </span>--max-num-batched-tokens<span class="w"> </span><span class="m">4096</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--trust-remote-code<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--gpu-memory-utilization<span class="w"> </span><span class="m">0</span>.95<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--compilation-config<span class="w"> </span><span class="s1">'{"cudagraph_mode": "FULL_DECODE_ONLY"}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--additional-config<span class="w"> </span><span class="s1">'{"multistream_overlap_shared_expert":true}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--speculative-config<span class="w"> </span><span class="s1">'{"num_speculative_tokens": 3, "method": "deepseek_mtp"}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--compilation-config<span class="w"> </span><span class="s1">&#39;{&quot;cudagraph_mode&quot;: &quot;FULL_DECODE_ONLY&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--additional-config<span class="w"> </span><span class="s1">&#39;{&quot;multistream_overlap_shared_expert&quot;:true}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--speculative-config<span class="w"> </span><span class="s1">&#39;{&quot;num_speculative_tokens&quot;: 3, &quot;method&quot;: &quot;deepseek_mtp&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-chunked-prefill<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-prefix-caching<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--async-scheduling<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--kv-transfer-config<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">      "kv_connector": "AscendStoreConnector",</span>
-<span class="s1">      "kv_role": "kv_both",</span>
-<span class="s1">      "kv_connector_extra_config": {</span>
-<span class="s1">          "lookup_rpc_port": "1",</span>
-<span class="s1">          "backend": "yuanrong"</span>
+<span class="w">  </span>--kv-transfer-config<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">      &quot;kv_connector&quot;: &quot;AscendStoreConnector&quot;,</span>
+<span class="s1">      &quot;kv_role&quot;: &quot;kv_both&quot;,</span>
+<span class="s1">      &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">          &quot;lookup_rpc_port&quot;: &quot;1&quot;,</span>
+<span class="s1">          &quot;backend&quot;: &quot;yuanrong&quot;</span>
 <span class="s1">      }</span>
-<span class="s1">  }'</span><span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>-a<span class="w"> </span>./glm-5_yuanrong.log
+<span class="s1">  }&#39;</span><span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>-a<span class="w"> </span>./glm-5_yuanrong.log
 </pre></div>
 </div>
 </div>
 </div>
 <section id="id7">
-<span id="配置参数说明"></span><h3>配置参数说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>配置参数说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-8" name="sd-tab-set-4" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-8">
@@ -1206,7 +1206,7 @@ A2 双机参数</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id8">
-<span id="环境变量说明"></span><h3>环境变量说明<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>环境变量说明<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1334,7 +1334,7 @@ Direct。该能力默认不启用。需要回滚时将 <code class="docutils lit
 <code class="docutils literal notranslate"><span class="pre">TOTAL_H2D_PARALLEL_FFTS_MEMCPY</span></code>，仅出现 <code class="docutils literal notranslate"><span class="pre">ParallelFftsH2DConfig</span></code> 只能证明配置已加载。</p>
 </section>
 <section id="d2h-set">
-<span id="d2h-set-并行拷贝配置"></span><h3>D2H Set 并行拷贝配置<a class="headerlink" href="#d2h-set" title="Link to this heading">¶</a></h3>
+<h3>D2H Set 并行拷贝配置<a class="headerlink" href="#d2h-set" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">MSetD2H</span></code> 的 Direct 和 FFTS 路径支持独立的 D2H 并行配置，不与 H2D Get 参数共用。保持
 <code class="docutils literal notranslate"><span class="pre">DS_D2H_MEMCPY_POLICY=direct</span></code>，并将 <code class="docutils literal notranslate"><span class="pre">DS_D2H_PARALLEL_WORKER_NUM</span></code> 设置为大于 <code class="docutils literal notranslate"><span class="pre">1</span></code> 可启用 Direct 描述符并行。
 参数及默认值如下：</p>
@@ -1400,7 +1400,7 @@ bundle 返回每 Device 缓存，staging buffer 按容量独立复用。Huge FFT
 <code class="docutils literal notranslate"><span class="pre">TOTAL_D2H_PARALLEL_MEMCPY</span></code> 和 <code class="docutils literal notranslate"><span class="pre">TOTAL_D2H_PARALLEL_FFTS_MEMCPY</span></code> 确认并行路径实际执行。</p>
 </section>
 <section id="ffts-staging">
-<span id="ffts-staging-内存与显存预算"></span><h3>FFTS staging 内存与显存预算<a class="headerlink" href="#ffts-staging" title="Link to this heading">¶</a></h3>
+<h3>FFTS staging 内存与显存预算<a class="headerlink" href="#ffts-staging" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">DS_HOST_ACL_SIZE</span></code> 和 <code class="docutils literal notranslate"><span class="pre">DS_DEVICE_ACL_SIZE</span></code> 配置的是当前客户端进程的 FFTS staging 内存池，不包含业务侧原始
 Host Buffer，也不包含最终存放 KV Cache 的 NPU Buffer。两个变量的默认值分别为 2684354560 字节（2.5 GiB）
 和 104857600 字节（100 MiB）。</p>
@@ -1441,106 +1441,106 @@ Host Buffer，此时不分配内部 Host staging 池，<code class="docutils lit
 </section>
 </section>
 <section id="id9">
-<span id="功能验证"></span><h2>功能验证<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
+<h2>功能验证<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
 <p>服务启动后，验证部署是否成功：</p>
 <section id="id10">
-<span id="检查服务状态"></span><h3>检查服务状态<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h3>检查服务状态<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:1025/health
 </pre></div>
 </div>
 </section>
 <section id="id11">
-<span id="测试推理"></span><h3>测试推理<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Accept: application/json"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Content-type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<h3>测试推理<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Accept: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">&quot;Content-type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">        "model": "glm-5", </span>
-<span class="s1">        "messages": [{ </span>
-<span class="s1">            "role": "user", </span>
-<span class="s1">            "content": "你好，请介绍一下人工智能的未来发展趋势。" </span>
+<span class="w">    </span>-d<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">        &quot;model&quot;: &quot;glm-5&quot;, </span>
+<span class="s1">        &quot;messages&quot;: [{ </span>
+<span class="s1">            &quot;role&quot;: &quot;user&quot;, </span>
+<span class="s1">            &quot;content&quot;: &quot;你好，请介绍一下人工智能的未来发展趋势。&quot; </span>
 <span class="s1">        }], </span>
-<span class="s1">        "stream": false, </span>
-<span class="s1">        "ignore_eos": false, </span>
-<span class="s1">        "temperature": 0, </span>
-<span class="s1">        "max_tokens": 200 </span>
-<span class="s1">    }'</span><span class="w"> </span>http://localhost:1025/v1/chat/completions
+<span class="s1">        &quot;stream&quot;: false, </span>
+<span class="s1">        &quot;ignore_eos&quot;: false, </span>
+<span class="s1">        &quot;temperature&quot;: 0, </span>
+<span class="s1">        &quot;max_tokens&quot;: 200 </span>
+<span class="s1">    }&#39;</span><span class="w"> </span>http://localhost:1025/v1/chat/completions
 </pre></div>
 </div>
 </section>
 <section id="kv-cache">
-<span id="测试-kv-cache-复用"></span><h3>测试 KV Cache 复用<a class="headerlink" href="#kv-cache" title="Link to this heading">¶</a></h3>
+<h3>测试 KV Cache 复用<a class="headerlink" href="#kv-cache" title="Link to this heading">¶</a></h3>
 <p>发送相同的提示词两次，验证 KV Cache 是否被复用：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 第一次请求 - 填充 KV Cache</span>
-curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Accept: application/json"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Content-type: application/json"</span><span class="w"> </span><span class="se">\</span>
+curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Accept: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">&quot;Content-type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">        "model": "glm-5", </span>
-<span class="s1">        "messages": [{ </span>
-<span class="s1">            "role": "user", </span>
-<span class="s1">            "content": "请详细解释机器学习的概念和基本原理。" </span>
+<span class="w">    </span>-d<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">        &quot;model&quot;: &quot;glm-5&quot;, </span>
+<span class="s1">        &quot;messages&quot;: [{ </span>
+<span class="s1">            &quot;role&quot;: &quot;user&quot;, </span>
+<span class="s1">            &quot;content&quot;: &quot;请详细解释机器学习的概念和基本原理。&quot; </span>
 <span class="s1">        }], </span>
-<span class="s1">        "stream": false, </span>
-<span class="s1">        "temperature": 0, </span>
-<span class="s1">        "max_tokens": 100 </span>
-<span class="s1">    }'</span><span class="w"> </span>http://localhost:1025/v1/chat/completions
+<span class="s1">        &quot;stream&quot;: false, </span>
+<span class="s1">        &quot;temperature&quot;: 0, </span>
+<span class="s1">        &quot;max_tokens&quot;: 100 </span>
+<span class="s1">    }&#39;</span><span class="w"> </span>http://localhost:1025/v1/chat/completions
 
 <span class="c1"># 第二次请求 - 命中 KV Cache（TTFT 更快）</span>
-curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Accept: application/json"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Content-type: application/json"</span><span class="w"> </span><span class="se">\</span>
+curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Accept: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">&quot;Content-type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">        "model": "glm-5", </span>
-<span class="s1">        "messages": [{ </span>
-<span class="s1">            "role": "user", </span>
-<span class="s1">            "content": "请详细解释机器学习的概念和基本原理。" </span>
+<span class="w">    </span>-d<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">        &quot;model&quot;: &quot;glm-5&quot;, </span>
+<span class="s1">        &quot;messages&quot;: [{ </span>
+<span class="s1">            &quot;role&quot;: &quot;user&quot;, </span>
+<span class="s1">            &quot;content&quot;: &quot;请详细解释机器学习的概念和基本原理。&quot; </span>
 <span class="s1">        }], </span>
-<span class="s1">        "stream": false, </span>
-<span class="s1">        "temperature": 0, </span>
-<span class="s1">        "max_tokens": 100 </span>
-<span class="s1">    }'</span><span class="w"> </span>http://localhost:1025/v1/chat/completions
+<span class="s1">        &quot;stream&quot;: false, </span>
+<span class="s1">        &quot;temperature&quot;: 0, </span>
+<span class="s1">        &quot;max_tokens&quot;: 100 </span>
+<span class="s1">    }&#39;</span><span class="w"> </span>http://localhost:1025/v1/chat/completions
 </pre></div>
 </div>
 </section>
 </section>
 <section id="id12">
-<span id="缓存命中率监控"></span><h2>缓存命中率监控<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
+<h2>缓存命中率监控<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
 <section id="vllm">
-<span id="查看-vllm-日志"></span><h3>查看 vLLM 日志<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
+<h3>查看 vLLM 日志<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
 <p>日志文件命名格式：<code class="docutils literal notranslate"><span class="pre">glm-5_yuanrong.log</span></code></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 查看最新日志</span>
 tail<span class="w"> </span>-f<span class="w"> </span>glm-5_yuanrong.log
 
 <span class="c1"># 实时监控关键指标</span>
-tail<span class="w"> </span>-f<span class="w"> </span>glm-5_yuanrong.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"hit_rate|cache|KV"</span>
+tail<span class="w"> </span>-f<span class="w"> </span>glm-5_yuanrong.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;hit_rate|cache|KV&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="prefix-cache">
-<span id="查看-prefix-cache-命中率"></span><h3>查看 Prefix Cache 命中率<a class="headerlink" href="#prefix-cache" title="Link to this heading">¶</a></h3>
+<h3>查看 Prefix Cache 命中率<a class="headerlink" href="#prefix-cache" title="Link to this heading">¶</a></h3>
 <p>vLLM 内置的 prefix cache 命中率统计：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 方法一：通过日志查看</span>
-grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"prefix cache hit|cache hit rate"</span><span class="w"> </span>glm-5_yuanrong.log
+grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;prefix cache hit|cache hit rate&quot;</span><span class="w"> </span>glm-5_yuanrong.log
 
 <span class="c1"># 方法二：通过 metrics API 查看（如果启用了）</span>
-curl<span class="w"> </span>http://localhost:1025/metrics<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"vllm_prefix_cache|cache_hit"</span>
+curl<span class="w"> </span>http://localhost:1025/metrics<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;vllm_prefix_cache|cache_hit&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="yuanrong-kv-cache">
-<span id="查看-yuanrong-kv-cache-命中率"></span><h3>查看 Yuanrong KV Cache 命中率<a class="headerlink" href="#yuanrong-kv-cache" title="Link to this heading">¶</a></h3>
+<h3>查看 Yuanrong KV Cache 命中率<a class="headerlink" href="#yuanrong-kv-cache" title="Link to this heading">¶</a></h3>
 <p>Yuanrong 后端的缓存命中率通过日志输出：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 查看 Yuanrong 相关日志</span>
-grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"yuanrong|YuanrongBackend|kv_cache|hit_rate"</span><span class="w"> </span>glm-5_yuanrong.log
+grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;yuanrong|YuanrongBackend|kv_cache|hit_rate&quot;</span><span class="w"> </span>glm-5_yuanrong.log
 
 <span class="c1"># 查看详细的缓存操作日志</span>
-grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"get|put|exists|HeteroClient"</span><span class="w"> </span>glm-5_yuanrong.log
+grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;get|put|exists|HeteroClient&quot;</span><span class="w"> </span>glm-5_yuanrong.log
 </pre></div>
 </div>
 </section>
 <section id="id13">
-<span id="缓存命中率指标说明"></span><h3>缓存命中率指标说明<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
+<h3>缓存命中率指标说明<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1586,7 +1586,7 @@ curl<span class="w"> </span>http://localhost:1025/metrics<span class="w"> </span
 <p><strong>注意</strong>：外部缓存指标为 Prometheus Counter 类型，表示从服务启动以来的累计值。</p>
 <p><strong>如何查看单次请求是否命中</strong>：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 查看单个请求的缓存命中情况</span>
-grep<span class="w"> </span><span class="s2">"num_computed_tokens"</span><span class="w"> </span>glm-5_yuanrong.log
+grep<span class="w"> </span><span class="s2">&quot;num_computed_tokens&quot;</span><span class="w"> </span>glm-5_yuanrong.log
 
 <span class="c1"># 如果 num_computed_tokens &gt; 0，表示该请求命中了缓存</span>
 <span class="c1"># num_computed_tokens 表示从缓存中复用的 token 数量</span>
@@ -1594,7 +1594,7 @@ grep<span class="w"> </span><span class="s2">"num_computed_tokens"</span><span c
 </div>
 </section>
 <section id="prometheus">
-<span id="使用-prometheus-监控可选"></span><h3>使用 Prometheus 监控（可选）<a class="headerlink" href="#prometheus" title="Link to this heading">¶</a></h3>
+<h3>使用 Prometheus 监控（可选）<a class="headerlink" href="#prometheus" title="Link to this heading">¶</a></h3>
 <p>如果需要持续监控，可以启用 vLLM 的 Prometheus metrics：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 启动时添加 metrics 端口</span>
 vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </span>--enable-metrics<span class="w"> </span>--metrics-port<span class="w"> </span><span class="m">8001</span>
@@ -1604,9 +1604,9 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 </section>
 </section>
 <section id="id14">
-<span id="性能测试"></span><h2>性能测试<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h2>
+<h2>性能测试<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h2>
 <section id="id15">
-<span id="选项一快速测试"></span><h3>选项一：快速测试<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
+<h3>选项一：快速测试<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
 <p>使用 vLLM Benchmark 进行快速性能测试：</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>vllm<span class="w"> </span>bench<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--backend<span class="w"> </span>vllm<span class="w"> </span><span class="se">\</span>
@@ -1629,7 +1629,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 </div>
 </section>
 <section id="id16">
-<span id="选项二深度测试"></span><h3>选项二：深度测试<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<h3>选项二：深度测试<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
 <p>使用 AISBench 进行深度性能测试：</p>
 <div class="highlight-shell notranslate"><div class="highlight"><pre><span></span>ais_bench<span class="w"> </span>--models<span class="w"> </span>vllm_api_stream_chat<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--datasets<span class="w"> </span>gsm8k_gen_0_shot_cot_str_perf<span class="w"> </span><span class="se">\</span>
@@ -1639,13 +1639,13 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 </section>
 </section>
 <section id="id17">
-<span id="故障排除"></span><h2>故障排除<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
+<h2>故障排除<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
 <section id="id18">
-<span id="常见问题"></span><h3>常见问题<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
+<h3>常见问题<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
 <ol class="arabic">
 <li><p><strong>Coordinator 连接失败</strong></p>
 <p>确保 Coordinator 正在运行且可访问：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>query<span class="w"> </span>cluster<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">COORDINATOR_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">COORDINATOR_PORT</span><span class="si">}</span><span class="s2">"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>query<span class="w"> </span>cluster<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">COORDINATOR_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">COORDINATOR_PORT</span><span class="si">}</span><span class="s2">&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -1664,7 +1664,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span>...<span class="w"> </s
 <li><p><strong>yr.datasystem 导入错误</strong></p>
 <p>确保 <code class="docutils literal notranslate"><span class="pre">openyuanrong-datasystem</span></code> 已安装：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>openyuanrong-datasystem
-python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"from yr.datasystem.hetero_client import HeteroClient; print('OK')"</span>
+python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;from yr.datasystem.hetero_client import HeteroClient; print(&#39;OK&#39;)&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -1704,7 +1704,7 @@ ifconfig
 </ol>
 </section>
 <section id="id19">
-<span id="日志查看"></span><h3>日志查看<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
+<h3>日志查看<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
 <p>查看 vLLM 日志以获取详细错误信息：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>tail<span class="w"> </span>-f<span class="w"> </span>glm-5_yuanrong.log
 </pre></div>
@@ -1712,7 +1712,7 @@ ifconfig
 </section>
 </section>
 <section id="id20">
-<span id="参考资料"></span><h2>参考资料<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h2>
+<h2>参考资料<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p><a class="reference external" href="https://atomgit.com/openeuler/yuanrong-datasystem">Yuanrong Datasystem 代码仓</a></p></li>
 <li><p><a class="reference internal" href="../deployment/dscli.html#id6"><span class="std std-ref">Coordinator 部署指南</span></a></p></li>

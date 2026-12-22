@@ -565,13 +565,13 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="objectclient">
-<span id="objectclient编程示例"></span><h1>ObjectClient编程示例<a class="headerlink" href="#objectclient" title="Link to this heading">¶</a></h1>
+<h1>ObjectClient编程示例<a class="headerlink" href="#objectclient" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="基本概念"></span><h2>基本概念<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>基本概念<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>openYuanrong datasystem (下文中称为数据系统)的Object接口，基于共享内存实现 host上的 Object 语义读写，提供基于引用计数的生命周期管理，将共享内存抽象为 buffer，直接映射共享内存指针，提供更底层灵活的编程接口。</p>
 </section>
 <section id="id2">
-<span id="样例代码"></span><h2>样例代码<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>样例代码<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>Object 接口中提供了 buffer 类，其中封装了共享内存，可直接将指针映射，并提供了锁保证数据一致性。
 Object 当前支持基于引用计数的生命周期管理，当对象的引用计数大于 0 时，保持对象的生命周期，当对象的引用计数变为 0 时，则删除对象。</p>
 <div class="sd-tab-set docutils">
@@ -582,17 +582,17 @@ Python</label><div class="sd-tab-content docutils">
 <span class="kn">from</span><span class="w"> </span><span class="nn">yr.datasystem</span><span class="w"> </span><span class="kn">import</span> <span class="n">ObjectClient</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">random_str</span><span class="p">(</span><span class="n">slen</span><span class="o">=</span><span class="mi">10</span><span class="p">):</span>
-    <span class="n">seed</span> <span class="o">=</span> <span class="s2">"1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#%^*()_+=-"</span>
+    <span class="n">seed</span> <span class="o">=</span> <span class="s2">&quot;1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!@#%^*()_+=-&quot;</span>
     <span class="n">sa</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">slen</span><span class="p">):</span>
         <span class="n">sa</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">random</span><span class="o">.</span><span class="n">choice</span><span class="p">(</span><span class="n">seed</span><span class="p">))</span>
-    <span class="k">return</span> <span class="s1">''</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">sa</span><span class="p">)</span>
+    <span class="k">return</span> <span class="s1">&#39;&#39;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">sa</span><span class="p">)</span>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">object_test</span><span class="p">():</span>
-    <span class="n">client</span> <span class="o">=</span> <span class="n">ObjectClient</span><span class="p">(</span><span class="s2">"127.0.0.1"</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
+    <span class="n">client</span> <span class="o">=</span> <span class="n">ObjectClient</span><span class="p">(</span><span class="s2">&quot;127.0.0.1&quot;</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
     <span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
-    <span class="n">object_key</span> <span class="o">=</span> <span class="s2">"test_key"</span>
-    <span class="n">value</span> <span class="o">=</span> <span class="nb">bytes</span><span class="p">(</span><span class="n">random_str</span><span class="p">(</span><span class="mi">100</span><span class="p">),</span> <span class="n">encoding</span><span class="o">=</span><span class="s1">'utf8'</span><span class="p">)</span>
+    <span class="n">object_key</span> <span class="o">=</span> <span class="s2">&quot;test_key&quot;</span>
+    <span class="n">value</span> <span class="o">=</span> <span class="nb">bytes</span><span class="p">(</span><span class="n">random_str</span><span class="p">(</span><span class="mi">100</span><span class="p">),</span> <span class="n">encoding</span><span class="o">=</span><span class="s1">&#39;utf8&#39;</span><span class="p">)</span>
     <span class="n">buffer</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">object_key</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">value</span><span class="p">))</span>
     <span class="n">client</span><span class="o">.</span><span class="n">g_increase_ref</span><span class="p">([</span><span class="n">object_key</span><span class="p">])</span>
     <span class="k">assert</span> <span class="n">client</span><span class="o">.</span><span class="n">query_global_ref_num</span><span class="p">(</span><span class="n">object_key</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
@@ -609,9 +609,9 @@ Python</label><div class="sd-tab-content docutils">
     <span class="k">try</span><span class="p">:</span>
         <span class="n">client</span><span class="o">.</span><span class="n">get</span><span class="p">([</span><span class="n">object_key</span><span class="p">],</span> <span class="mi">0</span><span class="p">)</span>
     <span class="k">except</span> <span class="ne">RuntimeError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-        <span class="nb">print</span><span class="p">(</span><span class="s2">"get error:"</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;get error:&quot;</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span>
 
-<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">&quot;__main__&quot;</span><span class="p">:</span>
     <span class="n">object_test</span><span class="p">()</span>
 </pre></div>
 </div>
@@ -621,31 +621,31 @@ Python</label><div class="sd-tab-content docutils">
 C++</label><div class="sd-tab-content docutils">
 <div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span>
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstring&gt;</span>
-<span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/object_client.h"</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/object_client.h&quot;</span>
 
 <span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">datasystem</span><span class="p">;</span>
 
 <span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span>
 <span class="p">{</span>
-<span class="w">    </span><span class="n">ConnectOptions</span><span class="w"> </span><span class="n">connectOptions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">.</span><span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"127.0.0.1"</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">31501</span><span class="w"> </span><span class="p">};</span>
+<span class="w">    </span><span class="n">ConnectOptions</span><span class="w"> </span><span class="n">connectOptions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">.</span><span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;127.0.0.1&quot;</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">31501</span><span class="w"> </span><span class="p">};</span>
 <span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">client</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">make_shared</span><span class="o">&lt;</span><span class="n">ObjectClient</span><span class="o">&gt;</span><span class="p">(</span><span class="n">connectOptions</span><span class="p">);</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">client</span><span class="o">-&gt;</span><span class="n">Init</span><span class="p">().</span><span class="n">IsOk</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Init failed</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Init failed</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 
-<span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">objectKey</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"testKey"</span><span class="p">;</span>
-<span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">data</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"Hello object client"</span><span class="p">;</span>
+<span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">objectKey</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;testKey&quot;</span><span class="p">;</span>
+<span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="w"> </span><span class="n">data</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;Hello object client&quot;</span><span class="p">;</span>
 <span class="w">    </span><span class="kt">int</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">data</span><span class="p">.</span><span class="n">size</span><span class="p">();</span>
 <span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">shared_ptr</span><span class="o">&lt;</span><span class="n">Buffer</span><span class="o">&gt;</span><span class="w"> </span><span class="n">buffer</span><span class="p">;</span>
 <span class="w">    </span><span class="n">Status</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">client</span><span class="o">-&gt;</span><span class="n">Create</span><span class="p">(</span><span class="n">objectKey</span><span class="p">,</span><span class="w"> </span><span class="n">size</span><span class="p">,</span><span class="w"> </span><span class="n">CreateParam</span><span class="p">{},</span><span class="w"> </span><span class="n">buffer</span><span class="p">);</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">status</span><span class="p">.</span><span class="n">IsOk</span><span class="p">()</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">buffer</span><span class="o">-&gt;</span><span class="n">GetSize</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Create failed</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Create failed</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="w"> </span><span class="n">failedobjectKeys</span><span class="p">;</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">client</span><span class="o">-&gt;</span><span class="n">GIncreaseRef</span><span class="p">({</span><span class="w"> </span><span class="n">objectKey</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="n">failedobjectKeys</span><span class="p">).</span><span class="n">IsOk</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"GIncreaseRef failed</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;GIncreaseRef failed</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="n">buffer</span><span class="o">-&gt;</span><span class="n">WLatch</span><span class="p">();</span>
@@ -655,21 +655,21 @@ C++</label><div class="sd-tab-content docutils">
 
 <span class="w">    </span><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="n">Optional</span><span class="o">&lt;</span><span class="n">Buffer</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="n">buffers</span><span class="p">;</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">client</span><span class="o">-&gt;</span><span class="n">Get</span><span class="p">({</span><span class="w"> </span><span class="n">objectKey</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="n">buffers</span><span class="p">).</span><span class="n">IsOk</span><span class="p">()</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">buffers</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">-&gt;</span><span class="n">GetSize</span><span class="p">()</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="n">size</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Get failed</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Get failed</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="n">buffers</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">-&gt;</span><span class="n">RLatch</span><span class="p">();</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">memcmp</span><span class="p">(</span><span class="n">data</span><span class="p">.</span><span class="n">data</span><span class="p">(),</span><span class="w"> </span><span class="n">buffers</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">-&gt;</span><span class="n">MutableData</span><span class="p">(),</span><span class="w"> </span><span class="n">size</span><span class="p">)</span><span class="w"> </span><span class="o">!=</span><span class="w"> </span><span class="mi">0</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"data mismatch</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;data mismatch</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="n">buffers</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">-&gt;</span><span class="n">UnRLatch</span><span class="p">();</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">client</span><span class="o">-&gt;</span><span class="n">GDecreaseRef</span><span class="p">({</span><span class="w"> </span><span class="n">objectKey</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="n">failedobjectKeys</span><span class="p">).</span><span class="n">IsOk</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"GDecreaseRef failed</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;GDecreaseRef failed</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">client</span><span class="o">-&gt;</span><span class="n">Get</span><span class="p">({</span><span class="w"> </span><span class="n">objectKey</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="n">buffers</span><span class="p">).</span><span class="n">IsError</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Get after delete should fail</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Get after delete should fail</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
@@ -680,16 +680,16 @@ C++</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id3">
-<span id="数据一致性"></span><h2>数据一致性<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>数据一致性<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <p>Object 接口支持可变的读写一致性，当前支持 PRAM 和 Causal 两种一致性级别。在创建对象时，可通过 <strong>CreateParam.consistencyType</strong> 参数指定一致性级别。
 一致性模型定义参见 <a class="reference external" href="https://jepsen.io/consistency/models">Consistency Models</a>。</p>
 </section>
 <section id="id4">
-<span id="数据溢出到磁盘"></span><h2>数据溢出到磁盘<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>数据溢出到磁盘<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <p>Object 接口支持将数据溢出到磁盘，相关配置与 KV 相同，详情参见 <a class="reference internal" href="kv.html#id6"><span class="std std-ref">KV</span></a> 中的描述。</p>
 </section>
 <section id="id5">
-<span id="使用限制"></span><h2>使用限制<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
+<h2>使用限制<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p>key 仅支持大写字母、小写字母、数字以及如下特定字符：<code class="docutils literal notranslate"><span class="pre">-_!&#64;#%^*()+=:;</span></code>。</p></li>
 <li><p>key 的最大长度为 1024 字节。</p></li>

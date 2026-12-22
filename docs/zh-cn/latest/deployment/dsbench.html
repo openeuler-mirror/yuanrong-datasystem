@@ -565,7 +565,7 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="dsbench">
-<span id="dsbench性能测试工具"></span><h1>dsbench性能测试工具<a class="headerlink" href="#dsbench" title="Link to this heading">¶</a></h1>
+<h1>dsbench性能测试工具<a class="headerlink" href="#dsbench" title="Link to this heading">¶</a></h1>
 <!-- TOC -->
 <ul class="simple">
 <li><p><a class="reference internal" href="#dsbench">dsbench性能测试工具</a></p>
@@ -616,32 +616,32 @@ document.addEventListener('DOMContentLoaded', function() {
 <!-- /TOC -->
 <p>本文档介绍dsbench性能测试工具的使用方法、命令行参数和配置说明。dsbench是一个用于测试datasystem性能的命令行工具，它会模拟客户端向datasystem的worker节点发送各种操作请求，以此来评估datasystem的性能表现。</p>
 <section id="id1">
-<span id="环境准备"></span><h2>环境准备<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>环境准备<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>使用 dsbench 前，请先部署 Coordinator 和 datasystem worker。</p>
 <section id="python">
-<span id="安装python"></span><h3>安装Python<a class="headerlink" href="#python" title="Link to this heading">¶</a></h3>
+<h3>安装Python<a class="headerlink" href="#python" title="Link to this heading">¶</a></h3>
 <p>安装Python的详细步骤可以参考<a class="reference internal" href="dscli.html#python"><span class="std std-ref">dscli.md中的安装Python部分</span></a>。</p>
 </section>
 <section id="coordinator">
-<span id="部署-coordinator"></span><h3>部署 Coordinator<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h3>
+<h3>部署 Coordinator<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h3>
 <p>部署步骤请参考 <a class="reference internal" href="dscli.html#coordinator"><span class="std std-ref">dscli 的 Coordinator 部署说明</span></a>。</p>
 </section>
 <section id="ssh">
-<span id="ssh互信配置"></span><h3>SSH互信配置<a class="headerlink" href="#ssh" title="Link to this heading">¶</a></h3>
+<h3>SSH互信配置<a class="headerlink" href="#ssh" title="Link to this heading">¶</a></h3>
 <p>如果需要在多台机器上运行dsbench测试，或者需要从远程机器访问datasystem worker，建议配置SSH互信（免密码登录）。</p>
 <p>SSH互信配置的步骤可以参考<a class="reference internal" href="dscli.html#ssh"><span class="std std-ref">dscli.md中的SSH互信配置部分</span></a>。</p>
 </section>
 <section id="datasystem-worker">
-<span id="部署datasystem-worker"></span><h3>部署datasystem worker<a class="headerlink" href="#datasystem-worker" title="Link to this heading">¶</a></h3>
+<h3>部署datasystem worker<a class="headerlink" href="#datasystem-worker" title="Link to this heading">¶</a></h3>
 <p>在使用dsbench进行性能测试之前，需要先部署好datasystem worker。可以使用dscli工具的start或up命令来部署worker节点。</p>
 <p>部署datasystem worker的步骤可以参考<a class="reference internal" href="dscli.html#id5"><span class="std std-ref">dscli.md中的dscli使用教程部分</span></a>。</p>
 </section>
 </section>
 <section id="id2">
-<span id="dsbench安装教程"></span><h2>dsbench安装教程<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>dsbench安装教程<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>dsbench命令与dscli命令集成在同一个openYuanrong datasystem安装包中，因此只要安装了openYuanrong datasystem，就可以同时使用dsbench和dscli这两个命令行工具。</p>
 <section id="id3">
-<span id="安装方式"></span><h3>安装方式<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>安装方式<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <p>详细安装步骤请参考<a class="reference internal" href="dscli.html#id2"><span class="std std-ref">openYuanrong datasystem的安装教程</span></a>，包括：</p>
 <ul class="simple">
 <li><p><a class="reference internal" href="dscli.html#pip"><span class="std std-ref">pip安装</span></a></p></li>
@@ -656,15 +656,15 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id4">
-<span id="dsbench使用教程"></span><h2>dsbench使用教程<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>dsbench使用教程<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <p>本节介绍dsbench的使用方法，dsbench主要提供了两个命令：<code class="docutils literal notranslate"><span class="pre">kv</span></code>（用于KV性能测试）和<code class="docutils literal notranslate"><span class="pre">show</span></code>（用于查看节点信息）。</p>
 <section id="kv">
-<span id="kv性能测试"></span><h3>KV性能测试<a class="headerlink" href="#kv" title="Link to this heading">¶</a></h3>
+<h3>KV性能测试<a class="headerlink" href="#kv" title="Link to this heading">¶</a></h3>
 <p>使用<code class="docutils literal notranslate"><span class="pre">dsbench</span> <span class="pre">kv</span></code>命令可以进行KV性能测试，该命令支持三种测试模式：全量测试、定制化测试和单个测试。</p>
 <section id="single">
-<span id="1-单个测试single模式"></span><h4>1. 单个测试（SINGLE模式）<a class="headerlink" href="#single" title="Link to this heading">¶</a></h4>
+<h4>1. 单个测试（SINGLE模式）<a class="headerlink" href="#single" title="Link to this heading">¶</a></h4>
 <p>如果不需要使用全量测试或定制化测试模式，可以直接指定测试参数来运行单个测试用例：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>-n<span class="w"> </span><span class="m">100</span><span class="w"> </span>-s<span class="w"> </span>72KB<span class="w"> </span>-c<span class="w"> </span><span class="m">16</span><span class="w"> </span>-t<span class="w"> </span><span class="m">2</span><span class="w"> </span>-b<span class="w"> </span><span class="m">10</span><span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501,127.0.0.2:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501,127.0.0.2:31501"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>-n<span class="w"> </span><span class="m">100</span><span class="w"> </span>-s<span class="w"> </span>72KB<span class="w"> </span>-c<span class="w"> </span><span class="m">16</span><span class="w"> </span>-t<span class="w"> </span><span class="m">2</span><span class="w"> </span>-b<span class="w"> </span><span class="m">10</span><span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501,127.0.0.2:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501,127.0.0.2:31501&quot;</span>
 </pre></div>
 </div>
 <p>参数说明：</p>
@@ -677,7 +677,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <li><p><code class="docutils literal notranslate"><span class="pre">-p,</span> <span class="pre">--prefix</span></code>：键的前缀（默认：Bench，长度：1-64，只能包含字母、数字和下划线）</p></li>
 </ul>
 <p>也可以使用默认参数快速运行测试：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span>
 </pre></div>
 </div>
 <p>默认参数如下：</p>
@@ -690,7 +690,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <li><p>键前缀：Bench</p></li>
 </ul>
 <p>使用<code class="docutils literal notranslate"><span class="pre">--concurrent</span></code>参数可以运行并发读写工作负载测试：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>--concurrent<span class="w"> </span>-c<span class="w"> </span><span class="m">16</span><span class="w"> </span>-t<span class="w"> </span><span class="m">2</span><span class="w"> </span>-n<span class="w"> </span><span class="m">100</span><span class="w"> </span>-s<span class="w"> </span>1MB<span class="w"> </span>-b<span class="w"> </span><span class="m">10</span><span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>--concurrent<span class="w"> </span>-c<span class="w"> </span><span class="m">16</span><span class="w"> </span>-t<span class="w"> </span><span class="m">2</span><span class="w"> </span>-n<span class="w"> </span><span class="m">100</span><span class="w"> </span>-s<span class="w"> </span>1MB<span class="w"> </span>-b<span class="w"> </span><span class="m">10</span><span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span>
 </pre></div>
 </div>
 <p>并发模式与默认模式的区别：</p>
@@ -700,24 +700,24 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="full">
-<span id="2-全量测试full模式"></span><h4>2. 全量测试（FULL模式）<a class="headerlink" href="#full" title="Link to this heading">¶</a></h4>
+<h4>2. 全量测试（FULL模式）<a class="headerlink" href="#full" title="Link to this heading">¶</a></h4>
 <p>使用<code class="docutils literal notranslate"><span class="pre">-a</span></code>或<code class="docutils literal notranslate"><span class="pre">--all</span></code>参数可以运行所有内置的测试用例，这种模式需要每个worker节点至少有25GB的共享内存：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>--all<span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501,127.0.0.2:31501,127.0.0.3:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501,127.0.0.2:31501,127.0.0.3:31501"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>--all<span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501,127.0.0.2:31501,127.0.0.3:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501,127.0.0.2:31501,127.0.0.3:31501&quot;</span>
 </pre></div>
 </div>
 <p>这种模式会使用内置配置运行一系列预设的测试用例，全面评估datasystem在不同场景下的性能表现。</p>
 </section>
 <section id="customized">
-<span id="3-定制化测试customized模式"></span><h4>3. 定制化测试（CUSTOMIZED模式）<a class="headerlink" href="#customized" title="Link to this heading">¶</a></h4>
+<h4>3. 定制化测试（CUSTOMIZED模式）<a class="headerlink" href="#customized" title="Link to this heading">¶</a></h4>
 <p>使用<code class="docutils literal notranslate"><span class="pre">-f</span></code>或<code class="docutils literal notranslate"><span class="pre">--testcase_file</span></code>参数可以指定自定义的测试用例文件，按照自己的需求运行特定的测试场景：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>-f<span class="w"> </span>testcases.json<span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501,127.0.0.2:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501,127.0.0.2:31501"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>kv<span class="w"> </span>-f<span class="w"> </span>testcases.json<span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501,127.0.0.2:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501,127.0.0.2:31501&quot;</span>
 </pre></div>
 </div>
 <p>测试用例文件格式（JSON格式）如下：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">[</span>
-<span class="w">    </span><span class="p">{</span><span class="nt">"num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1000</span><span class="p">,</span><span class="w"> </span><span class="nt">"size"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1MB"</span><span class="p">,</span><span class="w"> </span><span class="nt">"client_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"thread_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"batch_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">},</span>
-<span class="w">    </span><span class="p">{</span><span class="nt">"num"</span><span class="p">:</span><span class="w"> </span><span class="mi">250</span><span class="p">,</span><span class="w"> </span><span class="nt">"size"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1MB"</span><span class="p">,</span><span class="w"> </span><span class="nt">"client_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">"thread_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"batch_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">},</span>
-<span class="w">    </span><span class="p">{</span><span class="nt">"num"</span><span class="p">:</span><span class="w"> </span><span class="mi">125</span><span class="p">,</span><span class="w"> </span><span class="nt">"size"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1MB"</span><span class="p">,</span><span class="w"> </span><span class="nt">"client_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">8</span><span class="p">,</span><span class="w"> </span><span class="nt">"thread_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"batch_num"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">}</span>
+<span class="w">    </span><span class="p">{</span><span class="nt">&quot;num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1000</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;size&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1MB&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;client_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;thread_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;batch_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="nt">&quot;num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">250</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;size&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1MB&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;client_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;thread_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;batch_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="nt">&quot;num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">125</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;size&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1MB&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;client_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">8</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;thread_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;batch_num&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">}</span>
 <span class="p">]</span>
 </pre></div>
 </div>
@@ -733,18 +733,18 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id5">
-<span id="全局参数使用示例"></span><h3>全局参数使用示例<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>全局参数使用示例<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <p>全局参数是指适用于所有dsbench子命令（如kv、show等）的参数，用于控制通用行为（如日志级别）。这些参数需要放在子命令前面，可以与任何子命令一起使用。详细说明请参考<a class="reference internal" href="#id8">全局参数</a>部分：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 设置日志级别为INFO并启用日志监控</span>
-dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span class="m">0</span><span class="w"> </span>--log_monitor_enable<span class="o">=</span><span class="nb">true</span><span class="w"> </span>kv<span class="w"> </span>--all<span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span>
+dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span class="m">0</span><span class="w"> </span>--log_monitor_enable<span class="o">=</span><span class="nb">true</span><span class="w"> </span>kv<span class="w"> </span>--all<span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span>
 
 <span class="c1"># 仅设置日志级别为WARNING</span>
-dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span class="m">1</span><span class="w"> </span>kv<span class="w"> </span>-f<span class="w"> </span>testcases.json<span class="w"> </span>-S<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span>
+dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span class="m">1</span><span class="w"> </span>kv<span class="w"> </span>-f<span class="w"> </span>testcases.json<span class="w"> </span>-S<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>-G<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="id6">
-<span id="查看节点信息"></span><h3>查看节点信息<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
+<h3>查看节点信息<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <p>使用<code class="docutils literal notranslate"><span class="pre">dsbench</span> <span class="pre">show</span></code>命令可以查看当前节点的系统信息，包括IP地址、版本号、内存使用情况、CPU信息等。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dsbench<span class="w"> </span>show
 </pre></div>
@@ -763,9 +763,9 @@ dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span clas
 </section>
 </section>
 <section id="id7">
-<span id="命令行参数说明"></span><h2>命令行参数说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>命令行参数说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <section id="id8">
-<span id="全局参数"></span><h3>全局参数<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>全局参数<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <p>这些参数可以与任何子命令一起使用，需要放在子命令前面：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -792,7 +792,7 @@ dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span clas
 <h3>dsbench kv<a class="headerlink" href="#dsbench-kv" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">dsbench</span> <span class="pre">kv</span></code>命令用于进行KV性能测试，支持以下参数：</p>
 <section id="id9">
-<span id="测试配置参数"></span><h4>测试配置参数<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
+<h4>测试配置参数<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -815,7 +815,7 @@ dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span clas
 </div>
 </section>
 <section id="id10">
-<span id="运行配置参数"></span><h4>运行配置参数<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
+<h4>运行配置参数<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -870,7 +870,7 @@ dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span clas
 </div>
 </section>
 <section id="id11">
-<span id="集群配置参数"></span><h4>集群配置参数<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
+<h4>集群配置参数<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -907,7 +907,7 @@ dsbench<span class="w"> </span>--min_log_level<span class="o">=</span><span clas
 </section>
 </section>
 <section id="id12">
-<span id="注意事项"></span><h2>注意事项<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
+<h2>注意事项<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
 <ol class="arabic simple">
 <li><p>在运行性能测试之前，请确保：</p>
 <ul class="simple">

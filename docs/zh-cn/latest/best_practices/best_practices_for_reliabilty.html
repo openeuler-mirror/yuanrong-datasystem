@@ -565,11 +565,11 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="id1">
-<span id="可靠性最佳实践"></span><h1>可靠性最佳实践<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h1>
+<h1>可靠性最佳实践<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h1>
 <p>本文档介绍 openYuanrong datasystem 在可靠性场景下的二级缓存配置方法。当前承担数据可靠性能力的
 <code class="docutils literal notranslate"><span class="pre">l2_cache_type</span></code> 包括 <code class="docutils literal notranslate"><span class="pre">sfs</span></code> 和 <code class="docutils literal notranslate"><span class="pre">obs</span></code> 两种模式。</p>
 <section id="id2">
-<span id="可靠性能力的生效条件"></span><h2>可靠性能力的生效条件<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>可靠性能力的生效条件<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>可靠性能力同时依赖集群侧配置和业务侧写入模式。</p>
 <ol class="arabic simple">
 <li><p>集群侧需要配置二级缓存类型，即将 <code class="docutils literal notranslate"><span class="pre">l2_cache_type</span></code> 或 <code class="docutils literal notranslate"><span class="pre">l2CacheType</span></code> 设置为
@@ -595,7 +595,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="id3">
-<span id="二级缓存类型说明"></span><h2>二级缓存类型说明<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>二级缓存类型说明<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -621,7 +621,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id4">
-<span id="不同部署方式的配置入口"></span><h2>不同部署方式的配置入口<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>不同部署方式的配置入口<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <p>不同部署方式对应的可靠性配置入口如下：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -647,7 +647,7 @@ document.addEventListener('DOMContentLoaded', function() {
 启动参数；对于 <code class="docutils literal notranslate"><span class="pre">dscli</span></code> 进程部署模式，可靠性相关配置直接以 worker flag 的形式生效。</p>
 </section>
 <section id="id5">
-<span id="配置方法"></span><h2>配置方法<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
+<h2>配置方法<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-0" name="sd-tab-set-0" type="radio">
 <label class="sd-tab-label" for="sd-tab-item-0">
@@ -679,35 +679,35 @@ sfs</label><div class="sd-tab-content docutils">
 <p><strong>Kubernetes DaemonSet</strong></p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">l2Cache</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">l2CacheType</span><span class="p">:</span><span class="w"> </span><span class="s">"sfs"</span>
+<span class="w">    </span><span class="nt">l2CacheType</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;sfs&quot;</span>
 <span class="w">    </span><span class="nt">enableL2CacheFallback</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 
 <span class="w">    </span><span class="nt">sfsTurbo</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">endpoint</span><span class="p">:</span><span class="w"> </span><span class="s">"127.0.0.1"</span>
-<span class="w">      </span><span class="nt">subPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/datasystem"</span>
-<span class="w">      </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="s">"0"</span>
-<span class="w">      </span><span class="nt">projectId</span><span class="p">:</span><span class="w"> </span><span class="s">"0"</span>
-<span class="w">      </span><span class="nt">capacity</span><span class="p">:</span><span class="w"> </span><span class="s">"500Gi"</span>
+<span class="w">      </span><span class="nt">endpoint</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;127.0.0.1&quot;</span>
+<span class="w">      </span><span class="nt">subPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/datasystem&quot;</span>
+<span class="w">      </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;0&quot;</span>
+<span class="w">      </span><span class="nt">projectId</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;0&quot;</span>
+<span class="w">      </span><span class="nt">capacity</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;500Gi&quot;</span>
 </pre></div>
 </div>
 <p><strong>dscli 进程部署</strong></p>
 <p><code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code> 示例：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"l2_cache_type"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sfs"</span>
+<span class="w">  </span><span class="nt">&quot;l2_cache_type&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sfs&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"sfs_path"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/opt/data/datasystem/sfs-turbo"</span>
+<span class="w">  </span><span class="nt">&quot;sfs_path&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;/opt/data/datasystem/sfs-turbo&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
 <p>命令行示例：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--l2_cache_type<span class="w"> </span><span class="s2">"sfs"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--sfs_path<span class="w"> </span><span class="s2">"/opt/data/datasystem/sfs-turbo"</span>
+<span class="w">  </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--l2_cache_type<span class="w"> </span><span class="s2">&quot;sfs&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--sfs_path<span class="w"> </span><span class="s2">&quot;/opt/data/datasystem/sfs-turbo&quot;</span>
 </pre></div>
 </div>
 <p><strong>使用建议</strong></p>
@@ -747,50 +747,50 @@ obs</label><div class="sd-tab-content docutils">
 <p><strong>Kubernetes DaemonSet</strong></p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">l2Cache</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">l2CacheType</span><span class="p">:</span><span class="w"> </span><span class="s">"obs"</span>
+<span class="w">    </span><span class="nt">l2CacheType</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;obs&quot;</span>
 <span class="w">    </span><span class="nt">enableL2CacheFallback</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 
 <span class="w">    </span><span class="nt">obs</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">obsAccessKey</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
-<span class="w">      </span><span class="nt">obsSecretKey</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
-<span class="w">      </span><span class="nt">obsEndpoint</span><span class="p">:</span><span class="w"> </span><span class="s">"obs.example.com"</span>
-<span class="w">      </span><span class="nt">obsBucket</span><span class="p">:</span><span class="w"> </span><span class="s">"datasystem-l2"</span>
+<span class="w">      </span><span class="nt">obsAccessKey</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
+<span class="w">      </span><span class="nt">obsSecretKey</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
+<span class="w">      </span><span class="nt">obsEndpoint</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;obs.example.com&quot;</span>
+<span class="w">      </span><span class="nt">obsBucket</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;datasystem-l2&quot;</span>
 <span class="w">      </span><span class="nt">obsHttpsEnabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </pre></div>
 </div>
 <p><strong>dscli 进程部署</strong></p>
 <p><code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code> 示例：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"l2_cache_type"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"obs"</span>
+<span class="w">  </span><span class="nt">&quot;l2_cache_type&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;obs&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"obs_access_key"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span>
+<span class="w">  </span><span class="nt">&quot;obs_access_key&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"obs_secret_key"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span>
+<span class="w">  </span><span class="nt">&quot;obs_secret_key&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"obs_endpoint"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"obs.example.com"</span>
+<span class="w">  </span><span class="nt">&quot;obs_endpoint&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;obs.example.com&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"obs_bucket"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"datasystem-l2"</span>
+<span class="w">  </span><span class="nt">&quot;obs_bucket&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;datasystem-l2&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"obs_https_enabled"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"true"</span>
+<span class="w">  </span><span class="nt">&quot;obs_https_enabled&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;true&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
 <p>命令行示例：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--l2_cache_type<span class="w"> </span><span class="s2">"obs"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--obs_access_key<span class="w"> </span><span class="s2">"&lt;ak&gt;"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--obs_secret_key<span class="w"> </span><span class="s2">"&lt;sk&gt;"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--obs_endpoint<span class="w"> </span><span class="s2">"obs.example.com"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--obs_bucket<span class="w"> </span><span class="s2">"datasystem-l2"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--l2_cache_type<span class="w"> </span><span class="s2">&quot;obs&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--obs_access_key<span class="w"> </span><span class="s2">&quot;&lt;ak&gt;&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--obs_secret_key<span class="w"> </span><span class="s2">&quot;&lt;sk&gt;&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--obs_endpoint<span class="w"> </span><span class="s2">&quot;obs.example.com&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--obs_bucket<span class="w"> </span><span class="s2">&quot;datasystem-l2&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--obs_https_enabled<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
@@ -803,14 +803,14 @@ obs</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id6">
-<span id="使用建议"></span><h2>使用建议<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>使用建议<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <ol class="arabic simple">
 <li><p>首次接入可靠性能力时，应先明确部署方式，再选择对应的配置入口。</p></li>
 <li><p>无论使用哪种二级缓存类型，业务侧都应同步审视 <code class="docutils literal notranslate"><span class="pre">writeMode</span></code>，避免仅配置集群侧参数而未启用可靠性写模式。</p></li>
 </ol>
 </section>
 <section id="id7">
-<span id="参考文档"></span><h2>参考文档<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>参考文档<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p><a class="reference internal" href="../api_reference/example/kv.html#id8"><span class="std std-ref">KV 示例中的可靠性章节</span></a></p></li>
 <li><p><a class="reference internal" href="../deployment/k8s_configuration.html#id8"><span class="std std-ref">Kubernetes 配置说明</span></a></p></li>

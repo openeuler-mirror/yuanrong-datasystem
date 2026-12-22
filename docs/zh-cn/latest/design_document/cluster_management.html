@@ -565,13 +565,13 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="id1">
-<span id="集群管理"></span><h1>集群管理<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h1>
+<h1>集群管理<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h1>
 <section id="id2">
-<span id="概述"></span><h2>概述<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>概述<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>集群管理是 openYuanrong datasystem 的核心能力之一，负责实现节点发现、健康检测、故障恢复及在线扩缩容等功能。通过集群管理，datasystem worker 能够注册到集群中，实现元数据的分布式管理，支持系统水平线性扩展和高可用。</p>
 </section>
 <section id="coordinator">
-<span id="coordinator-集群管理"></span><h2>Coordinator 集群管理<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h2>
+<h2>Coordinator 集群管理<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h2>
 <p>Coordinator 作为独立服务运行，Worker 通过 <code class="docutils literal notranslate"><span class="pre">coordinator_address</span></code> 连接 Coordinator，并从 Coordinator 获取
 集群管理所需的信息。客户端可以使用 <code class="docutils literal notranslate"><span class="pre">CoordinatorServiceDiscovery</span></code> 从 Coordinator 查询就绪 Worker，
 再按节点亲和性策略选择连接目标。</p>
@@ -589,25 +589,25 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="id3">
-<span id="部署方式"></span><h2>部署方式<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>部署方式<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <section id="id4">
-<span id="基于-coordinator-部署"></span><h3>基于 Coordinator 部署<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>基于 Coordinator 部署<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>使用 Coordinator 时，需要先启动 Coordinator，再启动配置了 <code class="docutils literal notranslate"><span class="pre">coordinator_address</span></code> 的 Worker。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 分别启动 Coordinator 和 Worker</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 <p>也可以通过一条命令依次启动两个服务：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 <p>使用配置文件时，<code class="docutils literal notranslate"><span class="pre">coordinator_config.json</span></code> 中的 <code class="docutils literal notranslate"><span class="pre">service_type</span></code> 为 <code class="docutils literal notranslate"><span class="pre">coordinator</span></code>，<code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code> 中的
 <code class="docutils literal notranslate"><span class="pre">service_type</span></code> 为 <code class="docutils literal notranslate"><span class="pre">worker</span></code>。同时需要将 <code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code> 中的 <code class="docutils literal notranslate"><span class="pre">coordinator_address</span></code> 配置为 Coordinator
 服务地址。</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<span class="w">    </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
@@ -618,7 +618,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-f<span class="w"> </s
 dscli<span class="w"> </span>start<span class="w"> </span>-f<span class="w"> </span>./worker_config.json
 
 <span class="c1"># 先停止 Worker，再停止 Coordinator</span>
-dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 <p>完整的 Coordinator 和 Worker 启停命令参见

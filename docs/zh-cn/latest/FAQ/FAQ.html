@@ -567,7 +567,7 @@ document.addEventListener('DOMContentLoaded', function() {
           <section class="tex2jax_ignore mathjax_ignore" id="faq">
 <h1>FAQ<a class="headerlink" href="#faq" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="一多集群模式为实验性特性可能出现以下问题"></span><h2>一、多集群模式为实验性特性，可能出现以下问题<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>一、多集群模式为实验性特性，可能出现以下问题<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <div class="highlight-none notranslate"><div class="highlight"><pre><span></span>1. 启用多集群功能之后，如果集群B上有节点正在主动缩容或扩容，集群A上的节点a在此时删除设置在集群B上的数据可能会导致a节点coredump
 
 2. 启用多集群功能之后，集群第一次启动和扩容的场景，node_dead_timeout_s - node_timeout_s内部分请求可能会失败，之后集群可以自动恢复正常
@@ -575,9 +575,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="docker-dscli">
-<span id="二docker-容器内-dscli-当前工作目录如果在挂载目录下启动会失败"></span><h2>二、<code class="docutils literal notranslate"><span class="pre">docker</span></code> 容器内 <code class="docutils literal notranslate"><span class="pre">dscli</span></code> 当前工作目录如果在挂载目录下，启动会失败<a class="headerlink" href="#docker-dscli" title="Link to this heading">¶</a></h2>
+<h2>二、<code class="docutils literal notranslate"><span class="pre">docker</span></code> 容器内 <code class="docutils literal notranslate"><span class="pre">dscli</span></code> 当前工作目录如果在挂载目录下，启动会失败<a class="headerlink" href="#docker-dscli" title="Link to this heading">¶</a></h2>
 <p>数据系统启动过程中，会修改临时创建的 unix domain socket 的文件权限。但在容器中这个操作可能会被阻止。如果 <code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">start</span></code> 如果没有指定 <code class="docutils literal notranslate"><span class="pre">-d</span></code> 工作目录，会默认在当前路径下创建 <code class="docutils literal notranslate"><span class="pre">datasystem/uds</span></code> 来存放临时 socket 文件。又由于 <code class="docutils literal notranslate"><span class="pre">docker</span></code> 容器默认用户命名空间隔离，如果 <code class="docutils literal notranslate"><span class="pre">dscli</span></code> 在挂载路径下执行，您可能会遇到如下的启动错误。</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="p">[</span><span class="n">root</span><span class="nd">@efdb9297de57</span> <span class="n">yuanrong</span><span class="o">-</span><span class="n">datasystem</span><span class="p">]</span><span class="c1"># dscli start -w --worker_address "127.0.0.1:31501" --coordinator_address "127.0.0.1:31511"</span>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="p">[</span><span class="n">root</span><span class="nd">@efdb9297de57</span> <span class="n">yuanrong</span><span class="o">-</span><span class="n">datasystem</span><span class="p">]</span><span class="c1"># dscli start -w --worker_address &quot;127.0.0.1:31501&quot; --coordinator_address &quot;127.0.0.1:31511&quot;</span>
 <span class="p">[</span><span class="n">INFO</span><span class="p">]</span> <span class="n">Log</span> <span class="n">directory</span> <span class="n">configured</span> <span class="n">at</span><span class="p">:</span> <span class="o">/</span><span class="n">workspace</span><span class="o">/</span><span class="n">yuanrong</span><span class="o">-</span><span class="n">datasystem</span><span class="o">/</span><span class="n">datasystem</span><span class="o">/</span><span class="n">logs</span>
 <span class="p">[</span><span class="n">INFO</span><span class="p">]</span> <span class="n">Starting</span> <span class="n">worker</span> <span class="n">service</span> <span class="k">with</span> <span class="n">PID</span><span class="p">:</span> <span class="mi">3757</span>
 <span class="p">[</span><span class="n">ERROR</span><span class="p">]</span> <span class="p">[</span>  <span class="n">FAILED</span>  <span class="p">]</span> <span class="n">Worker</span> <span class="n">exited</span> <span class="k">with</span> <span class="n">code</span> <span class="mi">255</span>
@@ -606,7 +606,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </ol>
 </section>
 <section id="kubernetes-worker-kill-worker-9">
-<span id="三kubernetes-场景下旧-worker-被-kill-后立即重启新-worker-退出码为--9"></span><h2>三、Kubernetes 场景下旧 Worker 被 kill 后立即重启，新 Worker 退出码为 <code class="docutils literal notranslate"><span class="pre">-9</span></code><a class="headerlink" href="#kubernetes-worker-kill-worker-9" title="Link to this heading">¶</a></h2>
+<h2>三、Kubernetes 场景下旧 Worker 被 kill 后立即重启，新 Worker 退出码为 <code class="docutils literal notranslate"><span class="pre">-9</span></code><a class="headerlink" href="#kubernetes-worker-kill-worker-9" title="Link to this heading">¶</a></h2>
 <p>在 Kubernetes 部署场景下，如果 Client 仍持有旧 Worker 共享内存的本地映射，即使旧 Worker 已经被 <code class="docutils literal notranslate"><span class="pre">kill</span> <span class="pre">-9</span></code>，对应共享内存也不会被内核立即回收。</p>
 <p>如果此时马上重启新 Worker，在开启 UB 或开启共享内存大页的场景下，新 Worker 启动时会实际申请配置的共享内存。旧 Worker 尚未释放的共享内存与新 Worker 新申请的共享内存会同时计入 Pod 内存使用量，可能导致 Pod 触发 OOM，最终表现为新 Worker 启动失败并被 Kubernetes 以退出码 <code class="docutils literal notranslate"><span class="pre">-9</span></code> 杀死。</p>
 <p>建议处理方式：</p>

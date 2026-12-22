@@ -565,10 +565,10 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="id1">
-<span id="集群日志定位指南"></span><h1>集群日志定位指南<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h1>
+<h1>集群日志定位指南<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h1>
 <p>本文面向日志检索、事故复盘和开发排障，说明如何使用 <code class="docutils literal notranslate"><span class="pre">CLUSTER_</span></code> 日志定位集群拓扑发布、扩容、缩容和故障恢复问题。</p>
 <section id="id2">
-<span id="关联一轮拓扑变更"></span><h2>关联一轮拓扑变更<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>关联一轮拓扑变更<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>集群控制器、任务执行器和业务回调运行在不同线程，不能假设一轮变更始终使用同一个 trace。定位时优先使用以下字段关联：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -626,7 +626,7 @@ CLUSTER_TASK_CALLBACK AND operation_prefix=&lt;operation_prefix&gt;
 <code class="docutils literal notranslate"><span class="pre">...(truncated,total=&lt;member_count&gt;)</span></code>，不能把截断后的列表当作完整成员集合。</p>
 </section>
 <section id="id3">
-<span id="范围和哈希环格式"></span><h2>范围和哈希环格式<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>范围和哈希环格式<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <p>任务迁移范围使用闭区间：</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>range_count=2 hash_ranges=[[0,1023],[4096,8191]]
 </pre></div>
@@ -653,7 +653,7 @@ VLOG 摘要。单次输出量与成员数和 token 总数线性相关；默认�
 INFO 日志仍保留全部节点及其范围。</p>
 </section>
 <section id="id4">
-<span id="扩容"></span><h2>扩容<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>扩容<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <p>扩容的正常阶段顺序：</p>
 <ol class="arabic simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">CLUSTER_CHANGE_BATCH</span> <span class="pre">action=start</span> <span class="pre">batch_type=SCALE_OUT</span></code>：topology CAS 已成功，新节点进入 <code class="docutils literal notranslate"><span class="pre">JOINING</span></code>。</p></li>
@@ -672,7 +672,7 @@ source=&lt;source-worker&gt; target=&lt;joining-worker&gt; range_count=2 hash_ra
 finished 成功但没有 progress，优先检查 <code class="docutils literal notranslate"><span class="pre">MarkTaskScopeFinished</span></code> 对应的 repository 状态。</p>
 </section>
 <section id="id5">
-<span id="缩容"></span><h2>缩容<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
+<h2>缩容<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
 <p>缩容的正常阶段顺序：</p>
 <ol class="arabic simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">CLUSTER_CHANGE_BATCH</span> <span class="pre">action=start</span> <span class="pre">batch_type=SCALE_IN</span></code>：topology CAS 已成功，退出节点进入 <code class="docutils literal notranslate"><span class="pre">LEAVING</span></code>。</p></li>
@@ -697,7 +697,7 @@ range_count=1 hash_ranges=[[1024,2047]]
 误解为整个数据清理的唯一目标。</p>
 </section>
 <section id="id6">
-<span id="故障恢复"></span><h2>故障恢复<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>故障恢复<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>故障恢复的正常阶段顺序：</p>
 <ol class="arabic simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">CLUSTER_FAILURE</span> <span class="pre">action=plan</span> <span class="pre">outcome=start_pending|replan_pending</span></code>：controller 已生成候选计划，尚未确认
@@ -718,7 +718,7 @@ range_count=1 hash_ranges=[[2048,4095]]
 确认其最后一条 task/progress 日志；不要仅凭抢占前的 <code class="docutils literal notranslate"><span class="pre">callback_finished</span></code> 判断普通批次已经 finalized。</p>
 </section>
 <section id="id7">
-<span id="常见定位判断"></span><h2>常见定位判断<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>常见定位判断<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>

@@ -575,7 +575,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <li><p><a class="reference internal" href="java/index.html"><span class="std std-doc">Java</span></a></p></li>
 </ul>
 <section id="ak-sk">
-<span id="aksk-初始化与轮换"></span><h2>AK/SK 初始化与轮换<a class="headerlink" href="#ak-sk" title="Link to this heading">¶</a></h2>
+<h2>AK/SK 初始化与轮换<a class="headerlink" href="#ak-sk" title="Link to this heading">¶</a></h2>
 <p>C++ 的 <code class="docutils literal notranslate"><span class="pre">ObjectClient</span></code>、<code class="docutils literal notranslate"><span class="pre">KVClient</span></code>、<code class="docutils literal notranslate"><span class="pre">StreamClient</span></code> 在初始化时固定普通或 AK/SK 认证模式。
 需要认证时，应在连接选项中同时配置非空 AK 和 SK，再初始化客户端。认证 RPC 的 AK 最大为 1024 字节。
 已启用认证的客户端可以通过 <code class="docutils literal notranslate"><span class="pre">UpdateAkSk</span></code> 轮换非空凭证；初始化时没有启用认证的客户端，

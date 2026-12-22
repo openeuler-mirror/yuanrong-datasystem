@@ -578,12 +578,12 @@ document.addEventListener('DOMContentLoaded', function() {
 <dt>返回：</dt><dd><p>唯一键。如果键生成失败，将返回空字符串。</p>
 </dd>
 <dt>示例：</dt><dd><div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="kn">from</span><span class="w"> </span><span class="nn">yr.datasystem.kv_client</span><span class="w"> </span><span class="kn">import</span> <span class="n">KVClient</span>
-<span class="gp">&gt;&gt;&gt; </span><span class="n">client</span> <span class="o">=</span> <span class="n">KVClient</span><span class="p">(</span><span class="s1">'127.0.0.1'</span><span class="p">,</span> <span class="mi">18482</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">client</span> <span class="o">=</span> <span class="n">KVClient</span><span class="p">(</span><span class="s1">&#39;127.0.0.1&#39;</span><span class="p">,</span> <span class="mi">18482</span><span class="p">)</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">client</span><span class="o">.</span><span class="n">generate_key</span><span class="p">()</span>
-<span class="go">'0a595240-5506-4c7c-b1f7-7abfb1eb4add'</span>
-<span class="gp">&gt;&gt;&gt; </span><span class="n">client</span><span class="o">.</span><span class="n">generate_key</span><span class="p">(</span><span class="s1">'my_key'</span><span class="p">)</span>
-<span class="go">'my_key'</span>
+<span class="go">&#39;0a595240-5506-4c7c-b1f7-7abfb1eb4add&#39;</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">client</span><span class="o">.</span><span class="n">generate_key</span><span class="p">(</span><span class="s1">&#39;my_key&#39;</span><span class="p">)</span>
+<span class="go">&#39;my_key&#39;</span>
 </pre></div>
 </div>
 </dd>

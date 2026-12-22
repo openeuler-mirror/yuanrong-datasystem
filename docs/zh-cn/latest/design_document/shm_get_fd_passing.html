@@ -565,9 +565,9 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="worker-shm-get-fd-passing">
-<span id="同节点多-worker-shm-get-fd-passing-方案设计"></span><h1>同节点多 Worker SHM Get fd-passing 方案设计<a class="headerlink" href="#worker-shm-get-fd-passing" title="Link to this heading">¶</a></h1>
+<h1>同节点多 Worker SHM Get fd-passing 方案设计<a class="headerlink" href="#worker-shm-get-fd-passing" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="1-文档信息"></span><h2>1. 文档信息<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>1. 文档信息<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -598,9 +598,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <code class="docutils literal notranslate"><span class="pre">ShmConnectionPool</span></code>，而是在 <code class="docutils literal notranslate"><span class="pre">DataPlaneManager</span></code> 已有的 per-endpoint entry 内维护轻量 SHM session。</p>
 </section>
 <section id="id2">
-<span id="2-问题背景"></span><h2>2. 问题背景<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>2. 问题背景<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <section id="id3">
-<span id="21-期望行为"></span><h3>2.1 期望行为<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>2.1 期望行为<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <p>SDK 已通过 Routing 获得对象的数据 Worker。访问同一主机上的任意 Worker 时，SDK 应：</p>
 <ol class="arabic simple">
 <li><p>与目标 Worker 建立独立 fd-passing 通道并注册目标 Worker 的 <code class="docutils literal notranslate"><span class="pre">clientId</span></code>；</p></li>
@@ -611,7 +611,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </ol>
 </section>
 <section id="id4">
-<span id="22-当前问题"></span><h3>2.2 当前问题<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>2.2 当前问题<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>旧实现只允许 SDK 绑定 Worker 使用 <code class="docutils literal notranslate"><span class="pre">IClientWorkerApi</span></code> 的 SHM 通道。对象位于同节点其他 Worker 时，
 <code class="docutils literal notranslate"><span class="pre">TransportLayer</span></code> 虽然选择 <code class="docutils literal notranslate"><span class="pre">ShmTransporter</span></code>，但其 Get 实际调用
 <code class="docutils literal notranslate"><span class="pre">WorkerWorkerOCService.GetObjectRemote/BatchGetObjectRemote</span></code>：</p>
@@ -623,7 +623,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="id5">
-<span id="23-关键约束"></span><h3>2.3 关键约束<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>2.3 关键约束<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -662,9 +662,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id6">
-<span id="3-目标与非目标"></span><h2>3. 目标与非目标<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>3. 目标与非目标<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <section id="id7">
-<span id="31-目标"></span><h3>3.1 目标<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>3.1 目标<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -715,7 +715,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id8">
-<span id="32-非目标"></span><h3>3.2 非目标<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>3.2 非目标<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p>不修改公开 <code class="docutils literal notranslate"><span class="pre">Create/Publish(Buffer)</span></code> 的数据放置语义。</p></li>
 <li><p>Routed Create/MCreate 不复用初始绑定 Worker 的 fd channel 或 mmap namespace；本次只为
@@ -727,7 +727,7 @@ Get/BatchGet 建立目标 Worker session，写路径继续使用本地 payload b
 </section>
 </section>
 <section id="id9">
-<span id="4-服务边界"></span><h2>4. 服务边界<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
+<h2>4. 服务边界<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h2>
 <p>这是本方案的强约束。</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -778,9 +778,9 @@ Get/BatchGet 建立目标 Worker session，写路径继续使用本地 payload b
 问题重新进入新路径。</p>
 </section>
 <section id="use-cases">
-<span id="5-use-cases"></span><h2>5. Use Cases<a class="headerlink" href="#use-cases" title="Link to this heading">¶</a></h2>
+<h2>5. Use Cases<a class="headerlink" href="#use-cases" title="Link to this heading">¶</a></h2>
 <section id="uc1-worker">
-<span id="uc1首次访问非绑定同节点-worker"></span><h3>UC1：首次访问非绑定同节点 Worker<a class="headerlink" href="#uc1-worker" title="Link to this heading">¶</a></h3>
+<h3>UC1：首次访问非绑定同节点 Worker<a class="headerlink" href="#uc1-worker" title="Link to this heading">¶</a></h3>
 <p>SDK 绑定 Worker0，对象位于同节点 Worker1：</p>
 <ol class="arabic simple">
 <li><p>为 Worker1 建立 socket 并注册新 clientId；</p></li>
@@ -791,7 +791,7 @@ Get/BatchGet 建立目标 Worker session，写路径继续使用本地 payload b
 <p>验收：Register=1、WorkerOC Get=1、GetClientFd=1、GetObjectRemote=0。</p>
 </section>
 <section id="uc2-session-mmap">
-<span id="uc2复用-session-和-mmap"></span><h3>UC2：复用 session 和 mmap<a class="headerlink" href="#uc2-session-mmap" title="Link to this heading">¶</a></h3>
+<h3>UC2：复用 session 和 mmap<a class="headerlink" href="#uc2-session-mmap" title="Link to this heading">¶</a></h3>
 <p>再次读取 Worker1 的对象：</p>
 <ul class="simple">
 <li><p>不重复 RegisterClient；</p></li>
@@ -800,7 +800,7 @@ Get/BatchGet 建立目标 Worker session，写路径继续使用本地 payload b
 </ul>
 </section>
 <section id="uc3">
-<span id="uc3并发首次访问"></span><h3>UC3：并发首次访问<a class="headerlink" href="#uc3" title="Link to this heading">¶</a></h3>
+<h3>UC3：并发首次访问<a class="headerlink" href="#uc3" title="Link to this heading">¶</a></h3>
 <p>多个线程同时首次访问同一 Worker：</p>
 <ul class="simple">
 <li><p>只有一个线程建链；</p></li>
@@ -810,7 +810,7 @@ Get/BatchGet 建立目标 Worker session，写路径继续使用本地 payload b
 </ul>
 </section>
 <section id="uc4-batchget">
-<span id="uc4batchget"></span><h3>UC4：BatchGet<a class="headerlink" href="#uc4-batchget" title="Link to this heading">¶</a></h3>
+<h3>UC4：BatchGet<a class="headerlink" href="#uc4-batchget" title="Link to this heading">¶</a></h3>
 <p>同一 endpoint 的多个 key 合并为一个 <code class="docutils literal notranslate"><span class="pre">WorkerOCService.Get</span></code>：</p>
 <ul class="simple">
 <li><p>请求设置 <code class="docutils literal notranslate"><span class="pre">return_object_index=true</span></code>；</p></li>
@@ -821,7 +821,7 @@ client-lost 清理的半成功 Buffer。</p></li>
 </ul>
 </section>
 <section id="uc5-worker-rpc">
-<span id="uc5worker-重启或-rpc-连接失效"></span><h3>UC5：Worker 重启或 RPC 连接失效<a class="headerlink" href="#uc5-worker-rpc" title="Link to this heading">¶</a></h3>
+<h3>UC5：Worker 重启或 RPC 连接失效<a class="headerlink" href="#uc5-worker-rpc" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p>endpoint entry 被 Teardown 后不再接收新请求；</p></li>
 <li><p>socket shutdown 打断阻塞中的 <code class="docutils literal notranslate"><span class="pre">SockRecvFd</span></code>；</p></li>
@@ -831,7 +831,7 @@ client-lost 清理的半成功 Buffer。</p></li>
 </ul>
 </section>
 <section id="uc6-buffer-endpoint">
-<span id="uc6buffer-晚于-endpoint-退役"></span><h3>UC6：Buffer 晚于 endpoint 退役<a class="headerlink" href="#uc6-buffer-endpoint" title="Link to this heading">¶</a></h3>
+<h3>UC6：Buffer 晚于 endpoint 退役<a class="headerlink" href="#uc6-buffer-endpoint" title="Link to this heading">¶</a></h3>
 <p>Buffer 持有：</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">ShmSession</span></code>；</p></li>
@@ -844,7 +844,7 @@ client-lost 清理的半成功 Buffer。</p></li>
 <code class="docutils literal notranslate"><span class="pre">K_BUFFER_DEPRECATED</span></code>，不再错误检查 SDK 初始绑定 Worker。</p>
 </section>
 <section id="uc7-shutdown">
-<span id="uc7释放与-shutdown-并发"></span><h3>UC7：释放与 Shutdown 并发<a class="headerlink" href="#uc7-shutdown" title="Link to this heading">¶</a></h3>
+<h3>UC7：释放与 Shutdown 并发<a class="headerlink" href="#uc7-shutdown" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p>Buffer Release 使用 atomic flag 保证幂等；</p></li>
 <li><p>release pool 可用时异步调用 WorkerOC DecreaseReference；</p></li>
@@ -854,7 +854,7 @@ client-lost 清理的半成功 Buffer。</p></li>
 </ul>
 </section>
 <section id="uc8-worker-shm">
-<span id="uc8旧-worker-不支持多-shm-引用计数"></span><h3>UC8：旧 Worker 不支持多 SHM 引用计数<a class="headerlink" href="#uc8-worker-shm" title="Link to this heading">¶</a></h3>
+<h3>UC8：旧 Worker 不支持多 SHM 引用计数<a class="headerlink" href="#uc8-worker-shm" title="Link to this heading">¶</a></h3>
 <p>RegisterClient 协商 <code class="docutils literal notranslate"><span class="pre">support_multi_shm_ref_count</span></code>：</p>
 <ul class="simple">
 <li><p>支持时每个成功 Get 对应一次 Decrease；</p></li>
@@ -863,7 +863,7 @@ client-lost 清理的半成功 Buffer。</p></li>
 </ul>
 </section>
 <section id="uc9">
-<span id="uc9跨节点"></span><h3>UC9：跨节点<a class="headerlink" href="#uc9" title="Link to this heading">¶</a></h3>
+<h3>UC9：跨节点<a class="headerlink" href="#uc9" title="Link to this heading">¶</a></h3>
 <p>TransportAdvisor 不为跨节点返回 SHM candidate，继续使用现有 UB/TCP 路径。本方案不在跨节点建立
 WorkerService fd session。同节点目标 Worker 始终先构造 endpoint-scoped <code class="docutils literal notranslate"><span class="pre">ShmTransporter</span></code>，首次请求再
 通过目标 Worker 的 <code class="docutils literal notranslate"><span class="pre">GetSocketPath/RegisterClient</span></code> 探测并协商 fd-passing；SDK 初始绑定 Worker 的
@@ -872,7 +872,7 @@ WorkerService fd session。同节点目标 Worker 始终先构造 endpoint-scope
 WorkerWorker Get。</p>
 </section>
 <section id="uc10-worker-worker-shm">
-<span id="uc10初始绑定-worker-与目标-worker-的-shm-能力不同"></span><h3>UC10：初始绑定 Worker 与目标 Worker 的 SHM 能力不同<a class="headerlink" href="#uc10-worker-worker-shm" title="Link to this heading">¶</a></h3>
+<h3>UC10：初始绑定 Worker 与目标 Worker 的 SHM 能力不同<a class="headerlink" href="#uc10-worker-worker-shm" title="Link to this heading">¶</a></h3>
 <p>SDK 初始绑定 Worker1 且 Worker1 关闭 SHM，对象路由到同节点、开启 SHM 的 Worker0：</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">DataPlaneManager</span></code> 根据同节点 routing hint 为 Worker0 创建 <code class="docutils literal notranslate"><span class="pre">ShmTransporter</span></code>；</p></li>
@@ -882,7 +882,7 @@ WorkerWorker Get。</p>
 </ul>
 </section>
 <section id="uc11-worker-shm-worker-shm">
-<span id="uc11绑定-worker-开启-shm目标-worker-关闭-shm"></span><h3>UC11：绑定 Worker 开启 SHM、目标 Worker 关闭 SHM<a class="headerlink" href="#uc11-worker-shm-worker-shm" title="Link to this heading">¶</a></h3>
+<h3>UC11：绑定 Worker 开启 SHM、目标 Worker 关闭 SHM<a class="headerlink" href="#uc11-worker-shm-worker-shm" title="Link to this heading">¶</a></h3>
 <p>SDK 初始绑定 Worker1 且 Worker1 开启 SHM，对象路由到同节点、关闭 SHM 的 Worker0：</p>
 <ul class="simple">
 <li><p>routing 的同节点信息只产生 <code class="docutils literal notranslate"><span class="pre">SHM_CANDIDATE</span></code>，不代表目标 Worker 已支持 fd-passing；</p></li>
@@ -893,7 +893,7 @@ WorkerWorker Get。</p>
 </ul>
 </section>
 <section id="uc12-shm">
-<span id="uc12主动缩容期间-shm-注册被拒绝"></span><h3>UC12：主动缩容期间 SHM 注册被拒绝<a class="headerlink" href="#uc12-shm" title="Link to this heading">¶</a></h3>
+<h3>UC12：主动缩容期间 SHM 注册被拒绝<a class="headerlink" href="#uc12-shm" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">enableLocalCache=false</span></code> 的 Get 已从 <code class="docutils literal notranslate"><span class="pre">QueryAndGet</span></code> 获得同节点数据 Worker，但该 Worker 在数据读取前进入
 主动缩容。数据尚未迁移完成，而新的 SHM session 会在 <code class="docutils literal notranslate"><span class="pre">RegisterClient</span></code> 被
 <code class="docutils literal notranslate"><span class="pre">K_NOT_READY:</span> <span class="pre">Worker</span> <span class="pre">is</span> <span class="pre">draining</span> <span class="pre">for</span> <span class="pre">ScaleIn</span></code> 拒绝。</p>
@@ -917,19 +917,19 @@ fallback 建立的 UB 连接；即使 UB/TCP fallback 成功，也异步触发�
 </section>
 </section>
 <section id="id10">
-<span id="6-总体架构"></span><h2>6. 总体架构<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h2>
+<h2>6. 总体架构<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h2>
 <div class="highlight-mermaid notranslate"><div class="highlight"><pre><span></span>flowchart LR
-    OCI["ObjectClientImpl"]
-    READ["ObjectReadFlow / ReplicaReader"]
-    DPM["DataPlaneManager endpoint entry"]
-    ST["ShmTransporter"]
-    CONN["ShmConnection"]
-    SESSION["ShmSession"]
-    FD["ShmFdChannel"]
-    MM["session MmapManager"]
-    OWNER["ShmReceiveBufferOwner"]
-    WOC["WorkerOCService"]
-    WS["WorkerService"]
+    OCI[&quot;ObjectClientImpl&quot;]
+    READ[&quot;ObjectReadFlow / ReplicaReader&quot;]
+    DPM[&quot;DataPlaneManager endpoint entry&quot;]
+    ST[&quot;ShmTransporter&quot;]
+    CONN[&quot;ShmConnection&quot;]
+    SESSION[&quot;ShmSession&quot;]
+    FD[&quot;ShmFdChannel&quot;]
+    MM[&quot;session MmapManager&quot;]
+    OWNER[&quot;ShmReceiveBufferOwner&quot;]
+    WOC[&quot;WorkerOCService&quot;]
+    WS[&quot;WorkerService&quot;]
 
     OCI --&gt; READ --&gt; DPM --&gt; ST --&gt; CONN --&gt; SESSION
     SESSION --&gt; WOC
@@ -939,7 +939,7 @@ fallback 建立的 UB 连接；即使 UB/TCP fallback 成功，也异步触发�
 </pre></div>
 </div>
 <section id="id11">
-<span id="61-所有权"></span><h3>6.1 所有权<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
+<h3>6.1 所有权<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>DataPlaneManager::WorkerTransportEntry
   └─ ShmTransporter
       └─ ShmConnection
@@ -959,7 +959,7 @@ Buffer
 </section>
 </section>
 <section id="id12">
-<span id="7-建链协议"></span><h2>7. 建链协议<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
+<h2>7. 建链协议<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">ShmSession::Create</span></code> 的步骤：</p>
 <ol class="arabic simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">WorkerService.GetSocketPath(token,</span> <span class="pre">tenant)</span></code>；</p></li>
@@ -983,7 +983,7 @@ Buffer
 </ol>
 <p>失败的 candidate 不发布；已注册 candidate 通过关闭 socket 和 DisconnectClient 清理。</p>
 <section id="session-maintenance-expired-fd">
-<span id="71-session-maintenance-与-expired-fd-闭环"></span><h3>7.1 Session maintenance 与 expired fd 闭环<a class="headerlink" href="#session-maintenance-expired-fd" title="Link to this heading">¶</a></h3>
+<h3>7.1 Session maintenance 与 expired fd 闭环<a class="headerlink" href="#session-maintenance-expired-fd" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">socket_heartbeat=true</span></code> 负责通过 fd HUP 快速发现连接断开，但 Worker 的时间兜底仍依赖
 <code class="docutils literal notranslate"><span class="pre">lastHeartbeat</span></code>，expired worker fd 也通过现有 <code class="docutils literal notranslate"><span class="pre">HeartbeatRspPb.expired_worker_fds</span></code> 返回。因此每个活跃
 session 使用进程已有的 <code class="docutils literal notranslate"><span class="pre">TimerQueue</span></code> 定时触发 maintenance：</p>
@@ -1001,9 +1001,9 @@ session 使用进程已有的 <code class="docutils literal notranslate"><span c
 </section>
 </section>
 <section id="get">
-<span id="8-get-数据流"></span><h2>8. Get 数据流<a class="headerlink" href="#get" title="Link to this heading">¶</a></h2>
+<h2>8. Get 数据流<a class="headerlink" href="#get" title="Link to this heading">¶</a></h2>
 <section id="id13">
-<span id="81-请求上下文"></span><h3>8.1 请求上下文<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
+<h3>8.1 请求上下文<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">TransportReadContext</span></code> 从 SDK Get 参数一路传到 transporter，包含：</p>
 <ul class="simple">
 <li><p>token、tenant、client identity；</p></li>
@@ -1022,7 +1022,7 @@ session 使用进程已有的 <code class="docutils literal notranslate"><span c
 <p>请求签名后调用 <code class="docutils literal notranslate"><span class="pre">WorkerOCService.Get</span></code>，不做 transport 层自动重试。</p>
 </section>
 <section id="id14">
-<span id="82-响应校验"></span><h3>8.2 响应校验<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
+<h3>8.2 响应校验<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
 <p>必须满足：</p>
 <ul class="simple">
 <li><p>payload 和 <code class="docutils literal notranslate"><span class="pre">payload_info</span></code> 均为空；</p></li>
@@ -1036,7 +1036,7 @@ session 使用进程已有的 <code class="docutils literal notranslate"><span c
 <p><code class="docutils literal notranslate"><span class="pre">store_fd&lt;=0</span></code> 表示未获得对象，返回 <code class="docutils literal notranslate"><span class="pre">last_rc</span></code>；若 <code class="docutils literal notranslate"><span class="pre">last_rc=K_OK</span></code>，归一化为 <code class="docutils literal notranslate"><span class="pre">K_NOT_FOUND</span></code>。</p>
 </section>
 <section id="fd">
-<span id="83-fd-获取"></span><h3>8.3 FD 获取<a class="headerlink" href="#fd" title="Link to this heading">¶</a></h3>
+<h3>8.3 FD 获取<a class="headerlink" href="#fd" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">MmapManager</span></code> 先查 session 私有 mmap table。miss 时：</p>
 <ol class="arabic simple">
 <li><p>使用 <code class="docutils literal notranslate"><span class="pre">fdTransferMutex</span></code> 串行同 endpoint 的首次 FD 获取；</p></li>
@@ -1053,7 +1053,7 @@ session 使用进程已有的 <code class="docutils literal notranslate"><span c
 Shutdown 先对 socket 调用 <code class="docutils literal notranslate"><span class="pre">shutdown</span></code>，可唤醒阻塞接收。</p>
 </section>
 <section id="buffer">
-<span id="84-buffer-构造"></span><h3>8.4 Buffer 构造<a class="headerlink" href="#buffer" title="Link to this heading">¶</a></h3>
+<h3>8.4 Buffer 构造<a class="headerlink" href="#buffer" title="Link to this heading">¶</a></h3>
 <p>成功项返回：</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">externalData</span> <span class="pre">=</span> <span class="pre">mmap_base</span> <span class="pre">+</span> <span class="pre">offset</span></code></p></li>
@@ -1069,7 +1069,7 @@ Worker 的锁编号。</p>
 </section>
 </section>
 <section id="id15">
-<span id="9-并发模型"></span><h2>9. 并发模型<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
+<h2>9. 并发模型<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1127,7 +1127,7 @@ transport 选择、session/FD 建链及 mmap 状态可能从 brpc/bthread 请求
 <code class="docutils literal notranslate"><span class="pre">std::mutex</span></code>、<code class="docutils literal notranslate"><span class="pre">std::shared_mutex</span></code> 或 <code class="docutils literal notranslate"><span class="pre">std::condition_variable</span></code>，避免 bthread 被 pthread 同步原语阻塞。</p>
 </section>
 <section id="id16">
-<span id="10-失败与恢复"></span><h2>10. 失败与恢复<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h2>
+<h2>10. 失败与恢复<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1200,9 +1200,9 @@ SHM capability/draining 和 UB 传输类错误允许切换 transport。对象不
 执行 <code class="docutils literal notranslate"><span class="pre">RefreshMeta(clientId)</span></code> 和引用表清理。</p>
 </section>
 <section id="id17">
-<span id="11-性能评估"></span><h2>11. 性能评估<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
+<h2>11. 性能评估<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
 <section id="id18">
-<span id="111-热路径"></span><h3>11.1 热路径<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
+<h3>11.1 热路径<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p>数据字节不进入 brpc payload；</p></li>
 <li><p>不分配对象大小的中间 buffer；</p></li>
@@ -1214,12 +1214,12 @@ SHM capability/draining 和 UB 传输类错误允许切换 transport。对象不
 防止 socket-heartbeat 时间兜底误判，并闭合 expired fd 回收协议。</p>
 </section>
 <section id="id19">
-<span id="112-冷路径"></span><h3>11.2 冷路径<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
+<h3>11.2 冷路径<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
 <p>首次 endpoint 访问增加 GetSocketPath、socket handshake、RegisterClient；首次 worker fd 增加 GetClientFd 和
 mmap。以上成本均按 session/fd 摊销。</p>
 </section>
 <section id="id20">
-<span id="113-风险控制"></span><h3>11.3 风险控制<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
+<h3>11.3 风险控制<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
 <ul class="simple">
 <li><p>建链 single-flight；</p></li>
 <li><p>失败退避最大 1s；</p></li>
@@ -1231,7 +1231,7 @@ mmap。以上成本均按 session/fd 摊销。</p>
 </section>
 </section>
 <section id="id21">
-<span id="12-安全与兼容"></span><h2>12. 安全与兼容<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
+<h2>12. 安全与兼容<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p>所有 WorkerService/WorkerOC 请求均使用现有 Signature 签名；</p></li>
 <li><p>token 不进入日志、metric label 或 endpoint key；</p></li>
@@ -1242,9 +1242,9 @@ mmap。以上成本均按 session/fd 摊销。</p>
 </ul>
 </section>
 <section id="id22">
-<span id="13-测试与验证设计"></span><h2>13. 测试与验证设计<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h2>
+<h2>13. 测试与验证设计<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h2>
 <section id="id23">
-<span id="131-单元测试"></span><h3>13.1 单元测试<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
+<h3>13.1 单元测试<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
 <p>目标：<code class="docutils literal notranslate"><span class="pre">//tests/ut/client:transport_test</span></code></p>
 <ul class="simple">
 <li><p>WorkerOC Get 请求签名、clientId/tenant 透传；</p></li>
@@ -1264,7 +1264,7 @@ SHM、UB、TCP，最终由 TCP 成功，且每个候选只执行一次。</p></l
 </ul>
 </section>
 <section id="id24">
-<span id="132-集成测试"></span><h3>13.2 集成测试<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
+<h3>13.2 集成测试<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
 <p>目标：<code class="docutils literal notranslate"><span class="pre">//tests/st/client/kv_cache:kv_client_transport_get_test</span></code></p>
 <p>新增 <code class="docutils literal notranslate"><span class="pre">NonBoundSameHostWorkerUsesWorkerOcFdPassing</span></code>：</p>
 <ol class="arabic simple">
@@ -1311,7 +1311,7 @@ RegisterClient/GetClientFd 不增加，证明 session 续租后继续复用。</
 验证不运行它。</p>
 </section>
 <section id="id25">
-<span id="133-远端验证"></span><h3>13.3 远端验证<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h3>
+<h3>13.3 远端验证<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h3>
 <ol class="arabic simple">
 <li><p>必须构建 <code class="docutils literal notranslate"><span class="pre">//bazel:datasystem_wheel</span></code>；</p></li>
 <li><p>执行 level0 测试；</p></li>
@@ -1326,7 +1326,7 @@ RegisterClient/GetClientFd 不增加，证明 session 续租后继续复用。</
 </section>
 </section>
 <section id="id26">
-<span id="14-验收矩阵"></span><h2>14. 验收矩阵<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h2>
+<h2>14. 验收矩阵<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1367,7 +1367,7 @@ RegisterClient/GetClientFd 不增加，证明 session 续租后继续复用。</
 </div>
 </section>
 <section id="id27">
-<span id="15-实现落点"></span><h2>15. 实现落点<a class="headerlink" href="#id27" title="Link to this heading">¶</a></h2>
+<h2>15. 实现落点<a class="headerlink" href="#id27" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1405,7 +1405,7 @@ RegisterClient/GetClientFd 不增加，证明 session 续租后继续复用。</
 </div>
 </section>
 <section id="id28">
-<span id="16-设计自检结论"></span><h2>16. 设计自检结论<a class="headerlink" href="#id28" title="Link to this heading">¶</a></h2>
+<h2>16. 设计自检结论<a class="headerlink" href="#id28" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1444,7 +1444,7 @@ RegisterClient/GetClientFd 不增加，证明 session 续租后继续复用。</
 <p>结论：设计足以支撑实现、代码审查、集成测试和部署验证；不需要新增协议或 Worker 端对象服务逻辑。</p>
 </section>
 <section id="id29">
-<span id="17-回滚"></span><h2>17. 回滚<a class="headerlink" href="#id29" title="Link to this heading">¶</a></h2>
+<h2>17. 回滚<a class="headerlink" href="#id29" title="Link to this heading">¶</a></h2>
 <p>变更限定在 routed same-host SHM candidate。回滚时恢复 <code class="docutils literal notranslate"><span class="pre">ShmTransporter</span></code> 原 Get 实现并删除 session 接线即可；
 Worker 协议和服务端无变更。若上线后发现异常，可通过路由/配置不发布 SHM candidate，使跨节点 UB/TCP 和
 绑定 Worker 原 SHM 路径保持不变。</p>

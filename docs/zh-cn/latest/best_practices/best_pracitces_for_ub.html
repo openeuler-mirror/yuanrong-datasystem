@@ -565,11 +565,11 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="ub">
-<span id="ub最佳实践"></span><h1>UB最佳实践<a class="headerlink" href="#ub" title="Link to this heading">¶</a></h1>
+<h1>UB最佳实践<a class="headerlink" href="#ub" title="Link to this heading">¶</a></h1>
 <p><a class="reference external" href="https://www.unifiedbus.com/zh">灵衢</a>（UnifiedBus，UB）是一种面向<strong>超节点</strong>的互联协议，将 IO、内存访问和各类处理单元间的通信统一在同一互联技术体系，实现高性能数据搬移、资源统一管理、资源灵活组合、处理单元间高效协同和高效编程。</p>
 <p>openYuanrong datasystem 现已集成对 UB 的支持，实现了分布式缓存在超节点内的硬件级加速。基于 UB 构建的全局缓存抽象，透明化了下层拓扑，使得应用能够以极简的编程方式，在超节点拓扑中实现数据直通，充分释放底层硬件性能。</p>
 <section id="id1">
-<span id="源码编译安装"></span><h2>源码编译安装<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>源码编译安装<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>源码编译安装前请确保编译环境中具备如下软件依赖：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -624,13 +624,13 @@ document.addEventListener('DOMContentLoaded', function() {
 </table>
 </div>
 <section id="id2">
-<span id="下载源码"></span><h3>下载源码<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
+<h3>下载源码<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://gitcode.com/openeuler/yuanrong-datasystem.git
 </pre></div>
 </div>
 </section>
 <section id="id3">
-<span id="编译"></span><h3>编译<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>编译<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <p>默认配置下数据系统会启用异构能力的编译，需要编译环境中具备CANN依赖，如无需异构能力支持，可禁用异构能力。</p>
 <p>编译数据系统时，请确保编译环境中的 URMA 版本与运行环境中的 URMA 版本一致，否则可能导致 UB 能力异常。可通过以下命令查看当前环境中的 URMA 版本：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>rpm<span class="w"> </span>-qa<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>urma
@@ -660,7 +660,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id4">
-<span id="通过下载包编译可选"></span><h3>通过下载包编译（可选）<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>通过下载包编译（可选）<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>默认情况下，编译时 URMA 的头文件和共享库来自编译环境的系统路径（<code class="docutils literal notranslate"><span class="pre">/usr/include</span></code>、<code class="docutils literal notranslate"><span class="pre">/usr/lib64</span></code>），要求编译机预先安装 URMA SDK。若编译环境不便于安装 URMA SDK，可改用下载包方式：编译时从指定 URL 下载 URMA 头文件与共享库压缩包，自动定位并使用，编译产物（whl 包与 SDK 的 <code class="docutils literal notranslate"><span class="pre">lib/</span></code> 目录）会内置 URMA 相关的 6 个共享库（<code class="docutils literal notranslate"><span class="pre">libtpsa.so</span></code>、<code class="docutils literal notranslate"><span class="pre">libummu.so</span></code>、<code class="docutils literal notranslate"><span class="pre">liburma.so</span></code>、<code class="docutils literal notranslate"><span class="pre">liburma_common.so</span></code>、<code class="docutils literal notranslate"><span class="pre">liburma_ubagg.so</span></code>、<code class="docutils literal notranslate"><span class="pre">liburma-udma.so</span></code>），运行环境无需再单独安装 URMA 库。</p>
 <p>下载包的内部布局应为：</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>&lt;任意顶层目录&gt;/
@@ -685,8 +685,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <label class="sd-tab-label" for="sd-tab-item-2">
 CMake 编译</label><div class="sd-tab-content docutils">
 <p>编辑 <code class="docutils literal notranslate"><span class="pre">cmake/external_libs/urma.cmake</span></code>，将 <code class="docutils literal notranslate"><span class="pre">URMA_PKG_URL</span></code> 与 <code class="docutils literal notranslate"><span class="pre">URMA_PKG_SHA256</span></code> 设置为压缩包的下载地址与 SHA256 校验值（文件顶部已有默认的空值声明，取消注释或直接修改即可）：</p>
-<div class="highlight-cmake notranslate"><div class="highlight"><pre><span></span><span class="nb">set</span><span class="p">(</span><span class="s">URMA_PKG_URL</span><span class="w"> </span><span class="s2">"https://example.com/urma_package.zip"</span><span class="w"> </span><span class="s">CACHE</span><span class="w"> </span><span class="s">STRING</span><span class="w"> </span><span class="s2">"URMA package download URL (empty = use system URMA SDK)"</span><span class="p">)</span>
-<span class="nb">set</span><span class="p">(</span><span class="s">URMA_PKG_SHA256</span><span class="w"> </span><span class="s2">"&lt;sha256-of-the-zip&gt;"</span><span class="w"> </span><span class="s">CACHE</span><span class="w"> </span><span class="s">STRING</span><span class="w"> </span><span class="s2">"URMA package SHA256 checksum"</span><span class="p">)</span>
+<div class="highlight-cmake notranslate"><div class="highlight"><pre><span></span><span class="nb">set</span><span class="p">(</span><span class="s">URMA_PKG_URL</span><span class="w"> </span><span class="s2">&quot;https://example.com/urma_package.zip&quot;</span><span class="w"> </span><span class="s">CACHE</span><span class="w"> </span><span class="s">STRING</span><span class="w"> </span><span class="s2">&quot;URMA package download URL (empty = use system URMA SDK)&quot;</span><span class="p">)</span>
+<span class="nb">set</span><span class="p">(</span><span class="s">URMA_PKG_SHA256</span><span class="w"> </span><span class="s2">&quot;&lt;sha256-of-the-zip&gt;&quot;</span><span class="w"> </span><span class="s">CACHE</span><span class="w"> </span><span class="s">STRING</span><span class="w"> </span><span class="s2">&quot;URMA package SHA256 checksum&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>留空则回退到系统路径方式（默认行为）。设置后执行：</p>
@@ -710,21 +710,21 @@ build:urma --repo_env=URMA_PKG_SHA256=&lt;sha256-of-the-zip&gt;
 </div>
 </section>
 <section id="id5">
-<span id="安装"></span><h3>安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>output/openyuanrong_datasystem-*.whl
 </pre></div>
 </div>
 </section>
 </section>
 <section id="id6">
-<span id="部署指南"></span><h2>部署指南<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>部署指南<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>部署前，请确保满足以下必要条件：</p>
 <ol class="arabic simple">
 <li><p>节点准备：须至少在 2 个 已配备 UB 硬件并安装相应软件的节点上部署服务端组件。</p></li>
 <li><p>在 Coordinator 节点启动服务，Worker 使用同一地址加入集群。</p></li>
 </ol>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">coordinator_address</span><span class="o">=</span><span class="s2">"&lt;Coordinator节点IPv4&gt;:31511"</span>
-dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="nv">$coordinator_address</span><span class="s2">"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">coordinator_address</span><span class="o">=</span><span class="s2">&quot;&lt;Coordinator节点IPv4&gt;:31511&quot;</span>
+dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$coordinator_address</span><span class="s2">&quot;</span>
 </pre></div>
 </div>
 <div class="sd-tab-set docutils">
@@ -760,7 +760,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </s
 </div>
 </div></blockquote>
 <p>分别在两个节点执行如下命令：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>--enable_urma<span class="w"> </span><span class="nb">true</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>--enable_urma<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
 <p>参数说明：</p>
@@ -785,13 +785,13 @@ cp<span class="w"> </span>-r<span class="w"> </span>yuanrong-datasystem/k8s/helm
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 其他配置项...</span>
 
-<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
+<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
 <span class="w">  </span><span class="nt">images</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">"openyuanrong-datasystem:0.6.0"</span>
+<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;openyuanrong-datasystem:0.6.0&quot;</span>
 <span class="w">  </span>
 <span class="w">  </span><span class="nt">coordinator</span><span class="p">:</span>
 <span class="w">    </span><span class="c1"># Coordinator集群地址</span>
-<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">"192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511"</span>
+<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511&quot;</span>
 <span class="w">  </span>
 <span class="w">  </span><span class="nt">performance</span><span class="p">:</span>
 <span class="w">    </span><span class="c1"># 开启UB能力</span>
@@ -799,17 +799,17 @@ cp<span class="w"> </span>-r<span class="w"> </span>yuanrong-datasystem/k8s/helm
 <span class="w">  </span>
 <span class="w">  </span><span class="c1"># 挂载URMA二进制文件，确保Pod容器内的URMA二进制文件与宿主机版本一致：</span>
 <span class="w">  </span><span class="nt">mount</span><span class="p">:</span>
-<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/usr/bin/urma_admin"</span>
-<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/usr/bin/urma_admin"</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/usr/bin/urma_admin&quot;</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/usr/bin/urma_admin&quot;</span>
 <span class="w">      </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">FileOrCreate</span>
-<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/usr/bin/urma_perftest"</span>
-<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/usr/bin/urma_perftest"</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/usr/bin/urma_perftest&quot;</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/usr/bin/urma_perftest&quot;</span>
 <span class="w">      </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">FileOrCreate</span>
-<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/usr/bin/urma_sample"</span>
-<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/usr/bin/urma_sample"</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/usr/bin/urma_sample&quot;</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/usr/bin/urma_sample&quot;</span>
 <span class="w">      </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">FileOrCreate</span>
-<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/lib64/urma/"</span>
-<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/lib64/urma/"</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/lib64/urma/&quot;</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/lib64/urma/&quot;</span>
 </pre></div>
 </div>
 <p>部署集群：</p>
@@ -828,29 +828,29 @@ cp<span class="w"> </span>-r<span class="w"> </span>yuanrong-datasystem/k8s/helm
 </div>
 </section>
 <section id="id7">
-<span id="快速验证"></span><h2>快速验证<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>快速验证<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <p>通过跨节点拉取数据的样例可快速验证UB的能力。</p>
 <p>在节点1执行以下Python脚本：</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">yr.datasystem</span><span class="w"> </span><span class="kn">import</span> <span class="n">KVClient</span>
 
-<span class="n">client</span> <span class="o">=</span> <span class="n">KVClient</span><span class="p">(</span><span class="s2">"192.168.0.1:31501"</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
+<span class="n">client</span> <span class="o">=</span> <span class="n">KVClient</span><span class="p">(</span><span class="s2">&quot;192.168.0.1:31501&quot;</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
-<span class="n">key</span> <span class="o">=</span> <span class="s2">"key"</span>
-<span class="n">expected_val</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"value"</span>
+<span class="n">key</span> <span class="o">=</span> <span class="s2">&quot;key&quot;</span>
+<span class="n">expected_val</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">&quot;value&quot;</span>
 <span class="n">client</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">expected_val</span><span class="p">)</span>
-<span class="nb">print</span><span class="p">(</span><span class="s2">"[OK] Set value"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;[OK] Set value&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>在节点2执行以下Python脚本：</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">yr.datasystem</span><span class="w"> </span><span class="kn">import</span> <span class="n">KVClient</span>
 
-<span class="n">client</span> <span class="o">=</span> <span class="n">KVClient</span><span class="p">(</span><span class="s2">"192.168.0.2:31501"</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
+<span class="n">client</span> <span class="o">=</span> <span class="n">KVClient</span><span class="p">(</span><span class="s2">&quot;192.168.0.2:31501&quot;</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
-<span class="n">key</span> <span class="o">=</span> <span class="s2">"key"</span>
-<span class="n">expected_val</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"value"</span>
+<span class="n">key</span> <span class="o">=</span> <span class="s2">&quot;key&quot;</span>
+<span class="n">expected_val</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">&quot;value&quot;</span>
 <span class="n">val</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">get</span><span class="p">([</span><span class="n">key</span><span class="p">])</span>
 <span class="k">assert</span> <span class="n">val</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">expected_val</span>
-<span class="nb">print</span><span class="p">(</span><span class="s2">"[OK] Get value"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;[OK] Get value&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <blockquote>
@@ -860,10 +860,10 @@ cp<span class="w"> </span>-r<span class="w"> </span>yuanrong-datasystem/k8s/helm
 <p>当脚本执行完均打印OK时说明验证成功。</p>
 </section>
 <section id="id8">
-<span id="推荐配置"></span><h2>推荐配置<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h2>
+<h2>推荐配置<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h2>
 <p>为确保灵衢（UB）组件在生产环境中达到最佳性能与稳定性，请参考以下配置建议。</p>
 <section id="id9">
-<span id="远端端口健康验证与隔离"></span><h3>远端端口健康验证与隔离<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
+<h3>远端端口健康验证与隔离<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
 <p>远端验证的隔离以 <code class="docutils literal notranslate"><span class="pre">QueryUbPortHealth</span></code> 返回的有效端口事实为准：全部端口 BAD 才确认隔离，任一端口 GOOD 即恢复可用性并停止待重试查询。
 CQE 错误和被动全 BAD 健康摘要只是验证线索，不能替代查询结果。Client 已隔离某 Worker 时，若从该
 Worker 的业务响应收到相同 incarnation、非 pending 且任一端口 GOOD 的摘要，并且该事实高于当前隔离证据时，则直接解除写隔离并停止待重试查询。通常要求 health epoch 严格更高；如果 Client 已缓存相同端口计数、同 health epoch 的 pending 事实，对应的完成态摘要也可完成恢复。Client 和 Worker 复用公共
@@ -912,14 +912,14 @@ Worker 同步查询最多等待 3s，其中预留 1s provider 启动限频和 2s
 每个 verifier 只初始化一次随机 seed，再由 seed、HostPort、incarnation 和 generation 派生延迟；测试可使用私有固定 seed/区间入口，生产接口不暴露随机策略。</p>
 </section>
 <section id="lpi">
-<span id="关闭lpi"></span><h3>关闭LPI<a class="headerlink" href="#lpi" title="Link to this heading">¶</a></h3>
+<h3>关闭LPI<a class="headerlink" href="#lpi" title="Link to this heading">¶</a></h3>
 <p>LPI 用于优化功耗管理与资源分配，建议在 BIOS 启动时禁用该功能以提升 CPU 性能，配置步骤如下：</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>BIOS -&gt; Advanced -&gt; Power And Performance Configuration -&gt; CPU PM Control
 </pre></div>
 </div>
 </section>
 <section id="id10">
-<span id="开启大页内存"></span><h3>开启大页内存<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h3>开启大页内存<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
 <p>开启大页内存可有效提升内存的分配与拷贝性能，开启大页内存可参考附录文档：<a class="reference internal" href="../appendix/hugepage_guide.html"><span class="std std-doc">大页内存配置指南</span></a>。</p>
 <p>运行环境开启大页内存之后，启动数据系统服务端组件时需要启用大页内存配置项：</p>
 <div class="sd-tab-set docutils">
@@ -927,8 +927,8 @@ Worker 同步查询最多等待 3s，其中预留 1s provider 启动限频和 2s
 <label class="sd-tab-label" for="sd-tab-item-6">
 进程部署</label><div class="sd-tab-content docutils">
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable_urma<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 </pre></div>
@@ -940,13 +940,13 @@ K8s部署</label><div class="sd-tab-content docutils">
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 其他配置项...</span>
 
-<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
+<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
 <span class="w">  </span><span class="nt">images</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">"openyuanrong-datasystem:0.6.0"</span>
+<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;openyuanrong-datasystem:0.6.0&quot;</span>
 <span class="w">  </span>
 <span class="w">  </span><span class="nt">coordinator</span><span class="p">:</span>
 <span class="w">    </span><span class="c1"># Coordinator集群地址</span>
-<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">"192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511"</span>
+<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;192.168.1.100:31511,192.168.1.101:31511,192.168.1.102:31511&quot;</span>
 <span class="w">  </span>
 <span class="w">  </span><span class="nt">performance</span><span class="p">:</span>
 <span class="w">    </span><span class="c1"># 开启UB能力</span>
@@ -959,14 +959,14 @@ K8s部署</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="numa">
-<span id="绑定numa节点"></span><h3>绑定NUMA节点<a class="headerlink" href="#numa" title="Link to this heading">¶</a></h3>
+<h3>绑定NUMA节点<a class="headerlink" href="#numa" title="Link to this heading">¶</a></h3>
 <p>绑定NUMA节点可减少远程内存访问，提升缓存访问性能，进程部署时绑定NUMA节点命令如下：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--cpunodebind<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--localalloc<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable_urma<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 <span class="w">    </span>

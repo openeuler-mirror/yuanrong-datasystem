@@ -565,11 +565,11 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="rh2d">
-<span id="rh2d最佳实践"></span><h1>RH2D最佳实践<a class="headerlink" href="#rh2d" title="Link to this heading">¶</a></h1>
+<h1>RH2D最佳实践<a class="headerlink" href="#rh2d" title="Link to this heading">¶</a></h1>
 <p>远端主机到设备数据传输（Remote Host to Device，RH2D）是一种基于昇腾（Ascend）NPU（Neural Processing Unit）的，支持从远端节点主机侧共享内存到设备侧 HBM 内存的跨节点数据传输机制。通过 NPU 驱动及 CANN 工具包的支持，RH2D 提供了一个高效的数据传输通道，支持异构计算单元间的高效协同，支持大规模的并行计算、AI 训练等高性能计算任务。</p>
 <p><code class="docutils literal notranslate"><span class="pre">HeteroClient</span></code> 的 <code class="docutils literal notranslate"><span class="pre">ROCE</span></code> 模式下，<code class="docutils literal notranslate"><span class="pre">MSetD2H</span></code> 写入本机绑定 Worker、<code class="docutils literal notranslate"><span class="pre">MGetH2D</span></code> 读取该 Worker 的驻留数据时，均优先使用已建立的共享内存通道和本地设备拷贝（默认 FFTS）。其他 Worker 或没有可用共享内存通道时走 HiXL WRITE/READ。混合批内本地拷贝与远端传输可并发，每个写组在拷贝成功后才发布。读写接口及其异步版本均支持 <code class="docutils literal notranslate"><span class="pre">PREFERRED_META_OWNER</span></code> 按 key 分散请求；默认放置策略不变。</p>
 <section id="id1">
-<span id="链路选择与约束"></span><h2>链路选择与约束<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>链路选择与约束<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -621,15 +621,15 @@ document.addEventListener('DOMContentLoaded', function() {
 </ol>
 </section>
 <section id="client-worker-pipeline-h2d">
-<span id="client-无本地-worker-的-pipeline-h2d"></span><h2>Client 无本地 Worker 的 Pipeline H2D<a class="headerlink" href="#client-worker-pipeline-h2d" title="Link to this heading">¶</a></h2>
+<h2>Client 无本地 Worker 的 Pipeline H2D<a class="headerlink" href="#client-worker-pipeline-h2d" title="Link to this heading">¶</a></h2>
 <p>Client-direct Pipeline H2D 允许 Client 所在节点不部署本地 Worker。Client 复用普通 Get 的元数据查询和
 副本选择流程，直接连接对象所在 Worker；Client 侧使用 fast transport 内存池作为接收内存，并在初始化时
 一次性完成 Host 内存注册，避免在每次 <code class="docutils literal notranslate"><span class="pre">MGetH2D</span></code> 中重复注册。</p>
 <p>C++ 配置示例：</p>
 <div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="n">ConnectOptions</span><span class="w"> </span><span class="n">options</span><span class="p">;</span>
-<span class="n">options</span><span class="p">.</span><span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"192.168.1.10"</span><span class="p">;</span>
+<span class="n">options</span><span class="p">.</span><span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;192.168.1.10&quot;</span><span class="p">;</span>
 <span class="n">options</span><span class="p">.</span><span class="n">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">18481</span><span class="p">;</span>
-<span class="n">options</span><span class="p">.</span><span class="n">deviceId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"0"</span><span class="p">;</span>
+<span class="n">options</span><span class="p">.</span><span class="n">deviceId</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;0&quot;</span><span class="p">;</span>
 <span class="n">options</span><span class="p">.</span><span class="n">fastTransportMemSize</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1024ULL</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="mi">1024</span><span class="p">;</span>
 <span class="n">options</span><span class="p">.</span><span class="n">enableClientDirectPipelineH2D</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nb">true</span><span class="p">;</span>
 <span class="n">options</span><span class="p">.</span><span class="n">clientDirectPipelineH2DThreadNum</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">64</span><span class="p">;</span>
@@ -651,7 +651,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </ol>
 </section>
 <section id="id2">
-<span id="源码编译安装"></span><h2>源码编译安装<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>源码编译安装<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>源码编译安装前请确保编译环境中在正常编译依赖的基础上具备如下软件依赖：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -675,13 +675,13 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 <p>Atlas A2/A3 的 <a class="reference external" href="https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/commlib/hixlug/llmcrv2_42_25.html">HiXL Initialize（表 1，OPTION_LOCAL_COMM_RES）</a> 指出：使用 <code class="docutils literal notranslate"><span class="pre">version=&quot;1.3&quot;</span></code> 通过 HixlCS 建链需要 HDK ≥ 25.5.0、Toolkit ≥ 9.1.0。构建版本门槛不是对每个运行库、拓扑或 <code class="docutils literal notranslate"><span class="pre">protocol_desc</span></code> 取值的能力证明。</p>
 <section id="id3">
-<span id="下载源码"></span><h3>下载源码<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>下载源码<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://gitcode.com/openeuler/yuanrong-datasystem.git
 </pre></div>
 </div>
 </section>
 <section id="id4">
-<span id="编译"></span><h3>编译<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>编译<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>RH2D需要异构能力的编译。默认配置下数据系统会启用异构能力的编译，需要编译环境中具备 CANN 依赖。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bash<span class="w"> </span>build.sh
 </pre></div>
@@ -702,21 +702,21 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id5">
-<span id="安装"></span><h3>安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>安装<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>output/openyuanrong_datasystem-*.whl<span class="w"> </span>--force-reinstall
 </pre></div>
 </div>
 </section>
 </section>
 <section id="id6">
-<span id="部署指南"></span><h2>部署指南<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>部署指南<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>部署前，请确保满足以下必要条件：</p>
 <ol class="arabic simple">
 <li><p>节点准备：须至少在 2 个 已配备 NPU 硬件并安装相应驱动、固件和工具包的节点上部署服务端组件。</p></li>
 <li><p>在 Coordinator 节点启动服务，Worker 使用同一地址加入集群。</p></li>
 </ol>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">coordinator_address</span><span class="o">=</span><span class="s2">"&lt;Coordinator节点IPv4&gt;:31511"</span>
-dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="nv">$coordinator_address</span><span class="s2">"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">coordinator_address</span><span class="o">=</span><span class="s2">&quot;&lt;Coordinator节点IPv4&gt;:31511&quot;</span>
+dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$coordinator_address</span><span class="s2">&quot;</span>
 </pre></div>
 </div>
 <div class="sd-tab-set docutils">
@@ -798,7 +798,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </s
 <span class="w">  </span>-v<span class="w"> </span>/usr/local/Ascend/driver/tools/hccn_tool:/usr/local/bin/hccn_tool<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span>/etc/hccn.conf:/etc/hccn.conf<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span>/etc/ascend_install.info:/etc/ascend_install.info<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--name<span class="w"> </span><span class="s2">"&lt;docker name&gt;"</span><span class="w"> </span>&lt;image_name&gt;<span class="w"> </span>/bin/bash
+<span class="w">  </span>--name<span class="w"> </span><span class="s2">&quot;&lt;docker name&gt;&quot;</span><span class="w"> </span>&lt;image_name&gt;<span class="w"> </span>/bin/bash
 </pre></div>
 </div>
 </div></blockquote>
@@ -810,30 +810,30 @@ dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </s
 <span class="c1"># 启动datasystem worker</span>
 dscli<span class="w"> </span>start<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--shared_memory_size_mb<span class="w"> </span><span class="m">51200</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--ascend_transfer_type<span class="w"> </span>ROCE
 </pre></div>
 </div>
 <p>HIXL HCCS 链路使用以下命令：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--shared_memory_size_mb<span class="w"> </span><span class="m">51200</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--ascend_transfer_type<span class="w"> </span>HccsBufferPool<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_hccs_buffer_pool<span class="w"> </span><span class="s2">"4:8"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--ascend_hccs_buffer_pool<span class="w"> </span><span class="s2">&quot;4:8&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--hixl_cs_enable<span class="w"> </span><span class="nb">false</span>
 </pre></div>
 </div>
 <p>使用两卡 FabricMem 时，配置 Worker：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0,1"</span><span class="w"> </span>--ascend_transfer_type<span class="w"> </span>HccsFabricMem<span class="w"> </span>--shared_memory_size_mb<span class="w"> </span><span class="m">2048</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0,1&quot;</span><span class="w"> </span>--ascend_transfer_type<span class="w"> </span>HccsFabricMem<span class="w"> </span>--shared_memory_size_mb<span class="w"> </span><span class="m">2048</span>
 </pre></div>
 </div>
 <p>默认按归属卡注册：一次批量读写可以使用同一 Worker 的两个 engine，每个对象走分配其内存的 engine。Client 无需配置注册策略。
@@ -895,7 +895,7 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 </div>
 </div>
 <section id="client">
-<span id="client配置"></span><h3>Client配置<a class="headerlink" href="#client" title="Link to this heading">¶</a></h3>
+<h3>Client配置<a class="headerlink" href="#client" title="Link to this heading">¶</a></h3>
 <p>Client 无需在 Python 或 C++ 构造函数中传启用参数。设备读写使用本次 <code class="docutils literal notranslate"><span class="pre">DeviceBlobList</span></code> 的 NPU ID，预注册使用当前绑定的 NPU。Worker 在注册响应中声明实际启用的类型；请配套升级 SDK 和 Worker。C++ 应用须使用新头文件重新编译；Python 的 <code class="docutils literal notranslate"><span class="pre">enable_local_cache</span></code> 和 <code class="docutils literal notranslate"><span class="pre">data_placement_policy</span></code> 按关键字传入。
 升级前请停流并保存旧清单：移除 <code class="docutils literal notranslate"><span class="pre">enable_remote_h2d</span></code> / <code class="docutils literal notranslate"><span class="pre">enableRemoteH2D</span></code> 和 <code class="docutils literal notranslate"><span class="pre">DS_ENABLE_REMOTE_H2D</span></code>。Worker 将 <code class="docutils literal notranslate"><span class="pre">remote_h2d_device_ids</span></code>、<code class="docutils literal notranslate"><span class="pre">remote_h2d_link_type</span></code> 换成 <code class="docutils literal notranslate"><span class="pre">ascend_device_ids</span></code>、<code class="docutils literal notranslate"><span class="pre">ascend_transfer_type</span></code>。旧 HCCS 正数池改用 <code class="docutils literal notranslate"><span class="pre">HccsBufferPool</span></code> 和 Worker 的 <code class="docutils literal notranslate"><span class="pre">ascend_hccs_buffer_pool</span></code>。</p>
 <p>先升级 Worker，再升级 SDK。旧 SDK 仍需原配置；新版 HeteroClient 不再读取 <code class="docutils literal notranslate"><span class="pre">DS_ASCEND_TRANSFER_TYPE</span></code>、<code class="docutils literal notranslate"><span class="pre">DS_ASCEND_HCCS_BUFFER_POOL</span></code>、<code class="docutils literal notranslate"><span class="pre">DS_HIXL_FABRIC_MEM_ENABLE_AICPU_UNFOLD</span></code>、<code class="docutils literal notranslate"><span class="pre">DS_HIXL_CS_ENABLE</span></code>。Worker 声明 HiXL 类型时必须下发 CS 开关，HCCS 模式还须下发对应参数，否则 HeteroClient 初始化失败。回滚时一并恢复旧应用、SDK、Worker 和清单后再放流。</p>
@@ -921,7 +921,7 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 </section>
 </section>
 <section id="id7">
-<span id="快速验证"></span><h2>快速验证<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>快速验证<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <p>通过跨节点拉取数据的样例可快速验证RH2D的能力。</p>
 <p>在节点1执行以下Python脚本：</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">acl</span>
@@ -930,16 +930,16 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 <span class="n">acl</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
 <span class="n">device_id</span> <span class="o">=</span> <span class="mi">0</span>
 <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">set_device</span><span class="p">(</span><span class="n">device_id</span><span class="p">)</span>
-<span class="n">client</span> <span class="o">=</span> <span class="n">HeteroClient</span><span class="p">(</span><span class="s2">"192.168.0.1"</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
+<span class="n">client</span> <span class="o">=</span> <span class="n">HeteroClient</span><span class="p">(</span><span class="s2">&quot;192.168.0.1&quot;</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
-<span class="n">expected_val</span> <span class="o">=</span> <span class="s2">"value"</span>
+<span class="n">expected_val</span> <span class="o">=</span> <span class="s2">&quot;value&quot;</span>
 <span class="n">blob_size</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">expected_val</span><span class="p">)</span>
 <span class="n">dev_ptr</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">malloc</span><span class="p">(</span><span class="n">blob_size</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
 <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">memcpy</span><span class="p">(</span><span class="n">dev_ptr</span><span class="p">,</span> <span class="n">blob_size</span><span class="p">,</span> <span class="n">acl</span><span class="o">.</span><span class="n">util</span><span class="o">.</span><span class="n">bytes_to_ptr</span><span class="p">(</span><span class="n">expected_val</span><span class="o">.</span><span class="n">encode</span><span class="p">()),</span> <span class="n">blob_size</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">pre_register_device_memory</span><span class="p">([</span><span class="n">dev_ptr</span><span class="p">],</span> <span class="p">[</span><span class="n">blob_size</span><span class="p">])</span>
 <span class="n">in_data_blob_list</span> <span class="o">=</span> <span class="p">[</span><span class="n">DeviceBlobList</span><span class="p">(</span><span class="n">device_id</span><span class="p">,</span> <span class="p">[</span><span class="n">Blob</span><span class="p">(</span><span class="n">dev_ptr</span><span class="p">,</span> <span class="n">blob_size</span><span class="p">)])]</span>
-<span class="n">client</span><span class="o">.</span><span class="n">mset_d2h</span><span class="p">([</span><span class="s2">"key"</span><span class="p">],</span> <span class="n">in_data_blob_list</span><span class="p">)</span>
-<span class="nb">print</span><span class="p">(</span><span class="s2">"[OK] Set value"</span><span class="p">)</span>
+<span class="n">client</span><span class="o">.</span><span class="n">mset_d2h</span><span class="p">([</span><span class="s2">&quot;key&quot;</span><span class="p">],</span> <span class="n">in_data_blob_list</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;[OK] Set value&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>在节点2执行以下Python脚本：</p>
@@ -949,20 +949,20 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 <span class="n">acl</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
 <span class="n">device_id</span> <span class="o">=</span> <span class="mi">2</span>
 <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">set_device</span><span class="p">(</span><span class="n">device_id</span><span class="p">)</span>
-<span class="n">client</span> <span class="o">=</span> <span class="n">HeteroClient</span><span class="p">(</span><span class="s2">"192.168.0.2"</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
+<span class="n">client</span> <span class="o">=</span> <span class="n">HeteroClient</span><span class="p">(</span><span class="s2">&quot;192.168.0.2&quot;</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
-<span class="n">key</span> <span class="o">=</span> <span class="s2">"key"</span>
-<span class="n">expected_val</span> <span class="o">=</span> <span class="s2">"value"</span>
+<span class="n">key</span> <span class="o">=</span> <span class="s2">&quot;key&quot;</span>
+<span class="n">expected_val</span> <span class="o">=</span> <span class="s2">&quot;value&quot;</span>
 <span class="n">blob_size</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">expected_val</span><span class="p">)</span>
 <span class="n">dev_ptr</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">malloc</span><span class="p">(</span><span class="n">blob_size</span><span class="p">,</span> <span class="mi">0</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">pre_register_device_memory</span><span class="p">([</span><span class="n">dev_ptr</span><span class="p">],</span> <span class="p">[</span><span class="n">blob_size</span><span class="p">])</span>
 <span class="n">out_data_blob_list</span> <span class="o">=</span> <span class="p">[</span><span class="n">DeviceBlobList</span><span class="p">(</span><span class="n">device_id</span><span class="p">,</span> <span class="p">[</span><span class="n">Blob</span><span class="p">(</span><span class="n">dev_ptr</span><span class="p">,</span> <span class="n">blob_size</span><span class="p">)])]</span>
 <span class="n">client</span><span class="o">.</span><span class="n">mget_h2d</span><span class="p">([</span><span class="n">key</span><span class="p">],</span> <span class="n">out_data_blob_list</span><span class="p">,</span> <span class="mi">60000</span><span class="p">)</span>
-<span class="n">output_byte</span> <span class="o">=</span> <span class="nb">bytes</span><span class="p">(</span><span class="s2">"0"</span><span class="p">,</span> <span class="s2">"utf-8"</span><span class="p">)</span><span class="o">.</span><span class="n">zfill</span><span class="p">(</span><span class="n">blob_size</span><span class="p">)</span>
+<span class="n">output_byte</span> <span class="o">=</span> <span class="nb">bytes</span><span class="p">(</span><span class="s2">&quot;0&quot;</span><span class="p">,</span> <span class="s2">&quot;utf-8&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">zfill</span><span class="p">(</span><span class="n">blob_size</span><span class="p">)</span>
 <span class="n">output_ptr</span> <span class="o">=</span> <span class="n">acl</span><span class="o">.</span><span class="n">util</span><span class="o">.</span><span class="n">bytes_to_ptr</span><span class="p">(</span><span class="n">output_byte</span><span class="p">)</span>
 <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">memcpy</span><span class="p">(</span><span class="n">output_ptr</span><span class="p">,</span> <span class="n">blob_size</span><span class="p">,</span> <span class="n">dev_ptr</span><span class="p">,</span> <span class="n">blob_size</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
 <span class="k">assert</span> <span class="n">output_byte</span> <span class="o">==</span> <span class="n">expected_val</span><span class="o">.</span><span class="n">encode</span><span class="p">()</span>
-<span class="nb">print</span><span class="p">(</span><span class="s2">"[OK] Get value"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;[OK] Get value&quot;</span><span class="p">)</span>
 </pre></div>
 </div>
 <blockquote>
@@ -972,10 +972,10 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 <p>当脚本执行完均打印OK时说明验证成功。</p>
 </section>
 <section id="id8">
-<span id="推荐配置"></span><h2>推荐配置<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h2>
+<h2>推荐配置<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h2>
 <p>为确保RH2D组件在生产环境中达到最佳性能与稳定性，请参考以下配置建议。</p>
 <section id="id9">
-<span id="开启共享内存大页内存"></span><h3>开启共享内存大页内存<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
+<h3>开启共享内存大页内存<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
 <p>开启大页内存可有效提升内存的分配与拷贝性能。在910B机器的RH2D场景，驱动版本25.5.0+支持将大于21G的共享内存注册到NPU，在此时需要启用大页内存。开启大页内存可参考附录文档：<a class="reference internal" href="../appendix/hugepage_guide.html"><span class="std std-doc">大页内存配置指南</span></a>。</p>
 <p>运行环境开启大页内存之后，启动数据系统服务端组件时需要启用大页内存配置项：</p>
 <div class="sd-tab-set docutils">
@@ -983,10 +983,10 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 <label class="sd-tab-label" for="sd-tab-item-1">
 进程部署</label><div class="sd-tab-content docutils">
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
@@ -994,7 +994,7 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 </div>
 </section>
 <section id="workernpu">
-<span id="worker启用多个npu"></span><h3>Worker启用多个NPU<a class="headerlink" href="#workernpu" title="Link to this heading">¶</a></h3>
+<h3>Worker启用多个NPU<a class="headerlink" href="#workernpu" title="Link to this heading">¶</a></h3>
 <p>在多client进程场景建议worker配置使用多个NPU，轮询使用这些NPU建立传输连接，这可以有效提高总传输带宽。</p>
 <p>部署时启用多个NPU的样例命令如下：</p>
 <div class="sd-tab-set docutils">
@@ -1002,10 +1002,10 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 <label class="sd-tab-label" for="sd-tab-item-2">
 进程部署</label><div class="sd-tab-content docutils">
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0,1,2,3,4,5,6,7"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0,1,2,3,4,5,6,7&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable_huge_tlb<span class="w"> </span><span class="nb">true</span>
 </pre></div>
 </div>
@@ -1014,7 +1014,7 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 </div>
 </section>
 <section id="numa">
-<span id="绑定numa节点"></span><h3>绑定NUMA节点<a class="headerlink" href="#numa" title="Link to this heading">¶</a></h3>
+<h3>绑定NUMA节点<a class="headerlink" href="#numa" title="Link to this heading">¶</a></h3>
 <p>绑定NUMA节点可减少远程内存访问，提升缓存访问性能。并且在RH2D场景，NUMA和NPU的亲和性也会提高传输性能，作为参考在910B设备上经测试单client进程场景会有约2GB/s的差异。</p>
 <blockquote>
 <div><p><strong>注意</strong>：当启用共享内存大页时，即使设置了 cpunodebind 参数，内存分配仍将根据大页分配到 NUMA 节点。</p>
@@ -1028,10 +1028,10 @@ FabricMem 的 AICPU unfold 默认启用。若要关闭，在 Worker 设置 <code
 <span class="w">    </span>--cpunodebind<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--localalloc<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0"</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0&quot;</span>
 </pre></div>
 </div>
 <p>表示绑定到 NUMA 节点 0 的 CPU，并在节点 NUMA 0 分配内存。
@@ -1047,7 +1047,7 @@ lscpu<span class="w"> </span><span class="p">|</span><span class="w"> </span>gre
 </div>
 </section>
 <section id="workerworker">
-<span id="worker到worker的对象数据批量获取"></span><h3>worker到worker的对象数据批量获取<a class="headerlink" href="#workerworker" title="Link to this heading">¶</a></h3>
+<h3>worker到worker的对象数据批量获取<a class="headerlink" href="#workerworker" title="Link to this heading">¶</a></h3>
 <p>在RH2D场景支持批量化获取，在这个基础上通过启用worker到worker的对象数据批量获取可以进一步减少请求耗时。</p>
 <p>worker 到 worker 的对象数据批量获取已默认启用，部署命令如下：</p>
 <div class="sd-tab-set docutils">
@@ -1055,17 +1055,17 @@ lscpu<span class="w"> </span><span class="p">|</span><span class="w"> </span>gre
 <label class="sd-tab-label" for="sd-tab-item-4">
 进程部署</label><div class="sd-tab-content docutils">
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--worker_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">node_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">coordinator_address</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--arena_per_tenant<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">"0"</span>
+<span class="w">    </span>--ascend_device_ids<span class="w"> </span><span class="s2">&quot;0&quot;</span>
 </pre></div>
 </div>
 </div>
 </div>
 </section>
 <section id="hixl">
-<span id="hixl-设备内存预注册"></span><h3>HiXL 设备内存预注册<a class="headerlink" href="#hixl" title="Link to this heading">¶</a></h3>
+<h3>HiXL 设备内存预注册<a class="headerlink" href="#hixl" title="Link to this heading">¶</a></h3>
 <p>远端 ROCE/BufferPool 读写前请一次注册整块显存，后续批次复用其子区间。Python 使用 <code class="docutils literal notranslate"><span class="pre">HeteroClient.pre_register_device_memory(dev_ptrs,</span> <span class="pre">sizes)</span></code>，C++ 使用 <code class="docutils literal notranslate"><span class="pre">HeteroClient::PreRegisterDeviceMemory(devPtrs,</span> <span class="pre">sizes)</span></code>。</p>
 <p>使用该接口时需满足以下约束：</p>
 <ol class="arabic simple">
@@ -1083,7 +1083,7 @@ lscpu<span class="w"> </span><span class="p">|</span><span class="w"> </span>gre
 <span class="n">device_id</span> <span class="o">=</span> <span class="mi">0</span>
 <span class="n">acl</span><span class="o">.</span><span class="n">rt</span><span class="o">.</span><span class="n">set_device</span><span class="p">(</span><span class="n">device_id</span><span class="p">)</span>
 
-<span class="n">client</span> <span class="o">=</span> <span class="n">HeteroClient</span><span class="p">(</span><span class="s2">"192.168.0.2"</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
+<span class="n">client</span> <span class="o">=</span> <span class="n">HeteroClient</span><span class="p">(</span><span class="s2">&quot;192.168.0.2&quot;</span><span class="p">,</span> <span class="mi">31501</span><span class="p">)</span>
 <span class="n">client</span><span class="o">.</span><span class="n">init</span><span class="p">()</span>
 
 <span class="n">pool_size</span> <span class="o">=</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span>
@@ -1092,13 +1092,13 @@ lscpu<span class="w"> </span><span class="p">|</span><span class="w"> </span>gre
 
 <span class="c1"># 后续 MGetH2D 的 Blob 目标地址应落在 [pool_ptr, pool_ptr + pool_size) 范围内。</span>
 <span class="n">out_data_blob_list</span> <span class="o">=</span> <span class="p">[</span><span class="n">DeviceBlobList</span><span class="p">(</span><span class="n">device_id</span><span class="p">,</span> <span class="p">[</span><span class="n">Blob</span><span class="p">(</span><span class="n">pool_ptr</span><span class="p">,</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span><span class="p">)])]</span>
-<span class="n">client</span><span class="o">.</span><span class="n">mget_h2d</span><span class="p">([</span><span class="s2">"key"</span><span class="p">],</span> <span class="n">out_data_blob_list</span><span class="p">,</span> <span class="mi">60000</span><span class="p">)</span>
+<span class="n">client</span><span class="o">.</span><span class="n">mget_h2d</span><span class="p">([</span><span class="s2">&quot;key&quot;</span><span class="p">],</span> <span class="n">out_data_blob_list</span><span class="p">,</span> <span class="mi">60000</span><span class="p">)</span>
 </pre></div>
 </div>
 </section>
 </section>
 <section id="id10">
-<span id="性能测试"></span><h2>性能测试<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h2>
+<h2>性能测试<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h2>
 <p>要单独比较元数据请求时延，可在编译系统测试后运行：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>./build/tests/st/ds_device_llt<span class="w"> </span>--gtest_also_run_disabled_tests<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--gtest_filter<span class="o">=</span>BoundShmCopyTest.DISABLED_CompareHixlGetMetadataIngress
@@ -1273,11 +1273,11 @@ lscpu<span class="w"> </span><span class="p">|</span><span class="w"> </span>gre
 </div></blockquote>
 </section>
 <section id="vllm-ascend">
-<span id="vllm-ascend端到端运行"></span><h2>vllm-ascend端到端运行<a class="headerlink" href="#vllm-ascend" title="Link to this heading">¶</a></h2>
+<h2>vllm-ascend端到端运行<a class="headerlink" href="#vllm-ascend" title="Link to this heading">¶</a></h2>
 <p>vllm-ascend环境配置和部署请参考<a class="reference external" href="https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/README.md">vllm-ascend + yuanrong connector 调测指南</a>以及<a class="reference external" href="https://gitcode.com/openeuler/yuanrong-datasystem/blob/master/tests/kvconnector/patch/v0.13.0rc1/0001-Implement-yuanrong-backend.patch">[PATCH] Implement yuanrong backend</a>。worker组件的启动和启用RH2D的参数参考本文档中的部署指南。</p>
 <p>vllm-ascend样例命令（调整自<code class="docutils literal notranslate"><span class="pre">[PATCH]</span> <span class="pre">Implement</span> <span class="pre">yuanrong</span> <span class="pre">backend</span></code>内容）：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">WORKER_IP</span><span class="si">}</span><span class="s2">:31501"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">WORKER_IP</span><span class="si">}</span><span class="s2">:31501&quot;</span>
 
 python3<span class="w"> </span>-m<span class="w"> </span>vllm.entrypoints.openai.api_server<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--model<span class="w"> </span>/xxxxx/Qwen2.5-7B-Instruct<span class="w"> </span><span class="se">\</span>
@@ -1291,19 +1291,19 @@ python3<span class="w"> </span>-m<span class="w"> </span>vllm.entrypoints.openai
 <span class="w">    </span>--block-size<span class="w"> </span><span class="m">128</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-num-batched-tokens<span class="w"> </span><span class="m">4096</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--kv-transfer-config<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="s1">'{</span>
-<span class="s1">    "kv_connector": "AscendStoreConnector",</span>
-<span class="s1">    "kv_role": "kv_both",</span>
-<span class="s1">    "kv_connector_extra_config": {</span>
-<span class="s1">        "lookup_rpc_port": "1",</span>
-<span class="s1">        "backend": "yuanrong"</span>
+<span class="w">    </span><span class="s1">&#39;{</span>
+<span class="s1">    &quot;kv_connector&quot;: &quot;AscendStoreConnector&quot;,</span>
+<span class="s1">    &quot;kv_role&quot;: &quot;kv_both&quot;,</span>
+<span class="s1">    &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">        &quot;lookup_rpc_port&quot;: &quot;1&quot;,</span>
+<span class="s1">        &quot;backend&quot;: &quot;yuanrong&quot;</span>
 <span class="s1">    }</span>
-<span class="s1">}'</span>
+<span class="s1">}&#39;</span>
 </pre></div>
 </div>
 </section>
 <section id="faq">
-<span id="常见问题faq"></span><h2>常见问题FAQ<a class="headerlink" href="#faq" title="Link to this heading">¶</a></h2>
+<h2>常见问题FAQ<a class="headerlink" href="#faq" title="Link to this heading">¶</a></h2>
 <p>排查 HiXL 初始化或首次读写建链失败时，先在客户端与 Worker 日志中查 <code class="docutils literal notranslate"><span class="pre">HIXL</span> <span class="pre">session</span> <span class="pre">init</span></code>（本机 IP、设备列表和 CS 开关），再查 <code class="docutils literal notranslate"><span class="pre">HIXL</span> <span class="pre">engine</span> <span class="pre">init</span></code>（实际引擎端点和传给插件的选项）。客户端对每次实际建链记录 <code class="docutils literal notranslate"><span class="pre">HIXL</span> <span class="pre">connect</span> <span class="pre">begin</span></code> 和 <code class="docutils literal notranslate"><span class="pre">HIXL</span> <span class="pre">connect</span> <span class="pre">end</span></code>；按 <code class="docutils literal notranslate"><span class="pre">local</span></code>、<code class="docutils literal notranslate"><span class="pre">remote</span></code> 对照读写方向、超时预算与实际耗时。失败的 <code class="docutils literal notranslate"><span class="pre">end</span></code> 为 ERROR，<code class="docutils literal notranslate"><span class="pre">result</span></code> 是插件返回码，<code class="docutils literal notranslate"><span class="pre">vendor</span></code> 是底层返回码。已有连接被复用时不会再次输出这对日志。</p>
 <div class="sd-tab-set docutils">
 <input checked="checked" id="sd-tab-item-5" name="sd-tab-set-5" type="radio">

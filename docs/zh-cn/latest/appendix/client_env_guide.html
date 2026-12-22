@@ -565,10 +565,10 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="client">
-<span id="client环境变量"></span><h1>Client环境变量<a class="headerlink" href="#client" title="Link to this heading">¶</a></h1>
+<h1>Client环境变量<a class="headerlink" href="#client" title="Link to this heading">¶</a></h1>
 <p>数据系统Client SDK支持通过环境变量进行配置。以下是所有支持的环境变量参数说明。</p>
 <section id="id1">
-<span id="连接配置"></span><h2>连接配置<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>连接配置<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -599,7 +599,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id2">
-<span id="安全认证配置"></span><h2>安全认证配置<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>安全认证配置<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -650,7 +650,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id3">
-<span id="日志配置"></span><h2>日志配置<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>日志配置<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -726,7 +726,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id4">
-<span id="运行时环境配置"></span><h2>运行时环境配置<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>运行时环境配置<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -752,7 +752,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id5">
-<span id="监控配置"></span><h2>监控配置<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
+<h2>监控配置<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -773,7 +773,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id6">
-<span id="客户端运行参数"></span><h2>客户端运行参数<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>客户端运行参数<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>以下 gflag 参数可通过 <code class="docutils literal notranslate"><span class="pre">DATASYSTEM_CLIENT_CONFIG_PATH</span></code> 配置文件设置，支持热更新。</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -806,7 +806,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div></blockquote>
 </section>
 <section id="id7">
-<span id="使用说明"></span><h2>使用说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>使用说明<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <p>1.环境变量的优先级低于SDK内部配置。如果SDK中已经配置了某个参数,则不会读取该环境变量;只有当SDK中没有配置该参数时,才会从环境变量中读取对应的值。
 2.日志配置相关环境变量只有配置了某个参数后，才会从环境变量中读取对应的值。
 3.<code class="docutils literal notranslate"><span class="pre">DATASYSTEM_LOG_V</span></code> 控制 VLOG 详细程度，<code class="docutils literal notranslate"><span class="pre">DATASYSTEM_MIN_LOG_LEVEL</span></code> 控制常规日志最低输出级别，两者分别影响不同日志通道。

@@ -565,7 +565,7 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="kubernetes">
-<span id="kubernetes部署配置项"></span><h1>kubernetes部署配置项<a class="headerlink" href="#kubernetes" title="Link to this heading">¶</a></h1>
+<h1>kubernetes部署配置项<a class="headerlink" href="#kubernetes" title="Link to this heading">¶</a></h1>
 <!-- TOC -->
 <ul class="simple">
 <li><p><a class="reference internal" href="#kubernetes">kubernetes部署配置项</a></p>
@@ -604,7 +604,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <!-- /TOC -->
 <p>本文档描述了openYuanrong datasystem Kubernetes快速启动以及详细配置项说明。</p>
 <section id="id1">
-<span id="最小化配置项"></span><h2>最小化配置项<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>最小化配置项<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>本节描述了在Kubernetes部署openYuanrong datasystem的必须配置项，最小化配置项如下表所示：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -632,13 +632,13 @@ document.addEventListener('DOMContentLoaded', function() {
 <p><strong>样例</strong>：</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 镜像：openyuanrong_datasystem:0.5.0</span>
-<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
+<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
 
 <span class="w">  </span><span class="nt">images</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">"openyuanrong-datasystem:0.5.0"</span>
+<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;openyuanrong-datasystem:0.5.0&quot;</span>
 
 <span class="w">  </span><span class="nt">coordinator</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">"192.0.2.10:31511"</span>
+<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;192.0.2.10:31511&quot;</span>
 </pre></div>
 </div>
 <p>部署openYuanrong datasystem请参考：<a class="reference internal" href="deploy.html#kubernetesworker"><span class="std std-ref">openYuanrong datasystem Kubernetes部署</span></a>。</p>
@@ -649,24 +649,24 @@ document.addEventListener('DOMContentLoaded', function() {
 </div></blockquote>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 镜像：openyuanrong_datasystem:0.5.0</span>
-<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
+<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
 
 <span class="w">  </span><span class="nt">images</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">"openyuanrong-datasystem:0.5.0"</span>
+<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;openyuanrong-datasystem:0.5.0&quot;</span>
 
 <span class="w">  </span><span class="nt">coordinator</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">"192.0.2.10:31511"</span>
+<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;192.0.2.10:31511&quot;</span>
 
 <span class="w">  </span><span class="nt">resources</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">datasystemWorker</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">limits</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"3"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;3&quot;</span>
 <span class="w">        </span><span class="c1"># 该值必须大于等于 datasystemWorker.requests.memory</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"5Gi"</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;5Gi&quot;</span>
 <span class="w">      </span><span class="nt">requests</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"3"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;3&quot;</span>
 <span class="w">        </span><span class="c1"># 该值必须大于 sharedMemory</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"5Gi"</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;5Gi&quot;</span>
 <span class="w">      </span><span class="c1"># 将共享内存最大使用容量调整为4GB</span>
 <span class="w">      </span><span class="nt">sharedMemory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4096</span>
 </pre></div>
@@ -711,9 +711,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </div></blockquote>
 </section>
 <section id="id2">
-<span id="详细配置项"></span><h2>详细配置项<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>详细配置项<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <section id="id3">
-<span id="镜像相关配置"></span><h3>镜像相关配置<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>镜像相关配置<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -740,14 +740,14 @@ document.addEventListener('DOMContentLoaded', function() {
 <p><strong>样例</strong>：</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 镜像：openyuanrong_datasystem:0.5.0</span>
-<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">""</span>
+<span class="w">  </span><span class="nt">imageRegistry</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;&quot;</span>
 <span class="w">  </span><span class="nt">images</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">"openyuanrong-datasystem:0.5.0"</span>
+<span class="w">    </span><span class="nt">datasystem</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;openyuanrong-datasystem:0.5.0&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="id4">
-<span id="命名空间相关配置"></span><h3>命名空间相关配置<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>命名空间相关配置<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -773,7 +773,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id5">
-<span id="资源相关配置"></span><h3>资源相关配置<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>资源相关配置<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -818,7 +818,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </table>
 </div>
 <section id="id6">
-<span id="元数据容量限制与升级检查"></span><h4>元数据容量限制与升级检查<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h4>
+<h4>元数据容量限制与升级检查<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h4>
 <p>启用 Object Cache 且成功读取有限 cgroup 内存限额时，Worker 自动启用元数据数量限制，无独立开关。
 无内存上限或读取异常时不启用该限制；读取异常会记录 WARNING。仅启用 Stream Cache 时不执行此检查。</p>
 <p>以实际 cgroup 普通内存限额为 L、计入该限额的共享内存预算为 S：
@@ -840,7 +840,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="ipc-rpc">
-<span id="ipcrpc相关配置"></span><h3>IPC/RPC相关配置<a class="headerlink" href="#ipc-rpc" title="Link to this heading">¶</a></h3>
+<h3>IPC/RPC相关配置<a class="headerlink" href="#ipc-rpc" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -918,7 +918,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="coordinator">
-<span id="coordinator相关配置"></span><h3>Coordinator相关配置<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h3>
+<h3>Coordinator相关配置<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h3>
 <p>Worker 连接 Coordinator 进行节点发现、心跳和拓扑管理。</p>
 <blockquote>
 <div><p><strong>注意事项：</strong></p>
@@ -948,12 +948,12 @@ document.addEventListener('DOMContentLoaded', function() {
 将 <code class="docutils literal notranslate"><span class="pre">192.0.2.10:31511</span></code> 替换为所有 Worker 均可访问的 Coordinator 地址。</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">coordinator</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">"192.0.2.10:31511"</span>
+<span class="w">    </span><span class="nt">coordinatorAddress</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;192.0.2.10:31511&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="spill">
-<span id="spill相关配置"></span><h3>Spill相关配置<a class="headerlink" href="#spill" title="Link to this heading">¶</a></h3>
+<h3>Spill相关配置<a class="headerlink" href="#spill" title="Link to this heading">¶</a></h3>
 <p>单目录配置保留原路径即可。多目录请使用一个逗号分隔的字符串，例如 <code class="docutils literal notranslate"><span class="pre">&quot;/mnt/ssd1,/mnt/ssd2&quot;</span></code>，并确保每个路径都已挂载到 Worker 容器。</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -1034,8 +1034,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>Spill目录为 “/opt/spill/yr_datasystem_spill”，大小为10GB。</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">spill</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">spillDirectory</span><span class="p">:</span><span class="w"> </span><span class="s">"/opt/spill/yr_datasystem_spill"</span>
-<span class="w">    </span><span class="nt">spillSizeLimit</span><span class="p">:</span><span class="w"> </span><span class="s">"10737418240"</span>
+<span class="w">    </span><span class="nt">spillDirectory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/opt/spill/yr_datasystem_spill&quot;</span>
+<span class="w">    </span><span class="nt">spillSizeLimit</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;10737418240&quot;</span>
 <span class="w">    </span><span class="nt">spillThreadNum</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span>
 <span class="w">    </span><span class="nt">spillIoMode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">buffered</span>
 <span class="w">    </span><span class="nt">spillFileMaxSizeMb</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">200</span>
@@ -1048,8 +1048,8 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>Spill目录为 “/opt/spill/yr_datasystem_spill”，需要使用宿主机的SSD盘提升Spill性能（宿主机的SSD路径假设为：“/data/ssd”），大小同样为10GB。这种场景下需要配合<a class="reference internal" href="#id14">挂载路径相关配置</a>一起使用。</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">spill</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">spillDirectory</span><span class="p">:</span><span class="w"> </span><span class="s">"/opt/spill/yr_datasystem_spill"</span>
-<span class="w">    </span><span class="nt">spillSizeLimit</span><span class="p">:</span><span class="w"> </span><span class="s">"10737418240"</span>
+<span class="w">    </span><span class="nt">spillDirectory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/opt/spill/yr_datasystem_spill&quot;</span>
+<span class="w">    </span><span class="nt">spillSizeLimit</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;10737418240&quot;</span>
 <span class="w">    </span><span class="nt">spillThreadNum</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8</span>
 <span class="w">    </span><span class="nt">spillIoMode</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">direct_io_uring</span>
 <span class="w">    </span><span class="nt">spillFileMaxSizeMb</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">200</span>
@@ -1058,16 +1058,16 @@ document.addEventListener('DOMContentLoaded', function() {
 
 <span class="nt">mount</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 宿主机挂载目录，该场景下即为宿主机的SSD路径</span>
-<span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/data/ssd/yr_datasystem_spill"</span>
+<span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/data/ssd/yr_datasystem_spill&quot;</span>
 <span class="w">  </span><span class="c1"># 容器内挂载目录，需要和 `spillDirectory` 保持一致</span>
-<span class="w">  </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/opt/spill/yr_datasystem_spill"</span>
+<span class="w">  </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/opt/spill/yr_datasystem_spill&quot;</span>
 </pre></div>
 </div>
 </li>
 </ul>
 </section>
 <section id="memory-rebalance">
-<span id="memory-rebalance相关配置"></span><h3>Memory Rebalance相关配置<a class="headerlink" href="#memory-rebalance" title="Link to this heading">¶</a></h3>
+<h3>Memory Rebalance相关配置<a class="headerlink" href="#memory-rebalance" title="Link to this heading">¶</a></h3>
 <p>Memory Rebalance 用于在 worker 之间均衡 Object/KV 缓存使用的共享内存。开启后，master 根据各 worker 上报的资源使用情况，选择内存使用率较高的 worker 作为 source，选择内存使用率较低且仍有可用共享内存的 worker 作为 target，并向 source worker 下发对象迁移任务，从而降低单个 worker 的共享内存压力。</p>
 <p>该能力默认关闭。当集群中没有满足迁移条件的 target worker 时，Memory Rebalance 不会产生迁移任务，worker 会继续按照既有驱逐、Spill 和二级缓存策略处理内存压力。因此，Memory Rebalance 适合用于多 worker 集群内存使用不均衡的场景，但不能替代 Spill 或二级缓存可靠性配置。</p>
 <div class="table-wrapper colwidths-auto docutils container">
@@ -1117,7 +1117,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div></blockquote>
 </section>
 <section id="id7">
-<span id="日志与可观测相关配置"></span><h3>日志与可观测相关配置<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>日志与可观测相关配置<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1226,7 +1226,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div></blockquote>
 <p><strong>样例</strong>：</p>
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
-<span class="w">  </span><span class="c1"># 配置日志路径为 '/home/sn/datasystem/openeuler_datasystem/logs'，日志前缀名为 'openeuler_datasystem'</span>
+<span class="w">  </span><span class="c1"># 配置日志路径为 &#39;/home/sn/datasystem/openeuler_datasystem/logs&#39;，日志前缀名为 &#39;openeuler_datasystem&#39;</span>
 <span class="w">  </span><span class="nt">log</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">logDir</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/home/sn/datasystem/openeuler_datasystem/logs</span>
 <span class="w">    </span><span class="nt">logAsyncQueueSize</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">65536</span>
@@ -1237,13 +1237,13 @@ document.addEventListener('DOMContentLoaded', function() {
 <span class="w">    </span><span class="nt">logBufSecs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10</span>
 <span class="w">    </span><span class="c1"># 默认关闭日志压缩功能，可设置为 true 将历史日志压缩成gzip格式节约磁盘空间</span>
 <span class="w">    </span><span class="nt">logCompress</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-<span class="w">    </span><span class="c1"># 日志前缀名，配置为 'openeuler_datasystem'</span>
-<span class="w">    </span><span class="nt">logFilename</span><span class="p">:</span><span class="w"> </span><span class="s">"openeuler_datasystem"</span>
+<span class="w">    </span><span class="c1"># 日志前缀名，配置为 &#39;openeuler_datasystem&#39;</span>
+<span class="w">    </span><span class="nt">logFilename</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;openeuler_datasystem&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="id8">
-<span id="二级缓存相关配置"></span><h3>二级缓存相关配置<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>二级缓存相关配置<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1410,7 +1410,7 @@ SFS</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id9">
-<span id="元数据相关配置"></span><h3>元数据相关配置<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
+<h3>元数据相关配置<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1446,7 +1446,7 @@ SFS</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id10">
-<span id="可靠性相关配置"></span><h3>可靠性相关配置<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h3>可靠性相关配置<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1507,7 +1507,7 @@ SFS</label><div class="sd-tab-content docutils">
 死亡节点写保护、隔离和被动缩容始终启用，不再提供关闭开关。</p>
 </section>
 <section id="id11">
-<span id="优雅退出相关配置"></span><h3>优雅退出相关配置<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
+<h3>优雅退出相关配置<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1538,7 +1538,7 @@ SFS</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id12">
-<span id="性能相关配置"></span><h3>性能相关配置<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
+<h3>性能相关配置<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1638,7 +1638,7 @@ SFS</label><div class="sd-tab-content docutils">
 不会中止 Client 初始化。</p>
 </section>
 <section id="ak-sk">
-<span id="aksk相关配置"></span><h3>AK/SK相关配置<a class="headerlink" href="#ak-sk" title="Link to this heading">¶</a></h3>
+<h3>AK/SK相关配置<a class="headerlink" href="#ak-sk" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1684,7 +1684,7 @@ SFS</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id13">
-<span id="kubernetes亲和性相关配置"></span><h3>Kubernetes亲和性相关配置<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
+<h3>Kubernetes亲和性相关配置<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1715,7 +1715,7 @@ SFS</label><div class="sd-tab-content docutils">
 </div>
 </section>
 <section id="id14">
-<span id="挂载路径相关配置"></span><h3>挂载路径相关配置<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
+<h3>挂载路径相关配置<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h3>
 <p>挂载路径相关配置一般与<a class="reference internal" href="#spill">Spill相关配置</a>相配合使用。</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -1744,16 +1744,16 @@ SFS</label><div class="sd-tab-content docutils">
 <div class="highlight-yaml notranslate"><div class="highlight"><pre><span></span><span class="nt">global</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">mount</span><span class="p">:</span>
 <span class="w">    </span><span class="c1"># Spill挂载路径1</span>
-<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/data/ssd1/yr_datasystem_spill"</span>
-<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/opt/spill/yr_datasystem_spill1"</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/data/ssd1/yr_datasystem_spill&quot;</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/opt/spill/yr_datasystem_spill1&quot;</span>
 <span class="w">    </span><span class="c1"># Spill挂载路径2</span>
-<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/data/ssd2/yr_datasystem_spill"</span>
-<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">"/opt/spill/yr_datasystem_spill2"</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hostPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/data/ssd2/yr_datasystem_spill&quot;</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;/opt/spill/yr_datasystem_spill2&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="id15">
-<span id="混合部署相关配置"></span><h3>混合部署相关配置<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
+<h3>混合部署相关配置<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1777,52 +1777,52 @@ SFS</label><div class="sd-tab-content docutils">
 <span class="w">  </span><span class="c1"># ...</span>
 <span class="w">  </span><span class="nt">multiSpec</span><span class="p">:</span>
 <span class="w">  </span><span class="c1"># 在亲和性标签为 `mid` 的节点部署第一种规格的Pod</span>
-<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="s">"ds-worker-mid"</span>
-<span class="w">    </span><span class="nt">affinityLabel</span><span class="p">:</span><span class="w"> </span><span class="s">"mid"</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;ds-worker-mid&quot;</span>
+<span class="w">    </span><span class="nt">affinityLabel</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;mid&quot;</span>
 <span class="w">    </span><span class="nt">resources</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">limits</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"3"</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"4Gi"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;3&quot;</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;4Gi&quot;</span>
 <span class="w">      </span><span class="nt">requests</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"3"</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"4Gi"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;3&quot;</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;4Gi&quot;</span>
 <span class="w">    </span><span class="nt">workerResources</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">sharedMemory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1024</span>
 <span class="w">  </span><span class="c1"># 在亲和性标签为 `small` 的节点部署第二种规格的Pod</span>
-<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="s">"ds-worker-small"</span>
-<span class="w">    </span><span class="nt">affinityLabel</span><span class="p">:</span><span class="w"> </span><span class="s">"small"</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;ds-worker-small&quot;</span>
+<span class="w">    </span><span class="nt">affinityLabel</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;small&quot;</span>
 <span class="w">    </span><span class="nt">resources</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">limits</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"2"</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"3Gi"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;2&quot;</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;3Gi&quot;</span>
 <span class="w">      </span><span class="nt">requests</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"1"</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"2Gi"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;1&quot;</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;2Gi&quot;</span>
 <span class="w">    </span><span class="nt">workerResources</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">sharedMemory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1024</span>
 <span class="w">  </span><span class="c1"># 在亲和性标签为 `big` 的节点部署第三种规格的Pod</span>
-<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="s">"ds-worker-big"</span>
-<span class="w">    </span><span class="nt">affinityLabel</span><span class="p">:</span><span class="w"> </span><span class="s">"big"</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;ds-worker-big&quot;</span>
+<span class="w">    </span><span class="nt">affinityLabel</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;big&quot;</span>
 <span class="w">    </span><span class="nt">resources</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">limits</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"5"</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"6Gi"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;5&quot;</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;6Gi&quot;</span>
 <span class="w">      </span><span class="nt">requests</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">"4"</span>
-<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">"5Gi"</span>
+<span class="w">        </span><span class="nt">cpu</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;4&quot;</span>
+<span class="w">        </span><span class="nt">memory</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;5Gi&quot;</span>
 <span class="w">    </span><span class="nt">workerResources</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">sharedMemory</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2048</span>
 </pre></div>
 </div>
 </section>
 <section id="id16">
-<span id="kubernetes精细化控制配置"></span><h3>Kubernetes精细化控制配置<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<h3>Kubernetes精细化控制配置<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
 </section>
 </section>
 <section id="id17">
-<span id="约束"></span><h2>约束<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
+<h2>约束<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h2>
 <section id="id18">
-<span id="共享内存生命周期相关约束"></span><h3>共享内存生命周期相关约束<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
+<h3>共享内存生命周期相关约束<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
 <p>在 Kubernetes 部署场景下，Client 与 Worker 之间通过共享内存进行本地零拷贝访问时，需要额外关注共享内存生命周期对 Pod 内存计量的影响。</p>
 <p>当 Client 仍持有某段共享内存的本地映射时，即使对应的旧 Worker 进程已经退出，这段共享内存也不会被内核立即回收。如果此时马上重启 Worker，新 Worker 在启动阶段会重新申请配置的共享内存；对于开启 UB 或开启共享内存大页的场景，这部分共享内存会在部署 Worker 时被实际申请。此时，旧 Worker 遗留但尚未释放的共享内存与新 Worker 新申请的共享内存会同时计入 Pod 内存使用量，可能导致 Pod 触发 OOM，进而使新 Worker 被 Kubernetes 杀死。</p>
 <p>该约束在以下场景中更容易触发：</p>

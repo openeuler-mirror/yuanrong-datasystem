@@ -565,10 +565,10 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="bazel">
-<span id="基于-bazel-自定义编译"></span><h1>基于 Bazel 自定义编译<a class="headerlink" href="#bazel" title="Link to this heading">¶</a></h1>
+<h1>基于 Bazel 自定义编译<a class="headerlink" href="#bazel" title="Link to this heading">¶</a></h1>
 <p>DataSystem 支持通过 <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">build.sh</span></code> 一键 Bazel 编译，也支持直接使用 <code class="docutils literal notranslate"><span class="pre">bazel</span> <span class="pre">build</span></code> 命令进行精细控制。</p>
 <section id="id1">
-<span id="一环境依赖"></span><h2>一、环境依赖<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>一、环境依赖<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <section id="openeuler-os">
 <h3>OpenEuler OS<a class="headerlink" href="#openeuler-os" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>yum<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>autoconf<span class="w"> </span>automake<span class="w"> </span>libtool<span class="w"> </span>m4
@@ -576,11 +576,11 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id2">
-<span id="安装-bazel"></span><h3>安装 Bazel<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
+<h3>安装 Bazel<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h3>
 <p>参考 <a class="reference external" href="https://bazel.build/install">Bazel 官方文档</a> 安装 Bazel 6.5 或 7.x 版本（推荐 7.4 及以上版本）。</p>
 </section>
 <section id="sanitizer">
-<span id="sanitizer-运行时可选"></span><h3>Sanitizer 运行时（可选）<a class="headerlink" href="#sanitizer" title="Link to this heading">¶</a></h3>
+<h3>Sanitizer 运行时（可选）<a class="headerlink" href="#sanitizer" title="Link to this heading">¶</a></h3>
 <p>使用 <code class="docutils literal notranslate"><span class="pre">-S</span> <span class="pre">address</span></code> 或 <code class="docutils literal notranslate"><span class="pre">-S</span> <span class="pre">thread</span></code> 时，编译和测试环境需要提供 GCC sanitizer 运行时库。OpenEuler 可通过以下命令安装：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>yum<span class="w"> </span>install<span class="w"> </span>-y<span class="w"> </span>libasan<span class="w"> </span>libtsan
 </pre></div>
@@ -588,14 +588,14 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="build-sh">
-<span id="二通过-buildsh-编译推荐"></span><h2>二、通过 build.sh 编译（推荐）<a class="headerlink" href="#build-sh" title="Link to this heading">¶</a></h2>
+<h2>二、通过 build.sh 编译（推荐）<a class="headerlink" href="#build-sh" title="Link to this heading">¶</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">build.sh</span></code> 已支持 Bazel 构建系统，通过 <code class="docutils literal notranslate"><span class="pre">-b</span> <span class="pre">bazel</span></code> 参数切换。编译产物输出到 <code class="docutils literal notranslate"><span class="pre">output/</span></code> 目录，与 CMake 编译结构对齐。</p>
 <p>首次构建 Python 主包前，在仓库根目录运行 <code class="docutils literal notranslate"><span class="pre">python3</span> <span class="pre">-m</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">-r</span> <span class="pre">scripts/requirements-wheel.txt</span></code>。
 <code class="docutils literal notranslate"><span class="pre">bash</span> <span class="pre">build.sh</span> <span class="pre">-b</span> <span class="pre">bazel</span></code> 会自动修复并校验主 wheel，最终文件位于 <code class="docutils literal notranslate"><span class="pre">output/</span></code>。
 直接运行 <code class="docutils literal notranslate"><span class="pre">bazel</span> <span class="pre">build</span> <span class="pre">//bazel:datasystem_wheel</span></code> 得到的是 Bazel 中间产物。发布请使用 <code class="docutils literal notranslate"><span class="pre">build.sh</span></code> 的输出。
 外部运行库和验证方式见 <a class="reference internal" href="cmake_build.html#id6"><span class="std std-ref">Python 打包说明</span></a>。</p>
 <section id="id3">
-<span id="基础用法"></span><h3>基础用法<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>基础用法<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release 编译（默认）</span>
 bash<span class="w"> </span>build.sh<span class="w"> </span>-b<span class="w"> </span>bazel
 
@@ -618,7 +618,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>--config<span class="o
 <code class="docutils literal notranslate"><span class="pre">--define=enable_stream_cache=true</span></code>。OFF 不交付 Stream 头文件和 Python 接口。</p>
 </section>
 <section id="id4">
-<span id="编译产物"></span><h3>编译产物<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>编译产物<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>编译完成后 <code class="docutils literal notranslate"><span class="pre">output/</span></code> 目录结构：</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>output/
 ├── yr-datasystem-v0.7.7.tar.gz           # 部署包
@@ -660,7 +660,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>--config<span class="o
 </div>
 </section>
 <section id="id5">
-<span id="常用参数"></span><h3>常用参数<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>常用参数<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -715,7 +715,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>--config<span class="o
 </div>
 </section>
 <section id="id6">
-<span id="使用示例"></span><h3>使用示例<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
+<h3>使用示例<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release 编译 + 生成 wheel</span>
 bash<span class="w"> </span>build.sh<span class="w"> </span>-b<span class="w"> </span>bazel<span class="w"> </span>-r<span class="w"> </span>-j<span class="w"> </span><span class="m">8</span><span class="w"> </span>-P<span class="w"> </span>on
 
@@ -746,7 +746,7 @@ bash<span class="w"> </span>build.sh<span class="w"> </span>-b<span class="w"> <
 </div>
 </section>
 <section id="id7">
-<span id="sanitizer-模式"></span><h3>Sanitizer 模式<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
+<h3>Sanitizer 模式<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h3>
 <p>Bazel 模式复用 CMake 的 <code class="docutils literal notranslate"><span class="pre">-S</span></code> 参数：<code class="docutils literal notranslate"><span class="pre">address</span></code> 对应 ASan，<code class="docutils literal notranslate"><span class="pre">thread</span></code> 对应 TSan，<code class="docutils literal notranslate"><span class="pre">undefined</span></code> 对应 UBSan，
 <code class="docutils literal notranslate"><span class="pre">address_undefined</span></code> 同时开启 ASan + UBSan（对应 <code class="docutils literal notranslate"><span class="pre">.bazelrc</span></code> 的 <code class="docutils literal notranslate"><span class="pre">build:asan_ubsan</span></code>）。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># ASan level0 验证</span>
@@ -775,7 +775,7 @@ ASan 的运行时约束（ASLR、shadow memory、leak detection），是 binding
 <p>TSan 对线程调度更敏感，建议只给已确认稳定的测试添加 <code class="docutils literal notranslate"><span class="pre">tsan</span></code> 标签。</p>
 </section>
 <section id="id8">
-<span id="参数兼容性说明"></span><h3>参数兼容性说明<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
+<h3>参数兼容性说明<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h3>
 <p>以下参数在 Bazel 模式下不支持或自动忽略：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -815,10 +815,10 @@ Worker 进程分配，但不包含 profiling 能力。</p>
 </section>
 </section>
 <section id="bazel-build">
-<span id="三bazel-build-高级用法"></span><h2>三、bazel build 高级用法<a class="headerlink" href="#bazel-build" title="Link to this heading">¶</a></h2>
+<h2>三、bazel build 高级用法<a class="headerlink" href="#bazel-build" title="Link to this heading">¶</a></h2>
 <p>直接使用 <code class="docutils literal notranslate"><span class="pre">bazel</span> <span class="pre">build</span></code> 命令可以对编译目标进行精细控制。</p>
 <section id="id9">
-<span id="常用构建目标"></span><h3>常用构建目标<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
+<h3>常用构建目标<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 构建 SDK 包（头文件 + libdatasystem.so + cmake config）</span>
 bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_sdk<span class="w"> </span>--config<span class="o">=</span>release
 
@@ -840,9 +840,9 @@ bazel<span class="w"> </span>build<span class="w"> </span>//src/datasystem/commo
 </div>
 </section>
 <section id="id10">
-<span id="编译配置选项"></span><h3>编译配置选项<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
+<h3>编译配置选项<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h3>
 <section id="id11">
-<span id="构建类型"></span><h4>构建类型<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
+<h4>构建类型<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release 版本（-O2 优化，strip 符号）</span>
 bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_sdk<span class="w"> </span>--config<span class="o">=</span>release
 
@@ -852,7 +852,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_sdk
 </div>
 </section>
 <section id="id12">
-<span id="功能开关"></span><h4>功能开关<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h4>
+<h4>功能开关<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 开启 URMA 支持</span>
 bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_sdk<span class="w"> </span>--config<span class="o">=</span>urma<span class="w"> </span>--config<span class="o">=</span>release
 
@@ -871,7 +871,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>//...<span class="w"> 
 </div>
 </section>
 <section id="id13">
-<span id="sanitizer内存线程错误检测"></span><h4>Sanitizer（内存/线程错误检测）<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
+<h4>Sanitizer（内存/线程错误检测）<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Address Sanitizer（内存越界、泄漏）</span>
 bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_sdk<span class="w"> </span>--config<span class="o">=</span>asan
 
@@ -887,13 +887,13 @@ bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_sdk
 </div>
 </section>
 <section id="id14">
-<span id="覆盖率"></span><h4>覆盖率<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h4>
+<h4>覆盖率<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bazel<span class="w"> </span>build<span class="w"> </span>//...<span class="w"> </span>--config<span class="o">=</span>coverage<span class="w"> </span>--config<span class="o">=</span>release
 </pre></div>
 </div>
 </section>
 <section id="python">
-<span id="指定-python-版本"></span><h4>指定 Python 版本<a class="headerlink" href="#python" title="Link to this heading">¶</a></h4>
+<h4>指定 Python 版本<a class="headerlink" href="#python" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_wheel<span class="w"> </span>--config<span class="o">=</span>py39<span class="w"> </span>--config<span class="o">=</span>release
 bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_wheel<span class="w"> </span>--config<span class="o">=</span>py310<span class="w"> </span>--config<span class="o">=</span>release
 bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_wheel<span class="w"> </span>--config<span class="o">=</span>py311<span class="w"> </span>--config<span class="o">=</span>release
@@ -906,7 +906,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_whe
 </div></blockquote>
 </section>
 <section id="glibc">
-<span id="指定-glibc-版本"></span><h4>指定 glibc 版本<a class="headerlink" href="#glibc" title="Link to this heading">¶</a></h4>
+<h4>指定 glibc 版本<a class="headerlink" href="#glibc" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_wheel<span class="w"> </span>--define<span class="w"> </span><span class="nv">glibc_version</span><span class="o">=</span><span class="m">2</span>.34<span class="w"> </span>--config<span class="o">=</span>release
 </pre></div>
 </div>
@@ -915,7 +915,7 @@ bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_whe
 </div></blockquote>
 </section>
 <section id="id15">
-<span id="运行测试"></span><h4>运行测试<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h4>
+<h4>运行测试<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 运行所有测试</span>
 bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span>//...<span class="w"> </span>--config<span class="o">=</span><span class="nb">test</span><span class="w"> </span>--config<span class="o">=</span>release<span class="w"> </span>--jobs<span class="o">=</span><span class="m">8</span>
 
@@ -929,7 +929,7 @@ bazel<span class="w"> </span><span class="nb">test</span><span class="w"> </span
 </section>
 </section>
 <section id="id16">
-<span id="配置选项完整参考"></span><h3>配置选项完整参考<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<h3>配置选项完整参考<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1060,7 +1060,7 @@ fiber 栈，不会 SEGV。并发安全验证在 x86_64 TSAN 上做，或依赖�
 </div></blockquote>
 </section>
 <section id="id17">
-<span id="组合示例"></span><h3>组合示例<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
+<h3>组合示例<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release + URMA + 测试</span>
 bazel<span class="w"> </span>build<span class="w"> </span>//...<span class="w"> </span>--config<span class="o">=</span>release<span class="w"> </span>--config<span class="o">=</span>urma<span class="w"> </span>--config<span class="o">=</span><span class="nb">test</span><span class="w"> </span>-j<span class="w"> </span><span class="m">16</span>
 
@@ -1077,9 +1077,9 @@ bazel<span class="w"> </span>build<span class="w"> </span>//bazel:datasystem_whe
 </section>
 </section>
 <section id="client">
-<span id="四源码编译安装client"></span><h2>四、源码编译安装Client<a class="headerlink" href="#client" title="Link to this heading">¶</a></h2>
+<h2>四、源码编译安装Client<a class="headerlink" href="#client" title="Link to this heading">¶</a></h2>
 <section id="bazelrc">
-<span id="1-bazelrc-默认选项"></span><h3>1. bazelrc 默认选项<a class="headerlink" href="#bazelrc" title="Link to this heading">¶</a></h3>
+<h3>1. bazelrc 默认选项<a class="headerlink" href="#bazelrc" title="Link to this heading">¶</a></h3>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>common --enable_bzlmod=false   # 关闭 bzlmod
 build --cxxopt=-std=c++17    # 使用 c++17编译
 # 关闭 RDMA 支持
@@ -1102,36 +1102,36 @@ build:tsan --linkopt=-fsanitize=thread
 </div>
 </section>
 <section id="workspace">
-<span id="2-workspace-配置"></span><h3>2. WORKSPACE 配置<a class="headerlink" href="#workspace" title="Link to this heading">¶</a></h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">load</span><span class="p">(</span><span class="s2">"@yuanrong-datasystem//bazel:ds_deps.bzl"</span><span class="p">,</span> <span class="s2">"ds_deps"</span><span class="p">)</span>
+<h3>2. WORKSPACE 配置<a class="headerlink" href="#workspace" title="Link to this heading">¶</a></h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">load</span><span class="p">(</span><span class="s2">&quot;@yuanrong-datasystem//bazel:ds_deps.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;ds_deps&quot;</span><span class="p">)</span>
 
 <span class="n">ds_deps</span><span class="p">()</span>    <span class="c1"># 加载 datasystem 默认依赖</span>
 
-<span class="n">load</span><span class="p">(</span><span class="s2">"@rules_python//python:repositories.bzl"</span><span class="p">,</span> <span class="s2">"py_repositories"</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@rules_python//python:repositories.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;py_repositories&quot;</span><span class="p">)</span>
 
 <span class="n">py_repositories</span><span class="p">()</span>
 </pre></div>
 </div>
 </section>
 <section id="build-client">
-<span id="3-build-添加-client-依赖关系"></span><h3>3. BUILD 添加 client 依赖关系<a class="headerlink" href="#build-client" title="Link to this heading">¶</a></h3>
+<h3>3. BUILD 添加 client 依赖关系<a class="headerlink" href="#build-client" title="Link to this heading">¶</a></h3>
 <p>依赖关系添加：<code class="docutils literal notranslate"><span class="pre">&#64;yuanrong-datasystem//src/datasystem/client:datasystem</span></code></p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">cc_binary</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"datasystem_example"</span><span class="p">,</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;datasystem_example&quot;</span><span class="p">,</span>
     <span class="n">srcs</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"datasystem_example.cpp"</span><span class="p">,</span>
+        <span class="s2">&quot;datasystem_example.cpp&quot;</span><span class="p">,</span>
     <span class="p">],</span>
     <span class="n">deps</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"@yuanrong-datasystem//src/datasystem/client:datasystem"</span><span class="p">,</span>
+        <span class="s2">&quot;@yuanrong-datasystem//src/datasystem/client:datasystem&quot;</span><span class="p">,</span>
     <span class="p">],</span>
 <span class="p">)</span>
 </pre></div>
 </div>
 </section>
 <section id="c">
-<span id="4-c-代码"></span><h3>4. C++ 代码<a class="headerlink" href="#c" title="Link to this heading">¶</a></h3>
+<h3>4. C++ 代码<a class="headerlink" href="#c" title="Link to this heading">¶</a></h3>
 <p>添加 datasystem 头文件，使用接口：</p>
-<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/kv_client.h"</span>
+<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/kv_client.h&quot;</span>
 
 <span class="k">using</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">KVClient</span><span class="p">;</span>
 </pre></div>
@@ -1139,9 +1139,9 @@ build:tsan --linkopt=-fsanitize=thread
 </section>
 </section>
 <section id="data-worker">
-<span id="五源码编译安装data-worker"></span><h2>五、源码编译安装Data Worker<a class="headerlink" href="#data-worker" title="Link to this heading">¶</a></h2>
+<h2>五、源码编译安装Data Worker<a class="headerlink" href="#data-worker" title="Link to this heading">¶</a></h2>
 <section id="id18">
-<span id="1-bazelrc-默认选项-1"></span><h3>1. bazelrc 默认选项<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
+<h3>1. bazelrc 默认选项<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h3>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>common --enable_bzlmod=false   # 关闭 bzlmod
 build --cxxopt=-std=c++17    # 使用 c++17编译
 # 关闭 RDMA 支持
@@ -1154,44 +1154,44 @@ build:urma --copt=-DURMA_OVER_UB
 </div>
 </section>
 <section id="id19">
-<span id="2-workspace-配置-1"></span><h3>2. WORKSPACE 配置<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">workspace</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">"my_worker_project"</span><span class="p">)</span>
+<h3>2. WORKSPACE 配置<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">workspace</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;my_worker_project&quot;</span><span class="p">)</span>
 
 <span class="n">local_repository</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"yuanrong-datasystem"</span><span class="p">,</span>
-    <span class="n">path</span> <span class="o">=</span> <span class="s2">"/path/to/yuanrong-datasystem"</span><span class="p">,</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;yuanrong-datasystem&quot;</span><span class="p">,</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="s2">&quot;/path/to/yuanrong-datasystem&quot;</span><span class="p">,</span>
 <span class="p">)</span>
 
-<span class="n">load</span><span class="p">(</span><span class="s2">"@yuanrong-datasystem//bazel:ds_deps.bzl"</span><span class="p">,</span> <span class="s2">"ds_deps"</span><span class="p">)</span>
-<span class="n">load</span><span class="p">(</span><span class="s2">"@yuanrong-datasystem//bazel:ascend_configure.bzl"</span><span class="p">,</span> <span class="s2">"ascend_configure"</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@yuanrong-datasystem//bazel:ds_deps.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;ds_deps&quot;</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@yuanrong-datasystem//bazel:ascend_configure.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;ascend_configure&quot;</span><span class="p">)</span>
 
 <span class="n">ds_deps</span><span class="p">()</span>
-<span class="n">ascend_configure</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">"local_ascend"</span><span class="p">)</span>
+<span class="n">ascend_configure</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;local_ascend&quot;</span><span class="p">)</span>
 
-<span class="n">load</span><span class="p">(</span><span class="s2">"@rules_python//python:repositories.bzl"</span><span class="p">,</span> <span class="s2">"py_repositories"</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@rules_python//python:repositories.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;py_repositories&quot;</span><span class="p">)</span>
 <span class="n">py_repositories</span><span class="p">()</span>
 </pre></div>
 </div>
 </section>
 <section id="build-data-worker">
-<span id="3-build-添加data-worker依赖关系"></span><h3>3. BUILD 添加Data Worker依赖关系<a class="headerlink" href="#build-data-worker" title="Link to this heading">¶</a></h3>
+<h3>3. BUILD 添加Data Worker依赖关系<a class="headerlink" href="#build-data-worker" title="Link to this heading">¶</a></h3>
 <p>依赖关系添加：<code class="docutils literal notranslate"><span class="pre">&#64;yuanrong-datasystem//src/datasystem/worker:worker_main</span></code></p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">cc_binary</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"my_worker"</span><span class="p">,</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;my_worker&quot;</span><span class="p">,</span>
     <span class="n">srcs</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"my_main.cpp"</span><span class="p">,</span>
+        <span class="s2">&quot;my_main.cpp&quot;</span><span class="p">,</span>
     <span class="p">],</span>
     <span class="n">deps</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"@yuanrong-datasystem//src/datasystem/worker:worker_main"</span><span class="p">,</span>
+        <span class="s2">&quot;@yuanrong-datasystem//src/datasystem/worker:worker_main&quot;</span><span class="p">,</span>
     <span class="p">],</span>
 <span class="p">)</span>
 </pre></div>
 </div>
 </section>
 <section id="id20">
-<span id="4-c-代码-1"></span><h3>4. C++ 代码<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
-<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/data_worker.h"</span>
-<span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/utils/coordinator_discovery.h"</span>
+<h3>4. C++ 代码<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h3>
+<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/data_worker.h&quot;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/utils/coordinator_discovery.h&quot;</span>
 
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span>
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;memory&gt;</span>
@@ -1202,22 +1202,22 @@ build:urma --copt=-DURMA_OVER_UB
 <span class="k">public</span><span class="o">:</span>
 <span class="w">    </span><span class="n">datasystem</span><span class="o">::</span><span class="n">Status</span><span class="w"> </span><span class="n">GetCoordinators</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="w"> </span><span class="o">&amp;</span><span class="n">addresses</span><span class="p">)</span><span class="w"> </span><span class="k">override</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">        </span><span class="n">addresses</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="s">"coordinator.example.com:31501"</span><span class="w"> </span><span class="p">};</span>
+<span class="w">        </span><span class="n">addresses</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="s">&quot;coordinator.example.com:31501&quot;</span><span class="w"> </span><span class="p">};</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">Status</span><span class="o">::</span><span class="n">OK</span><span class="p">();</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="p">};</span>
 
 <span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">datasystem</span><span class="o">::</span><span class="n">DataWorkerOptions</span><span class="w"> </span><span class="n">options</span><span class="p">;</span>
-<span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">configFilePath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"/path/to/worker_config.json"</span><span class="p">;</span>
+<span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">configFilePath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;/path/to/worker_config.json&quot;</span><span class="p">;</span>
 <span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">coordinatorDiscovery</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">make_shared</span><span class="o">&lt;</span><span class="n">UserCoordinatorDiscovery</span><span class="o">&gt;</span><span class="p">();</span>
 
 <span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">DataWorker</span><span class="o">::</span><span class="n">GetInstance</span><span class="p">()</span><span class="o">-&gt;</span><span class="n">InitAndRun</span><span class="p">(</span><span class="n">options</span><span class="p">);</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">status</span><span class="p">.</span><span class="n">IsError</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Worker InitAndRun failed: %s</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Worker InitAndRun failed: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
-<span class="w">    </span><span class="n">printf</span><span class="p">(</span><span class="s">"Worker exited normally</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">    </span><span class="n">printf</span><span class="p">(</span><span class="s">&quot;Worker exited normally</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
 <span class="p">}</span>
 </pre></div>
@@ -1227,7 +1227,7 @@ build:urma --copt=-DURMA_OVER_UB
 Coordinator。<code class="docutils literal notranslate"><span class="pre">onStart</span></code>和<code class="docutils literal notranslate"><span class="pre">onStop</span></code>为可选回调，但必须同时配置或同时留空。</p>
 </section>
 <section id="id21">
-<span id="5-编译命令"></span><h3>5. 编译命令<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h3>
+<h3>5. 编译命令<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bazel<span class="w"> </span>build<span class="w"> </span>//:my_worker
 </pre></div>
 </div>
@@ -1235,9 +1235,9 @@ Coordinator。<code class="docutils literal notranslate"><span class="pre">onSta
 </section>
 </section>
 <section id="coordinator">
-<span id="六源码编译安装-coordinator"></span><h2>六、源码编译安装 Coordinator<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h2>
+<h2>六、源码编译安装 Coordinator<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h2>
 <section id="id22">
-<span id="1-bazelrc-默认选项-2"></span><h3>1. bazelrc 默认选项<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
+<h3>1. bazelrc 默认选项<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h3>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>common --enable_bzlmod=false   # 关闭 bzlmod
 build --cxxopt=-std=c++17    # 使用 c++17编译
 # 关闭 RDMA 支持
@@ -1250,52 +1250,52 @@ build:urma --copt=-DURMA_OVER_UB
 </div>
 </section>
 <section id="id23">
-<span id="2-workspace-配置-2"></span><h3>2. WORKSPACE 配置<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">workspace</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">"my_coordinator_project"</span><span class="p">)</span>
+<h3>2. WORKSPACE 配置<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h3>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">workspace</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;my_coordinator_project&quot;</span><span class="p">)</span>
 
 <span class="n">local_repository</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"yuanrong-datasystem"</span><span class="p">,</span>
-    <span class="n">path</span> <span class="o">=</span> <span class="s2">"/path/to/yuanrong-datasystem"</span><span class="p">,</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;yuanrong-datasystem&quot;</span><span class="p">,</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="s2">&quot;/path/to/yuanrong-datasystem&quot;</span><span class="p">,</span>
 <span class="p">)</span>
 
-<span class="n">load</span><span class="p">(</span><span class="s2">"@yuanrong-datasystem//bazel:ds_deps.bzl"</span><span class="p">,</span> <span class="s2">"ds_deps"</span><span class="p">)</span>
-<span class="n">load</span><span class="p">(</span><span class="s2">"@yuanrong-datasystem//bazel:ascend_configure.bzl"</span><span class="p">,</span> <span class="s2">"ascend_configure"</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@yuanrong-datasystem//bazel:ds_deps.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;ds_deps&quot;</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@yuanrong-datasystem//bazel:ascend_configure.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;ascend_configure&quot;</span><span class="p">)</span>
 
 <span class="n">ds_deps</span><span class="p">()</span>
-<span class="n">ascend_configure</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">"local_ascend"</span><span class="p">)</span>
+<span class="n">ascend_configure</span><span class="p">(</span><span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;local_ascend&quot;</span><span class="p">)</span>
 
-<span class="n">load</span><span class="p">(</span><span class="s2">"@rules_python//python:repositories.bzl"</span><span class="p">,</span> <span class="s2">"py_repositories"</span><span class="p">)</span>
+<span class="n">load</span><span class="p">(</span><span class="s2">&quot;@rules_python//python:repositories.bzl&quot;</span><span class="p">,</span> <span class="s2">&quot;py_repositories&quot;</span><span class="p">)</span>
 <span class="n">py_repositories</span><span class="p">()</span>
 </pre></div>
 </div>
 </section>
 <section id="build-coordinator">
-<span id="3-build-添加-coordinator-依赖关系"></span><h3>3. BUILD 添加 Coordinator 依赖关系<a class="headerlink" href="#build-coordinator" title="Link to this heading">¶</a></h3>
+<h3>3. BUILD 添加 Coordinator 依赖关系<a class="headerlink" href="#build-coordinator" title="Link to this heading">¶</a></h3>
 <p>依赖关系添加：<code class="docutils literal notranslate"><span class="pre">&#64;yuanrong-datasystem//src/datasystem/coordinator:coordinator_server</span></code></p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">cc_binary</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"my_coordinator"</span><span class="p">,</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;my_coordinator&quot;</span><span class="p">,</span>
     <span class="n">srcs</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"my_main.cpp"</span><span class="p">,</span>
+        <span class="s2">&quot;my_main.cpp&quot;</span><span class="p">,</span>
     <span class="p">],</span>
     <span class="n">deps</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="s2">"@yuanrong-datasystem//src/datasystem/coordinator:coordinator_server"</span><span class="p">,</span>
+        <span class="s2">&quot;@yuanrong-datasystem//src/datasystem/coordinator:coordinator_server&quot;</span><span class="p">,</span>
     <span class="p">],</span>
 <span class="p">)</span>
 </pre></div>
 </div>
 </section>
 <section id="id24">
-<span id="4-c-代码-2"></span><h3>4. C++ 代码<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
-<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/coordinator_server.h"</span>
+<h3>4. C++ 代码<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h3>
+<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/coordinator_server.h&quot;</span>
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span>
 
 <span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">(</span><span class="kt">int</span><span class="w"> </span><span class="n">argc</span><span class="p">,</span><span class="w"> </span><span class="kt">char</span><span class="w"> </span><span class="o">**</span><span class="n">argv</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">CoordinatorServer</span><span class="o">::</span><span class="n">GetInstance</span><span class="p">()</span><span class="o">-&gt;</span><span class="n">InitAndRun</span><span class="p">();</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">status</span><span class="p">.</span><span class="n">IsError</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Coordinator InitAndRun failed: %s</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Coordinator InitAndRun failed: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
-<span class="w">    </span><span class="n">printf</span><span class="p">(</span><span class="s">"Coordinator exited normally</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">    </span><span class="n">printf</span><span class="p">(</span><span class="s">&quot;Coordinator exited normally</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
 <span class="p">}</span>
 </pre></div>
@@ -1303,9 +1303,9 @@ build:urma --copt=-DURMA_OVER_UB
 <p>上述无参<code class="docutils literal notranslate"><span class="pre">InitAndRun()</span></code>是兼容入口。默认 <code class="docutils literal notranslate"><span class="pre">coordinator_raft_initial_peers</span></code> 为空时按单节点无选主模式启动；如果通过进程 flag 配置了多个静态 peers，则会使用该列表启动 Raft 选主。需要自定义 Discovery、成员注册回调或配置文件解析流程时，应使用下一节的参数化入口。</p>
 </section>
 <section id="id25">
-<span id="5-配置文件启动方式"></span><h3>5. 配置文件启动方式<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h3>
-<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/coordinator_server.h"</span>
-<span class="cp">#include</span><span class="w"> </span><span class="cpf">"datasystem/utils/coordinator_discovery.h"</span>
+<h3>5. 配置文件启动方式<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h3>
+<div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/coordinator_server.h&quot;</span>
+<span class="cp">#include</span><span class="w"> </span><span class="cpf">&quot;datasystem/utils/coordinator_discovery.h&quot;</span>
 
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span>
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;memory&gt;</span>
@@ -1316,23 +1316,23 @@ build:urma --copt=-DURMA_OVER_UB
 <span class="k">public</span><span class="o">:</span>
 <span class="w">    </span><span class="n">datasystem</span><span class="o">::</span><span class="n">Status</span><span class="w"> </span><span class="n">GetCoordinators</span><span class="p">(</span><span class="n">std</span><span class="o">::</span><span class="n">vector</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="w"> </span><span class="o">&amp;</span><span class="n">addresses</span><span class="p">)</span><span class="w"> </span><span class="k">override</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">        </span><span class="n">addresses</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="s">"127.0.0.1:31511"</span><span class="w"> </span><span class="p">};</span>
+<span class="w">        </span><span class="n">addresses</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="s">&quot;127.0.0.1:31511&quot;</span><span class="w"> </span><span class="p">};</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">Status</span><span class="o">::</span><span class="n">OK</span><span class="p">();</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="p">};</span>
 
 <span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">datasystem</span><span class="o">::</span><span class="n">CoordinatorOptions</span><span class="w"> </span><span class="n">options</span><span class="p">;</span>
-<span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">configFilePath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"/path/to/coordinator_config.json"</span><span class="p">;</span>
+<span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">configFilePath</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;/path/to/coordinator_config.json&quot;</span><span class="p">;</span>
 <span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">coordinatorDiscovery</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">make_shared</span><span class="o">&lt;</span><span class="n">UserCoordinatorDiscovery</span><span class="o">&gt;</span><span class="p">();</span>
 <span class="w">    </span><span class="n">options</span><span class="p">.</span><span class="n">expectedMemberCount</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
 
 <span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">CoordinatorServer</span><span class="o">::</span><span class="n">GetInstance</span><span class="p">()</span><span class="o">-&gt;</span><span class="n">InitAndRun</span><span class="p">(</span><span class="n">options</span><span class="p">);</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">status</span><span class="p">.</span><span class="n">IsError</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Coordinator InitAndRun failed: %s</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Coordinator InitAndRun failed: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
-<span class="w">    </span><span class="n">printf</span><span class="p">(</span><span class="s">"Coordinator exited normally</span><span class="se">\n</span><span class="s">"</span><span class="p">);</span>
+<span class="w">    </span><span class="n">printf</span><span class="p">(</span><span class="s">&quot;Coordinator exited normally</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">);</span>
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
 <span class="p">}</span>
 </pre></div>
@@ -1346,7 +1346,7 @@ build:urma --copt=-DURMA_OVER_UB
 有限时间内返回。</p>
 <p>Coordinator 运行后，集成方可从其他线程调用同步配置更新接口：</p>
 <div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="k">auto</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">datasystem</span><span class="o">::</span><span class="n">CoordinatorServer</span><span class="o">::</span><span class="n">GetInstance</span><span class="p">()</span><span class="o">-&gt;</span><span class="n">UpdateConfig</span><span class="p">(</span>
-<span class="w">    </span><span class="sa">R</span><span class="s">"</span><span class="dl">(</span><span class="s">{"diagnostic_sample_rate":"0.5"}</span><span class="dl">)</span><span class="s">"</span><span class="p">);</span>
+<span class="w">    </span><span class="sa">R</span><span class="s">&quot;</span><span class="dl">(</span><span class="s">{&quot;diagnostic_sample_rate&quot;:&quot;0.5&quot;}</span><span class="dl">)</span><span class="s">&quot;</span><span class="p">);</span>
 </pre></div>
 </div>
 <p>输入必须是 JSON object，value 必须是字符串。Coordinator 当前仅支持运行时更新
@@ -1423,7 +1423,7 @@ endpoint、Raft数据目录和选举时序由实例快照隔离。达到<code cl
 与多进程Coordinator选举ST互补。</p>
 </section>
 <section id="id26">
-<span id="6-编译命令"></span><h3>6. 编译命令<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h3>
+<h3>6. 编译命令<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h3>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>bazel<span class="w"> </span>build<span class="w"> </span>//:my_coordinator
 </pre></div>
 </div>
@@ -1431,13 +1431,13 @@ endpoint、Raft数据目录和选举时序由实例快照隔离。达到<code cl
 </section>
 </section>
 <section id="cmake-find-package">
-<span id="七cmake-find_package-集成"></span><h2>七、CMake find_package 集成<a class="headerlink" href="#cmake-find-package" title="Link to this heading">¶</a></h2>
+<h2>七、CMake find_package 集成<a class="headerlink" href="#cmake-find-package" title="Link to this heading">¶</a></h2>
 <p>Bazel 编译的 SDK 同时提供 CMake 配置文件，支持通过 <code class="docutils literal notranslate"><span class="pre">find_package</span></code> 集成：</p>
 <div class="highlight-cmake notranslate"><div class="highlight"><pre><span></span><span class="nb">cmake_minimum_required</span><span class="p">(</span><span class="s">VERSION</span><span class="w"> </span><span class="s">3.14</span><span class="p">)</span>
 <span class="nb">project</span><span class="p">(</span><span class="s">my_project</span><span class="w"> </span><span class="s">LANGUAGES</span><span class="w"> </span><span class="s">CXX</span><span class="p">)</span>
 
 <span class="c"># 指向 Bazel 输出的 cpp/ 目录</span>
-<span class="nb">set</span><span class="p">(</span><span class="s">CMAKE_PREFIX_PATH</span><span class="w"> </span><span class="s2">"/path/to/output/cpp"</span><span class="p">)</span>
+<span class="nb">set</span><span class="p">(</span><span class="s">CMAKE_PREFIX_PATH</span><span class="w"> </span><span class="s2">&quot;/path/to/output/cpp&quot;</span><span class="p">)</span>
 <span class="nb">find_package</span><span class="p">(</span><span class="s">Datasystem</span><span class="w"> </span><span class="s">REQUIRED</span><span class="p">)</span>
 
 <span class="nb">add_executable</span><span class="p">(</span><span class="s">my_app</span><span class="w"> </span><span class="s">main.cpp</span><span class="p">)</span>

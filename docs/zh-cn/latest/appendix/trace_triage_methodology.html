@@ -565,11 +565,11 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="datasystem-trace">
-<span id="datasystem-慢时延与错误-trace-分析方法论"></span><h1>DataSystem 慢时延与错误 Trace 分析方法论<a class="headerlink" href="#datasystem-trace" title="Link to this heading">¶</a></h1>
+<h1>DataSystem 慢时延与错误 Trace 分析方法论<a class="headerlink" href="#datasystem-trace" title="Link to this heading">¶</a></h1>
 <p>本文沉淀一套可自验证、可随主线演进刷新的 trace 分析流程。它适用于给定慢时延或错误日志包后，从时间、worker、访问流程、关键日志字段、breakdown 和聚合分布中定位主要延迟族或错误族。
 本方法是 <code class="docutils literal notranslate"><span class="pre">ds-trace-analysis-pipeline</span></code> 的 Triage 局部模式，不是另一个 skill。统一入口为 <code class="docutils literal notranslate"><span class="pre">python3</span> <span class="pre">scripts/ds_trace_analysis.py</span> <span class="pre">triage</span></code>；读、写和 NUMA 可在已有校验产物上分别执行。</p>
 <section id="id1">
-<span id="目标"></span><h2>目标<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>目标<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>输入可以是目录、普通日志文件、<code class="docutils literal notranslate"><span class="pre">.log.gz</span></code>，或 gzip 包裹的 tar trace 包。输出至少包含：</p>
 <ul class="simple">
 <li><p>时间维度：首尾时间、密集窗口、异常 burst。</p></li>
@@ -582,11 +582,11 @@ document.addEventListener('DOMContentLoaded', function() {
 </ul>
 </section>
 <section id="id2">
-<span id="快速入口"></span><h2>快速入口<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>快速入口<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>先跑脚本生成一个带时间戳的 run 目录：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>run<span class="w"> </span>&lt;trace_dir_or_tar_gz&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--code-ref<span class="w"> </span>&lt;verified-source-ref&gt;<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--case<span class="w"> </span>&lt;case-name&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>&lt;<span class="k">case</span>-name&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--scenario<span class="w"> </span>&lt;scenario&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--out<span class="w"> </span>&lt;local-run-root&gt;
 </pre></div>
@@ -607,14 +607,14 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>也可以显式分阶段执行，便于人工检查中间产物：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">run_dir</span><span class="o">=</span><span class="k">$(</span>python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>parse<span class="w"> </span>&lt;trace_dir_or_tar_gz&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--code-ref<span class="w"> </span>&lt;verified-source-ref&gt;<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--case<span class="w"> </span>&lt;case-name&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--case<span class="w"> </span>&lt;<span class="k">case</span>-name&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--scenario<span class="w"> </span>&lt;scenario&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--out<span class="w"> </span>&lt;local-run-root&gt;<span class="k">)</span>
-python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>aggregate<span class="w"> </span><span class="s2">"</span><span class="nv">$run_dir</span><span class="s2">"</span>
-python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>triage<span class="w"> </span><span class="s2">"</span><span class="nv">$run_dir</span><span class="s2">"</span>
-python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>render-local<span class="w"> </span><span class="s2">"</span><span class="nv">$run_dir</span><span class="s2">"</span>
-python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>render-site<span class="w"> </span><span class="s2">"</span><span class="nv">$run_dir</span><span class="s2">"</span>
-python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>publish-site<span class="w"> </span><span class="s2">"</span><span class="nv">$run_dir</span><span class="s2">"</span><span class="w"> </span>--dry-run
+python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>aggregate<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$run_dir</span><span class="s2">&quot;</span>
+python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>triage<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$run_dir</span><span class="s2">&quot;</span>
+python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>render-local<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$run_dir</span><span class="s2">&quot;</span>
+python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>render-site<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$run_dir</span><span class="s2">&quot;</span>
+python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>publish-site<span class="w"> </span><span class="s2">&quot;</span><span class="nv">$run_dir</span><span class="s2">&quot;</span><span class="w"> </span>--dry-run
 <span class="c1"># 确认 site_publish.md 后，设置 DS_TRACE_TRIAGE_PUBLISH_HOST 和 DS_TRACE_TRIAGE_PUBLISH_ROOT。</span>
 <span class="c1"># 不带 --dry-run 会先做 HTML 大小门禁，再执行 scp、curl HEAD，并校验线上 HTML 关键组件。</span>
 </pre></div>
@@ -637,10 +637,10 @@ python3<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> 
 <p><publish-site> 发布默认拒绝超过 2 MiB 的 <code class="docutils literal notranslate"><span class="pre">report.site.html</span></code>，避免把临时大页面或垃圾页面发布到站点。确有必要发布大报告时，必须先人工确认报告内容和体积来源，再显式传入 <code class="docutils literal notranslate"><span class="pre">--max-site-html-mb</span> <span class="pre">&lt;N&gt;</span></code>。
 真实发布还需要显式设置 <code class="docutils literal notranslate"><span class="pre">DS_TRACE_TRIAGE_PUBLISH_HOST</span></code> 和 <code class="docutils literal notranslate"><span class="pre">DS_TRACE_TRIAGE_PUBLISH_ROOT</span></code>；<code class="docutils literal notranslate"><span class="pre">DS_TRACE_TRIAGE_PUBLISH_BASE_URL</span></code> 未设置时使用公开报告 URL 前缀。页面复制和 HTTP 校验通过只代表 HTML 可访问；完整发布还要在站点 <code class="docutils literal notranslate"><span class="pre">index.html</span></code> 中添加或更新唯一一条 <code class="docutils literal notranslate"><span class="pre">var</span> <span class="pre">P</span></code> 目录项。如果 URL 可访问但目录未注册，应标记为 copied but not catalog-registered。</p>
 <p>日志字段小步演进时，优先通过 parser 扩展点接入：</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">mod</span><span class="o">.</span><span class="n">register_error_pattern</span><span class="p">(</span><span class="s2">"DMA_WAIT_TIMEOUT"</span><span class="p">)</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">mod</span><span class="o">.</span><span class="n">register_error_pattern</span><span class="p">(</span><span class="s2">&quot;DMA_WAIT_TIMEOUT&quot;</span><span class="p">)</span>
 <span class="n">mod</span><span class="o">.</span><span class="n">register_metric_rule</span><span class="p">(</span>
-  <span class="s2">"urma_dma"</span><span class="p">,</span>
-  <span class="sa">r</span><span class="s2">"\[URMA_ELAPSED_DMA\].*?cost\s+([\d.]+)\s*(us|ms)"</span><span class="p">,</span>
+  <span class="s2">&quot;urma_dma&quot;</span><span class="p">,</span>
+  <span class="sa">r</span><span class="s2">&quot;\[URMA_ELAPSED_DMA\].*?cost\s+([\d.]+)\s*(us|ms)&quot;</span><span class="p">,</span>
   <span class="n">unit_group</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
 <span class="p">)</span>
 </pre></div>
@@ -685,7 +685,7 @@ python3<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> 
 <p>包内函数 <code class="docutils literal notranslate"><span class="pre">analyze_inputs</span></code>、<code class="docutils literal notranslate"><span class="pre">parse_stage</span></code>、<code class="docutils literal notranslate"><span class="pre">aggregate_stage</span></code>、<code class="docutils literal notranslate"><span class="pre">triage_stage</span></code> 和 <code class="docutils literal notranslate"><span class="pre">run_pipeline</span></code> 供内部调用；<code class="docutils literal notranslate"><span class="pre">render-local</span></code>、<code class="docutils literal notranslate"><span class="pre">render-site</span></code> 是统一入口的 <code class="docutils literal notranslate"><span class="pre">triage</span></code> 子命令。新增能力落到对应模块，不新增顶层脚本。</p>
 </section>
 <section id="id3">
-<span id="源码基线与历史校准"></span><h2>源码基线与历史校准<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>源码基线与历史校准<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <p>不要复用旧会话中的“latest”结论。每次分析从输入清单、PR 或明确的运行时证据取得并记录源码 ref；
 仅从文件名不能断言部署版本。需要源码因果时，可使用已有共享 CodeGraph 发现符号，
 再在核实的 ref 上用 <code class="docutils literal notranslate"><span class="pre">rg</span></code> 和源码读取确认调用链；无需为报告重建索引。
@@ -706,7 +706,7 @@ CodeGraph 缺失不阻止直接源码复核，但日志现象本身不足以证�
 <p>在该历史 ref 下，源码包含 batch/aggregate gather、send-lane lease、fallback 等分支。新报告须对照其已核实的源码 ref 描述 Trace 实际命中的分支，不套用这份历史路径。</p>
 </section>
 <section id="id4">
-<span id="分析顺序"></span><h2>分析顺序<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>分析顺序<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <ol class="arabic simple">
 <li><p>解包与输入确认：<code class="docutils literal notranslate"><span class="pre">.gz</span></code> 可能是 gzip tar，先 <code class="docutils literal notranslate"><span class="pre">tar</span> <span class="pre">-tzf</span></code> 看结构；解析输出必须放到输入目录之外，避免把 <code class="docutils literal notranslate"><span class="pre">summary.json</span></code> 当 trace 再扫进去。</p></li>
 <li><p>Trace 归并：以 trace_id 为主键，保留来源文件、member、行号和精选原文。</p></li>
@@ -718,7 +718,7 @@ CodeGraph 缺失不阻止直接源码复核，但日志现象本身不足以证�
 </ol>
 </section>
 <section id="trace">
-<span id="错误-trace-的几种切法"></span><h2>错误 Trace 的几种切法<a class="headerlink" href="#trace" title="Link to this heading">¶</a></h2>
+<h2>错误 Trace 的几种切法<a class="headerlink" href="#trace" title="Link to this heading">¶</a></h2>
 <p>错误 trace 不能只按最后一条 ERROR 下结论，至少做以下几种正交切分：</p>
 <ol class="arabic simple">
 <li><p><strong>状态码 / 错误族切分</strong>：按 access log 非 0 status 和错误文本聚合，例如 <code class="docutils literal notranslate"><span class="pre">RPC</span> <span class="pre">deadline</span> <span class="pre">exceeded</span></code>、<code class="docutils literal notranslate"><span class="pre">URMA_WAIT_TIMEOUT</span></code>、<code class="docutils literal notranslate"><span class="pre">Object</span> <span class="pre">in</span> <span class="pre">use</span></code>、<code class="docutils literal notranslate"><span class="pre">Key</span> <span class="pre">not</span> <span class="pre">found</span></code>、fallback rejected、Etcd 异常。先看数量和占比，再选典型 trace。</p></li>
@@ -730,7 +730,7 @@ CodeGraph 缺失不阻止直接源码复核，但日志现象本身不足以证�
 </ol>
 </section>
 <section id="id5">
-<span id="字段字典"></span><h2>字段字典<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
+<h2>字段字典<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -805,7 +805,7 @@ CodeGraph 缺失不阻止直接源码复核，但日志现象本身不足以证�
 </div>
 </section>
 <section id="thread">
-<span id="八个历史-thread-的能力沉淀"></span><h2>八个历史 Thread 的能力沉淀<a class="headerlink" href="#thread" title="Link to this heading">¶</a></h2>
+<h2>八个历史 Thread 的能力沉淀<a class="headerlink" href="#thread" title="Link to this heading">¶</a></h2>
 <p>这套方法来自 8 个 trace 分析会话的共同模式，不是单次报告模板：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -854,7 +854,7 @@ CodeGraph 缺失不阻止直接源码复核，但日志现象本身不足以证�
 <p>这些能力在脚本里对应为 <code class="docutils literal notranslate"><span class="pre">dimensions.latency_summary_us</span></code>、<code class="docutils literal notranslate"><span class="pre">dimensions.rpc_slow</span></code> 子字段、<code class="docutils literal notranslate"><span class="pre">dimensions.urma_elapsed</span></code>、<code class="docutils literal notranslate"><span class="pre">dimensions.classifications</span></code>、以及每条 trace 的精选原始证据。HTML 交互和 yche 发布验证保留在 skill 人工流程里，不强行塞进 parser。</p>
 </section>
 <section id="ci">
-<span id="验证与-ci-集成建议"></span><h2>验证与 CI 集成建议<a class="headerlink" href="#ci" title="Link to this heading">¶</a></h2>
+<h2>验证与 CI 集成建议<a class="headerlink" href="#ci" title="Link to this heading">¶</a></h2>
 <p>当前不默认接入 .gitee/ci_build.sh，避免 trace triage 工具影响主工程
 ci-build、标签分流和构建时长。先把下面命令作为人工验证或 agent 自检入口：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python3<span class="w"> </span>-m<span class="w"> </span>py_compile<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>scripts/trace_analysis/triage.py<span class="w"> </span>tests/scripts/ds_trace_analysis/pipeline/test_ds_trace_triage.py
@@ -868,18 +868,18 @@ python3<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> 
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python3<span class="w"> </span>scripts/ds_trace_analysis.py<span class="w"> </span>triage<span class="w"> </span>tests/fixtures/trace_triage/*.tar.gz<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--code-ref<span class="w"> </span>fixture<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--output-json<span class="w"> </span>&lt;fixture-summary-json&gt;
-python3<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;'PY'</span>
+python3<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;&#39;PY&#39;</span>
 <span class="s">import json</span>
-<span class="s">data = json.load(open('&lt;fixture-summary-json&gt;'))</span>
-<span class="s">assert data['trace_count'] &gt; 0</span>
-<span class="s">assert 'time' in data['dimensions']</span>
-<span class="s">assert 'workers' in data['dimensions']</span>
+<span class="s">data = json.load(open(&#39;&lt;fixture-summary-json&gt;&#39;))</span>
+<span class="s">assert data[&#39;trace_count&#39;] &gt; 0</span>
+<span class="s">assert &#39;time&#39; in data[&#39;dimensions&#39;]</span>
+<span class="s">assert &#39;workers&#39; in data[&#39;dimensions&#39;]</span>
 <span class="s">PY</span>
 </pre></div>
 </div>
 </section>
 <section id="id6">
-<span id="人工报告模板"></span><h2>人工报告模板<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>人工报告模板<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>每次输出报告时保持这个顺序：</p>
 <ol class="arabic simple">
 <li><p>结论摘要：主要慢/错族、比例、最大影响。</p></li>
@@ -891,7 +891,7 @@ python3<span class="w"> </span>-<span class="w"> </span><span class="s">&lt;&lt;
 </ol>
 </section>
 <section id="id7">
-<span id="客户化报告口径"></span><h2>客户化报告口径<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
+<h2>客户化报告口径<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h2>
 <p>面向客户或一线排障时，报告不能只堆字段，应按“表象、证据、定界、建议”组织：</p>
 <ol class="arabic simple">
 <li><p><strong>先讲表象</strong>：例如“客户端看到的是 20ms WorkerRpc deadline”或“4~8ms 采样慢请求”。这句话要让非实现同学马上知道用户感知是什么。</p></li>

@@ -565,13 +565,13 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="bazelsdk">
-<span id="bazel二进制集成sdk"></span><h1>Bazel二进制集成SDK<a class="headerlink" href="#bazelsdk" title="Link to this heading">¶</a></h1>
+<h1>Bazel二进制集成SDK<a class="headerlink" href="#bazelsdk" title="Link to this heading">¶</a></h1>
 <section id="id1">
-<span id="适用范围"></span><h2>适用范围<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>适用范围<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>本文档面向需要在 Bazel 构建体系中集成 openYuanrong DataSystem C++ SDK 的开发人员、CI 维护人员及第三方系统厂商。</p>
 </section>
 <section id="id2">
-<span id="发布包目录结构说明"></span><h2>发布包目录结构说明<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>发布包目录结构说明<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>在源码编译安装完 openYuanrong datasystem 后，C++ 相关的发布包如下：</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>output/cpp
 ├── BUILD.bazel   # datasystem Bazel 模块定义文件（*.bzl）
@@ -581,9 +581,9 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="id3">
-<span id="集成示例"></span><h2>集成示例<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
+<h2>集成示例<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h2>
 <section id="id4">
-<span id="1-新建工程并拷贝发布包"></span><h3>1. 新建工程并拷贝发布包<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>1. 新建工程并拷贝发布包<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>新建一个 Demo 工程，并将 <code class="docutils literal notranslate"><span class="pre">output/cpp</span></code> 下的文件拷贝到 <code class="docutils literal notranslate"><span class="pre">thirdparty/datasystem</span></code> 下，最终目录示例：</p>
 <div class="highlight-text notranslate"><div class="highlight"><pre><span></span>demo
 ├── BUILD
@@ -598,28 +598,28 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 </section>
 <section id="datasystem">
-<span id="2-声明-datasystem-为本地仓库"></span><h3>2. 声明 datasystem 为本地仓库<a class="headerlink" href="#datasystem" title="Link to this heading">¶</a></h3>
+<h3>2. 声明 datasystem 为本地仓库<a class="headerlink" href="#datasystem" title="Link to this heading">¶</a></h3>
 <p>在 <code class="docutils literal notranslate"><span class="pre">WORKSPACE</span></code> 文件中将datasystem注册本地仓库：</p>
 <div class="highlight-bazel notranslate"><div class="highlight"><pre><span></span><span class="n">local_repository</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"datasystem"</span><span class="p">,</span>
-    <span class="n">path</span> <span class="o">=</span> <span class="s2">"thirdparty/datasystem"</span><span class="p">,</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;datasystem&quot;</span><span class="p">,</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="s2">&quot;thirdparty/datasystem&quot;</span><span class="p">,</span>
 <span class="p">)</span>
 </pre></div>
 </div>
 </section>
 <section id="id5">
-<span id="3-添加-datasystem-目标依赖"></span><h3>3. 添加 datasystem 目标依赖<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>3. 添加 datasystem 目标依赖<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <p>在需要使用 DataSystem 的 <code class="docutils literal notranslate"><span class="pre">BUILD</span></code> 文件内添加依赖：</p>
 <div class="highlight-bazel notranslate"><div class="highlight"><pre><span></span><span class="n">cc_binary</span><span class="p">(</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="s2">"demo"</span><span class="p">,</span>
-    <span class="n">srcs</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"main.cpp"</span><span class="p">],</span>
-    <span class="n">deps</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"@datasystem//:datasystem"</span><span class="p">],</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="s2">&quot;demo&quot;</span><span class="p">,</span>
+    <span class="n">srcs</span> <span class="o">=</span> <span class="p">[</span><span class="s2">&quot;main.cpp&quot;</span><span class="p">],</span>
+    <span class="n">deps</span> <span class="o">=</span> <span class="p">[</span><span class="s2">&quot;@datasystem//:datasystem&quot;</span><span class="p">],</span>
 <span class="p">)</span>
 </pre></div>
 </div>
 </section>
 <section id="demo">
-<span id="4-示例-demo-程序"></span><h3>4. 示例 Demo 程序<a class="headerlink" href="#demo" title="Link to this heading">¶</a></h3>
+<h3>4. 示例 Demo 程序<a class="headerlink" href="#demo" title="Link to this heading">¶</a></h3>
 <p>以下代码片段 <code class="docutils literal notranslate"><span class="pre">main.cpp</span></code> 演示最小可用调用：</p>
 <div class="highlight-cpp notranslate"><div class="highlight"><pre><span></span><span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;cstdio&gt;</span>
 <span class="cp">#include</span><span class="w"> </span><span class="cpf">&lt;datasystem/kv_client.h&gt;</span>
@@ -627,11 +627,11 @@ document.addEventListener('DOMContentLoaded', function() {
 <span class="k">using</span><span class="w"> </span><span class="k">namespace</span><span class="w"> </span><span class="nn">datasystem</span><span class="p">;</span>
 
 <span class="kt">int</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="n">ConnectOptions</span><span class="w"> </span><span class="n">opts</span><span class="p">{</span><span class="w"> </span><span class="p">.</span><span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"127.0.0.1"</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">31501</span><span class="w"> </span><span class="p">};</span>
+<span class="w">    </span><span class="n">ConnectOptions</span><span class="w"> </span><span class="n">opts</span><span class="p">{</span><span class="w"> </span><span class="p">.</span><span class="n">host</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">&quot;127.0.0.1&quot;</span><span class="p">,</span><span class="w"> </span><span class="p">.</span><span class="n">port</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">31501</span><span class="w"> </span><span class="p">};</span>
 <span class="w">    </span><span class="k">auto</span><span class="w"> </span><span class="n">client</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="o">::</span><span class="n">make_shared</span><span class="o">&lt;</span><span class="n">KVClient</span><span class="o">&gt;</span><span class="p">(</span><span class="n">opts</span><span class="p">);</span>
 <span class="w">    </span><span class="n">Status</span><span class="w"> </span><span class="n">status</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">client</span><span class="o">-&gt;</span><span class="n">Init</span><span class="p">();</span>
 <span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">status</span><span class="p">.</span><span class="n">IsError</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">"Init failed: %s</span><span class="se">\n</span><span class="s">"</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
+<span class="w">        </span><span class="n">fprintf</span><span class="p">(</span><span class="n">stderr</span><span class="p">,</span><span class="w"> </span><span class="s">&quot;Init failed: %s</span><span class="se">\n</span><span class="s">&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">status</span><span class="p">.</span><span class="n">ToString</span><span class="p">().</span><span class="n">c_str</span><span class="p">());</span>
 <span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="mi">-1</span><span class="p">;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
@@ -648,7 +648,7 @@ bazel<span class="w"> </span>run<span class="w">   </span>//:demo
 </section>
 </section>
 <section id="id6">
-<span id="版本升级策略"></span><h2>版本升级策略<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
+<h2>版本升级策略<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h2>
 <p>当需要升级数据系统 SDK 版本时，升级步骤如下：</p>
 <ol class="arabic simple">
 <li><p>备份旧版本：<code class="docutils literal notranslate"><span class="pre">mv</span> <span class="pre">thirdparty/datasystem</span> <span class="pre">thirdparty/datasystem.bak.$(date</span> <span class="pre">+%F)</span></code></p></li>

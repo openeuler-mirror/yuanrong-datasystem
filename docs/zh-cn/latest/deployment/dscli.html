@@ -565,7 +565,7 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="dscli">
-<span id="dscli命令行工具"></span><h1>dscli命令行工具<a class="headerlink" href="#dscli" title="Link to this heading">¶</a></h1>
+<h1>dscli命令行工具<a class="headerlink" href="#dscli" title="Link to this heading">¶</a></h1>
 <!-- TOC -->
 <ul class="simple">
 <li><p><a class="reference internal" href="#id1">环境准备</a></p>
@@ -615,7 +615,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <!-- /TOC -->
 <p>本文档介绍dscli集群管理工具的使用方法、命令行参数以及配置项说明。</p>
 <section id="id1">
-<span id="环境准备"></span><h2>环境准备<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>环境准备<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>dscli 系统环境依赖如下：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -643,7 +643,7 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 <p>下面给出以上依赖的安装方法。</p>
 <section id="python">
-<span id="安装python"></span><h3>安装Python<a class="headerlink" href="#python" title="Link to this heading">¶</a></h3>
+<h3>安装Python<a class="headerlink" href="#python" title="Link to this heading">¶</a></h3>
 <p><a class="reference external" href="https://www.python.org/">Python</a>可通过Conda进行安装。</p>
 <p>安装Miniconda：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">cd</span><span class="w"> </span>/tmp
@@ -666,7 +666,7 @@ conda<span class="w"> </span>activate<span class="w"> </span>py311
 </div>
 </section>
 <section id="ssh">
-<span id="ssh互信配置"></span><h3>SSH互信配置<a class="headerlink" href="#ssh" title="Link to this heading">¶</a></h3>
+<h3>SSH互信配置<a class="headerlink" href="#ssh" title="Link to this heading">¶</a></h3>
 <p>SSH互信可以让服务器之间无需密码即可登录，多机集群部署必须配置SSH互信，步骤如下：</p>
 <ol class="arabic">
 <li><p>安装SSH服务</p>
@@ -693,7 +693,7 @@ sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">en
 chmod<span class="w"> </span><span class="m">700</span><span class="w"> </span>~/.ssh
 touch<span class="w"> </span>~/.ssh/authorized_keys
 chmod<span class="w"> </span><span class="m">600</span><span class="w"> </span>~/.ssh/authorized_keys
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"公钥内容"</span><span class="w"> </span>&gt;&gt;<span class="w"> </span>~/.ssh/authorized_keys
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;公钥内容&quot;</span><span class="w"> </span>&gt;&gt;<span class="w"> </span>~/.ssh/authorized_keys
 </pre></div>
 </div>
 </li>
@@ -708,48 +708,48 @@ chmod<span class="w"> </span><span class="m">600</span><span class="w"> </span>~
 </section>
 </section>
 <section id="id2">
-<span id="dscli安装教程"></span><h2>dscli安装教程<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>dscli安装教程<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <p>dscli命令集成在 openYuanrong datasystem 的 wheel 包中，因此在环境中安装 openYuanrong datasystem 完成后即可使用 dscli 命令行工具。</p>
 <section id="pip">
-<span id="pip安装"></span><h3>pip安装<a class="headerlink" href="#pip" title="Link to this heading">¶</a></h3>
+<h3>pip安装<a class="headerlink" href="#pip" title="Link to this heading">¶</a></h3>
 <p>安装PyPI上的版本：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>openYuanrong-datasystem
 </pre></div>
 </div>
 </section>
 <section id="id3">
-<span id="安装自定义版本"></span><h3>安装自定义版本<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>安装自定义版本<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <p>指定好yr_datasystem以及配套的Python版本，运行如下命令安装openYuanrong datasystem包：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 指定yr_datasystem版本为0.1</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">version</span><span class="o">=</span><span class="s2">"0.1"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">version</span><span class="o">=</span><span class="s2">&quot;0.1&quot;</span>
 <span class="c1"># 指定Python版本为3.11</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">py_version</span><span class="o">=</span><span class="s2">"311"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">py_version</span><span class="o">=</span><span class="s2">&quot;311&quot;</span>
 pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs.cn-north-4.myhuaweicloud.com/<span class="si">${</span><span class="nv">version</span><span class="si">}</span>/yr_datasystem/any/openyuanrong_datasystem-<span class="si">${</span><span class="nv">version</span><span class="si">}</span>-cp<span class="si">${</span><span class="nv">py_version</span><span class="si">}</span>-cp<span class="si">${</span><span class="nv">py_version</span><span class="si">}</span>-linux_x86_64.whl<span class="w"> </span>--trusted-host<span class="w"> </span>ms-release.obs.cn-north-4.myhuaweicloud.com<span class="w"> </span>-i<span class="w"> </span>https://pypi.tuna.tsinghua.edu.cn/simple
 </pre></div>
 </div>
 </section>
 <section id="id4">
-<span id="源码编译安装"></span><h3>源码编译安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
+<h3>源码编译安装<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h3>
 <p>源码编译安装 openYuanrong datasystem 详细说明请参考：<a class="reference internal" href="../installation/build_guide/cmake_build.html#id4"><span class="std std-ref">源码编译方式安装openYuanrong datasystem</span></a>。</p>
 </section>
 </section>
 <section id="id5">
-<span id="dscli使用教程"></span><h2>dscli使用教程<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
+<h2>dscli使用教程<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h2>
 <p>本节包含 dscli 的使用场景与教程。</p>
 <section id="openyuanrong-datasystemcoordinator">
-<span id="openyuanrong-datasystem集群使用coordinator部署"></span><h3>openYuanrong datasystem集群使用Coordinator部署<a class="headerlink" href="#openyuanrong-datasystemcoordinator" title="Link to this heading">¶</a></h3>
+<h3>openYuanrong datasystem集群使用Coordinator部署<a class="headerlink" href="#openyuanrong-datasystemcoordinator" title="Link to this heading">¶</a></h3>
 <p>部署 Worker 前，需要先启动一个所有 Worker 均可访问的 Coordinator。</p>
 <section id="coordinator">
-<span id="coordinator部署"></span><h4>Coordinator部署<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h4>
+<h4>Coordinator部署<a class="headerlink" href="#coordinator" title="Link to this heading">¶</a></h4>
 <p>Coordinator 支持快速部署和通过配置项部署两种方式。</p>
 <ul>
 <li><p>快速部署：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 <span class="c1"># [INFO] [  OK  ] Start coordinator service @ 127.0.0.1:31511 success, PID: 38100</span>
 </pre></div>
 </div>
 <p>应在所有 Worker 停止后再停止 Coordinator：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -764,9 +764,9 @@ pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs
 </div>
 <p>按需修改 <code class="docutils literal notranslate"><span class="pre">coordinator_config.json</span></code> 中的 Coordinator 服务地址：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"127.0.0.1:31511"</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"description"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Address of coordinator in 'host:port' format (e.g., \"127.0.0.1:31511\"). The value cannot be empty."</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Address of coordinator in &#39;host:port&#39; format (e.g., \&quot;127.0.0.1:31511\&quot;). The value cannot be empty.&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
@@ -785,7 +785,7 @@ pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs
 <p>更多 Coordinator 配置说明参见<a class="reference internal" href="#id18">Coordinator配置项</a>。</p>
 </section>
 <section id="id6">
-<span id="coordinator-多节点部署"></span><h4>Coordinator 多节点部署<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h4>
+<h4>Coordinator 多节点部署<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h4>
 <p><code class="docutils literal notranslate"><span class="pre">dscli</span></code> 支持通过静态 peers 启动多个 Coordinator 并启用 Raft 选主。每个节点都需要独立启动一个 Coordinator 进程，要求：</p>
 <ul class="simple">
 <li><p>所有 Coordinator 节点的 <code class="docutils literal notranslate"><span class="pre">coordinator_raft_initial_peers</span></code> 配置完全相同，格式为逗号分隔的 <code class="docutils literal notranslate"><span class="pre">host:port</span></code> 列表。</p></li>
@@ -800,41 +800,41 @@ pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs
 </div>
 <p>节点 1 的 <code class="docutils literal notranslate"><span class="pre">coordinator_config.json</span></code> 关键配置示例：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.10:31511"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_raft_initial_peers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.10:31511,192.0.2.11:31511,192.0.2.12:31511"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_raft_initial_peers&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.10:31511,192.0.2.11:31511,192.0.2.12:31511&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_raft_data_dir"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"./datasystem/coordinator_raft_node1"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_raft_data_dir&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;./datasystem/coordinator_raft_node1&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
 <p>节点 2 和节点 3 使用相同的 <code class="docutils literal notranslate"><span class="pre">coordinator_raft_initial_peers</span></code>，但分别修改本机地址和 Raft 数据目录：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.11:31511"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.11:31511&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_raft_initial_peers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.10:31511,192.0.2.11:31511,192.0.2.12:31511"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_raft_initial_peers&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.10:31511,192.0.2.11:31511,192.0.2.12:31511&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_raft_data_dir"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"./datasystem/coordinator_raft_node2"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_raft_data_dir&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;./datasystem/coordinator_raft_node2&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
 </div>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.12:31511"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.12:31511&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_raft_initial_peers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.10:31511,192.0.2.11:31511,192.0.2.12:31511"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_raft_initial_peers&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.10:31511,192.0.2.11:31511,192.0.2.12:31511&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_raft_data_dir"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"./datasystem/coordinator_raft_node3"</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_raft_data_dir&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;./datasystem/coordinator_raft_node3&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
@@ -852,22 +852,22 @@ pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs
 </div></blockquote>
 </section>
 <section id="id7">
-<span id="单机部署"></span><h4>单机部署<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h4>
+<h4>单机部署<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h4>
 <p>Coordinator 启动后，可以单独启动 Worker，也可以使用一条命令依次启动 Coordinator 和 Worker。</p>
 <ul>
 <li><p>快速部署 Worker：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 <span class="c1"># [INFO] [  OK  ] Start worker service @ 127.0.0.1:31501 success, PID: 38101</span>
 </pre></div>
 </div>
 <p>默认情况下，datasystem_worker 最大可使用 1GB 共享内存空间；如需调整，可以指定 <code class="docutils literal notranslate"><span class="pre">--shared_memory_size_mb</span></code>：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span><span class="w"> </span>--shared_memory_size_mb<span class="w"> </span><span class="m">4096</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span><span class="w"> </span>--shared_memory_size_mb<span class="w"> </span><span class="m">4096</span>
 </pre></div>
 </div>
 </li>
 <li><p>统一启动 Coordinator 和 Worker：</p>
 <p>如果尚未启动 Coordinator，可以通过一条命令先启动 Coordinator，再启动 Worker：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 <p>如果 Worker 启动失败，<code class="docutils literal notranslate"><span class="pre">dscli</span></code> 会停止本次命令已经启动的 Coordinator。</p>
@@ -875,17 +875,17 @@ pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs
 <li><p>通过配置项部署 Worker：</p>
 <p>如果尚未生成配置模板，先执行 <code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">generate_config</span> <span class="pre">-o</span> <span class="pre">./</span></code>。修改 <code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code>，配置 Coordinator 地址：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"worker_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"description"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Address of worker in 'host:port' format (e.g., \"127.0.0.1:31501\"). The value cannot be empty."</span>
+<span class="w">  </span><span class="nt">&quot;worker_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Address of worker in &#39;host:port&#39; format (e.g., \&quot;127.0.0.1:31501\&quot;). The value cannot be empty.&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"127.0.0.1:31511"</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"description"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Address of datasystem coordinator service. Required for standalone Worker startup."</span>
+<span class="w">  </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Address of datasystem coordinator service. Required for standalone Worker startup.&quot;</span>
 <span class="w">  </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"shared_memory_size_mb"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4096"</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"description"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Upper limit of the shared memory, the unit is mb, must be greater than 0."</span>
+<span class="w">  </span><span class="nt">&quot;shared_memory_size_mb&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;4096&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Upper limit of the shared memory, the unit is mb, must be greater than 0.&quot;</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
@@ -900,10 +900,10 @@ pip<span class="w"> </span>install<span class="w"> </span>https://ms-release.obs
 <p>更多 datasystem_worker 参数说明参见<a class="reference internal" href="#id17">命令行参数配置项</a>。</p>
 </section>
 <section id="id8">
-<span id="单机卸载"></span><h4>单机卸载<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h4>
+<h4>单机卸载<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h4>
 <ul>
 <li><p>通过地址停止 Worker 和 Coordinator。两个地址同时指定时，<code class="docutils literal notranslate"><span class="pre">dscli</span></code> 会先停止 Worker，再停止 Coordinator：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -923,10 +923,10 @@ dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_config_pa
 <p>当 Worker 和 Coordinator 均停止后，说明单机集群卸载成功。</p>
 </section>
 <section id="id9">
-<span id="多机部署"></span><h4>多机部署<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
+<h4>多机部署<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
 <p>以下示例在 <code class="docutils literal notranslate"><span class="pre">192.0.2.10:31511</span></code> 启动 Coordinator，在 <code class="docutils literal notranslate"><span class="pre">192.0.2.11</span></code> 和 <code class="docutils literal notranslate"><span class="pre">192.0.2.12</span></code> 启动 Worker。请替换为实际节点地址，并确保所有 Worker 均可访问 Coordinator。</p>
 <p>在 <code class="docutils literal notranslate"><span class="pre">192.0.2.10</span></code> 上执行以下命令，确认启动成功后再部署 Worker。</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"192.0.2.10:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span>
 </pre></div>
 </div>
 <ul>
@@ -943,25 +943,25 @@ dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_config_pa
 </li>
 <li><p>编辑 <code class="docutils literal notranslate"><span class="pre">cluster_config.json</span></code>：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"ssh_auth"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nt">"ssh_private_key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"~/.ssh/id_rsa"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"ssh_user_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sn"</span>
+<span class="w">    </span><span class="nt">&quot;ssh_auth&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;ssh_private_key&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;~/.ssh/id_rsa&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;ssh_user_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sn&quot;</span>
 <span class="w">    </span><span class="p">},</span>
-<span class="w">    </span><span class="nt">"worker_config_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"./worker_config.json"</span><span class="p">,</span>
-<span class="w">    </span><span class="nt">"worker_nodes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<span class="w">        </span><span class="s2">"192.0.2.11"</span><span class="p">,</span>
-<span class="w">        </span><span class="s2">"192.0.2.12"</span>
+<span class="w">    </span><span class="nt">&quot;worker_config_path&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;./worker_config.json&quot;</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">&quot;worker_nodes&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="s2">&quot;192.0.2.11&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">&quot;192.0.2.12&quot;</span>
 <span class="w">    </span><span class="p">],</span>
-<span class="w">    </span><span class="nt">"worker_port"</span><span class="p">:</span><span class="w"> </span><span class="mi">31501</span>
+<span class="w">    </span><span class="nt">&quot;worker_port&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">31501</span>
 <span class="p">}</span>
 </pre></div>
 </div>
 </li>
 <li><p>编辑 <code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code>，配置所有 Worker 使用的 Coordinator 地址：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"coordinator_address"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nt">"value"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.10:31511"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"description"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Address of datasystem coordinator service. Required for standalone Worker startup."</span>
+<span class="w">    </span><span class="nt">&quot;coordinator_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;value&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;description&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Address of datasystem coordinator service. Required for standalone Worker startup.&quot;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="p">}</span>
 </pre></div>
@@ -990,10 +990,10 @@ dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_config_pa
 </li>
 <li><p>通过在多个节点执行 <a class="reference internal" href="#dscli-start">dscli start</a> 命令部署。以下示例在 192.0.2.11 和 192.0.2.12 部署两个 Worker：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 在 192.0.2.11 节点执行</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"192.0.2.11:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"192.0.2.10:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;192.0.2.11:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span>
 
 <span class="c1"># 在 192.0.2.12 节点执行</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"192.0.2.12:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"192.0.2.10:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;192.0.2.12:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span>
 </pre></div>
 </div>
 <p>所有 Worker 必须连接同一个 Coordinator。如果指定 <code class="docutils literal notranslate"><span class="pre">--cluster_name</span></code>，所有 Worker 的 <code class="docutils literal notranslate"><span class="pre">--cluster_name</span></code> 也必须一致。</p>
@@ -1001,19 +1001,19 @@ dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span cla
 </ul>
 </section>
 <section id="id10">
-<span id="多机卸载"></span><h4>多机卸载<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
+<h4>多机卸载<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
 <p>卸载时先停止所有 Worker，再在 Coordinator 所在节点执行对应的停止命令。</p>
 <ul>
 <li><p>通过执行 <a class="reference internal" href="#dscli-down">dscli down</a> 命令停止 Worker，然后停止 Coordinator：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>down<span class="w"> </span>-f<span class="w"> </span>./cluster_config.json
-dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"192.0.2.10:31511"</span>
+dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span>
 </pre></div>
 </div>
 </li>
 <li><p>通过地址分别停止 Worker，然后停止 Coordinator：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"192.0.2.11:31501"</span>
-dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"192.0.2.12:31501"</span>
-dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"192.0.2.10:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;192.0.2.11:31501&quot;</span>
+dscli<span class="w"> </span>stop<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;192.0.2.12:31501&quot;</span>
+dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;192.0.2.10:31511&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -1021,13 +1021,13 @@ dscli<span class="w"> </span>stop<span class="w"> </span>--coordinator_address<s
 <p>当所有 Worker 和 Coordinator 均停止后，说明集群卸载成功。</p>
 </section>
 <section id="id11">
-<span id="部署问题汇总"></span><h4>部署问题汇总<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
+<h4>部署问题汇总<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
 <ol class="arabic">
 <li><p>默认路径过长导致 <code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">start</span></code> 执行失败</p>
 <p><code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">start</span></code> 默认使用当前目录作为 home 目录。如果当前目录路径过长，可能导致 datasystem_worker 启动失败。</p>
 <p>使用 <code class="docutils literal notranslate"><span class="pre">--datasystem_home_dir</span></code>（短参数：<code class="docutils literal notranslate"><span class="pre">-d</span></code>）明确指定较短的 datasystem home 目录：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_config_path<span class="w"> </span>~/worker_config.json<span class="w"> </span>--datasystem_home_dir<span class="w"> </span>/home/usr1/dscli
-dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<span class="w"> </span>/home/usr1/dscli<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<span class="w"> </span>/home/usr1/dscli<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -1035,7 +1035,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 </section>
 </section>
 <section id="helm-chart">
-<span id="生成helm-chart模板"></span><h3>生成Helm Chart模板<a class="headerlink" href="#helm-chart" title="Link to this heading">¶</a></h3>
+<h3>生成Helm Chart模板<a class="headerlink" href="#helm-chart" title="Link to this heading">¶</a></h3>
 <p>通过 <a class="reference internal" href="#dscli-generate-helm-chart">dscli generate_helm_chart</a> 命令在当前目录生成 openYuanrong datasystem 的 Helm Chart 包：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>generate_helm_chart
 <span class="c1"># [INFO] Helm chart generated successfully at: /home/sn/datasystem-helm-chart</span>
@@ -1055,7 +1055,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 <p>更多关于 dscli generate_helm_chart 命令的使用请参考：<a class="reference internal" href="#dscli-generate-helm-chart">dscli generate_helm_chart</a>。</p>
 </section>
 <section id="cpp">
-<span id="生成cpp样例代码"></span><h3>生成Cpp样例代码<a class="headerlink" href="#cpp" title="Link to this heading">¶</a></h3>
+<h3>生成Cpp样例代码<a class="headerlink" href="#cpp" title="Link to this heading">¶</a></h3>
 <p>通过 <a class="reference internal" href="#dscli-generate-cpp-template">dscli generate_cpp_template</a> 命令可快速生成 openYuanrong datasystem 的 C++ 样例代码：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>generate_cpp_template
 <span class="c1"># [INFO] C++ code template generated successfully at: /home/sn/datasystem-helm-chart/cpp_template</span>
@@ -1079,7 +1079,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 <p>运行前需要先拉起 openYuanrong datasystem 集群。</p>
 </section>
 <section id="id12">
-<span id="日志收集"></span><h3>日志收集<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
+<h3>日志收集<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h3>
 <p>通过 <a class="reference internal" href="#dscli-collect-log">dscli collect_log</a> 命令可快速收集集群日志：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>collect_log<span class="w"> </span>--cluster_config_path<span class="w"> </span>./cluster_config.json
 </pre></div>
@@ -1087,7 +1087,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 <p>更多关于 dscli collect_log 命令的使用请参考：<a class="reference internal" href="#dscli-collect-log">dscli collect_log</a>。</p>
 </section>
 <section id="id13">
-<span id="多机命令运行"></span><h3>多机命令运行<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
+<h3>多机命令运行<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h3>
 <p>通过 <a class="reference internal" href="#dscli-runscript">dscli runscript</a> 命令可快速在多个节点上执行脚本命令。以在多个机器上安装 dscli 命令行工具为例：</p>
 <ol class="arabic">
 <li><p>编写数据系统安装脚本：</p>
@@ -1101,10 +1101,10 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 </li>
 <li><p>设置集群配置信息 <code class="docutils literal notranslate"><span class="pre">cluster_config.json</span></code>，可通过 <a class="reference internal" href="#dscli-generate-config">dscli generate_config</a> 命令生成并修改，其中 <code class="docutils literal notranslate"><span class="pre">worker_nodes</span></code> 即为要执行脚本的机器：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"worker_nodes"</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"127.0.0.1"</span><span class="p">,</span><span class="w"> </span><span class="s2">"127.0.0.2"</span><span class="p">],</span>
-<span class="w">    </span><span class="nt">"ssh_auth"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nt">"ssh_user_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sn"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"ssh_private_key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"~/.ssh/id_rsa"</span>
+<span class="w">    </span><span class="nt">&quot;worker_nodes&quot;</span><span class="w"> </span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;127.0.0.1&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;127.0.0.2&quot;</span><span class="p">],</span>
+<span class="w">    </span><span class="nt">&quot;ssh_auth&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;ssh_user_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sn&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;ssh_private_key&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;~/.ssh/id_rsa&quot;</span>
 <span class="w">        </span><span class="p">}</span>
 <span class="p">},</span>
 </pre></div>
@@ -1120,7 +1120,7 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 </section>
 </section>
 <section id="id14">
-<span id="命令行参数说明"></span><h2>命令行参数说明<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h2>
+<h2>命令行参数说明<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h2>
 <p>本节包含用于管理 openYuanrong datasystem 集群的命令。</p>
 <section id="dscli-start">
 <h3>dscli start<a class="headerlink" href="#dscli-start" title="Link to this heading">¶</a></h3>
@@ -1198,8 +1198,8 @@ dscli<span class="w"> </span>start<span class="w"> </span>--datasystem_home_dir<
 </div>
 <p>常用启动方式的短参数和长参数等价示例如下：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 使用命令行参数启动 Worker</span>
-dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>-w<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 
 <span class="c1"># 使用配置文件启动 Worker</span>
 dscli<span class="w"> </span>start<span class="w"> </span>-W<span class="w"> </span>worker_config.json
@@ -1208,8 +1208,8 @@ dscli<span class="w"> </span>start<span class="w"> </span>-f<span class="w"> </s
 dscli<span class="w"> </span>start<span class="w"> </span>--config_path<span class="w"> </span>worker_config.json
 
 <span class="c1"># 使用命令行参数启动 Coordinator</span>
-dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>-c<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_args<span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 
 <span class="c1"># 使用配置文件启动 Coordinator</span>
 dscli<span class="w"> </span>start<span class="w"> </span>-C<span class="w"> </span>coordinator_config.json
@@ -1232,10 +1232,10 @@ dscli<span class="w"> </span>start<span class="w"> </span>--coordinator_config_p
 </ul>
 <p>例子：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 绑定到 NUMA 节点 0 的 CPU，并优先在 NUMA 节点 1 分配内存</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--cpunodebind<span class="w"> </span><span class="m">0</span><span class="w"> </span>--preferred<span class="w"> </span><span class="m">1</span><span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--cpunodebind<span class="w"> </span><span class="m">0</span><span class="w"> </span>--preferred<span class="w"> </span><span class="m">1</span><span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 
 <span class="c1"># 在 NUMA 节点 0-7 间交错分配内存（多 NUMA 节点、大共享内存场景，如 KV Pool）</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--interleave<span class="w"> </span><span class="m">0</span>-7<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+dscli<span class="w"> </span>start<span class="w"> </span>--interleave<span class="w"> </span><span class="m">0</span>-7<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 <p><code class="docutils literal notranslate"><span class="pre">--interleave</span></code> 的取值遵循 numactl 节点语法，支持单个节点（<code class="docutils literal notranslate"><span class="pre">0</span></code>）、列表（<code class="docutils literal notranslate"><span class="pre">0,1,2</span></code>）、范围（<code class="docutils literal notranslate"><span class="pre">0-7</span></code>）以及 <code class="docutils literal notranslate"><span class="pre">all</span></code>。跨全部 NUMA 节点交错分配可避免大块共享内存集中占用单个节点导致内存不均，建议在 Worker 共享内存较大（如 <code class="docutils literal notranslate"><span class="pre">shared_memory_size_mb</span></code> 取值较高）时使用。</p>
@@ -1251,7 +1251,7 @@ modprobe<span class="w"> </span>ums
 </pre></div>
 </div>
 <p>例子：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--enable_ums<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--enable_ums<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span>
 </pre></div>
 </div>
 </div></blockquote>
@@ -1266,10 +1266,10 @@ modprobe<span class="w"> </span>ums
 </ul>
 <p>例子：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># heap 文件默认写入 log_dir/jemalloc</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--jemalloc_prof_conf<span class="w"> </span><span class="s2">"prof_final:true,lg_prof_sample:20"</span><span class="w"> </span>-W<span class="w"> </span>worker_config.json
+dscli<span class="w"> </span>start<span class="w"> </span>--jemalloc_prof_conf<span class="w"> </span><span class="s2">&quot;prof_final:true,lg_prof_sample:20&quot;</span><span class="w"> </span>-W<span class="w"> </span>worker_config.json
 
 <span class="c1"># 使用用户指定的文件名前缀</span>
-dscli<span class="w"> </span>start<span class="w"> </span>--jemalloc_prof_conf<span class="w"> </span><span class="s2">"prof_final:true,prof_prefix:/data/heap/worker"</span><span class="w"> </span>-W<span class="w"> </span>worker_config.json
+dscli<span class="w"> </span>start<span class="w"> </span>--jemalloc_prof_conf<span class="w"> </span><span class="s2">&quot;prof_final:true,prof_prefix:/data/heap/worker&quot;</span><span class="w"> </span>-W<span class="w"> </span>worker_config.json
 </pre></div>
 </div>
 </div></blockquote>
@@ -1463,7 +1463,7 @@ dscli<span class="w"> </span>up<span class="w"> </span>--interleave<span class="
 </div>
 </section>
 <section id="dscli-generate-helm-chart">
-<span id="dscli-generate_helm_chart"></span><h3>dscli generate_helm_chart<a class="headerlink" href="#dscli-generate-helm-chart" title="Link to this heading">¶</a></h3>
+<h3>dscli generate_helm_chart<a class="headerlink" href="#dscli-generate-helm-chart" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1482,7 +1482,7 @@ dscli<span class="w"> </span>up<span class="w"> </span>--interleave<span class="
 </div>
 </section>
 <section id="dscli-generate-cpp-template">
-<span id="dscli-generate_cpp_template"></span><h3>dscli generate_cpp_template<a class="headerlink" href="#dscli-generate-cpp-template" title="Link to this heading">¶</a></h3>
+<h3>dscli generate_cpp_template<a class="headerlink" href="#dscli-generate-cpp-template" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1501,7 +1501,7 @@ dscli<span class="w"> </span>up<span class="w"> </span>--interleave<span class="
 </div>
 </section>
 <section id="dscli-generate-config">
-<span id="dscli-generate_config"></span><h3>dscli generate_config<a class="headerlink" href="#dscli-generate-config" title="Link to this heading">¶</a></h3>
+<h3>dscli generate_config<a class="headerlink" href="#dscli-generate-config" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1520,7 +1520,7 @@ dscli<span class="w"> </span>up<span class="w"> </span>--interleave<span class="
 </div>
 </section>
 <section id="dscli-collect-log">
-<span id="dscli-collect_log"></span><h3>dscli collect_log<a class="headerlink" href="#dscli-collect-log" title="Link to this heading">¶</a></h3>
+<h3>dscli collect_log<a class="headerlink" href="#dscli-collect-log" title="Link to this heading">¶</a></h3>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1569,22 +1569,22 @@ Coordinator Discovery 解析全部地址并路由到当前 Leader，格式与 Wo
 </div>
 <p>成功输出示例：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"cluster_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"cluster-a"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OK"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"topology_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"nodes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">  </span><span class="nt">&quot;schema_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1.0&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;cluster_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;cluster-a&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;OK&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;topology_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;nodes&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"worker_address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.20:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"health"</span><span class="p">:</span><span class="w"> </span><span class="s2">"HEALTHY"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"state"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ACTIVE"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"hash_ranges"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"(3000000000,1000000000]"</span><span class="p">]</span>
+<span class="w">      </span><span class="nt">&quot;worker_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.20:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;health&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;HEALTHY&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;state&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ACTIVE&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;hash_ranges&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;(3000000000,1000000000]&quot;</span><span class="p">]</span>
 <span class="w">    </span><span class="p">},</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"worker_address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.21:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"health"</span><span class="p">:</span><span class="w"> </span><span class="s2">"DRAINING"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"state"</span><span class="p">:</span><span class="w"> </span><span class="s2">"PRE_LEAVING"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"hash_ranges"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"(1000000000,3000000000]"</span><span class="p">]</span>
+<span class="w">      </span><span class="nt">&quot;worker_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.21:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;health&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;DRAINING&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;state&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;PRE_LEAVING&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;hash_ranges&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;(1000000000,3000000000]&quot;</span><span class="p">]</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
@@ -1600,20 +1600,20 @@ Coordinator Discovery 解析全部地址并路由到当前 Leader，格式与 Wo
 </div>
 <p>成功输出按 Worker 地址分组，同一组内保留输入顺序和重复 key：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"cluster_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OK"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"topology_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"routes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">  </span><span class="nt">&quot;schema_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1.0&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;cluster_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;OK&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;topology_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">7</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;routes&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"worker_address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.20:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"keys"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"key-1"</span><span class="p">,</span><span class="w"> </span><span class="s2">"key-1"</span><span class="p">],</span>
-<span class="w">      </span><span class="nt">"health"</span><span class="p">:</span><span class="w"> </span><span class="s2">"HEALTHY"</span>
+<span class="w">      </span><span class="nt">&quot;worker_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.20:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;keys&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;key-1&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;key-1&quot;</span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;health&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;HEALTHY&quot;</span>
 <span class="w">    </span><span class="p">},</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"worker_address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.21:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"keys"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"key-2"</span><span class="p">],</span>
-<span class="w">      </span><span class="nt">"health"</span><span class="p">:</span><span class="w"> </span><span class="s2">"HEALTHY"</span>
+<span class="w">      </span><span class="nt">&quot;worker_address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.21:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;keys&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;key-2&quot;</span><span class="p">],</span>
+<span class="w">      </span><span class="nt">&quot;health&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;HEALTHY&quot;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
@@ -1622,13 +1622,16 @@ Coordinator Discovery 解析全部地址并路由到当前 Leader，格式与 Wo
 <p>一次最多 100000 个 key，单 key 最大 1 MiB，总 key 数据最大 4 MiB。</p>
 <p>失败时不输出不完整的节点或路由，只输出最小错误对象并返回退出码 1：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"cluster_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"RPC unavailable"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"failed to connect to coordination backend"</span>
+<span class="w">  </span><span class="nt">&quot;schema_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1.0&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;cluster_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;RPC unavailable&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;failed to connect to coordination backend&quot;</span>
 <span class="p">}</span>
 </pre></div>
 </div>
+<p>当目标集群未就绪时，<code class="docutils literal notranslate"><span class="pre">query</span> <span class="pre">cluster</span></code> 和 <code class="docutils literal notranslate"><span class="pre">query</span> <span class="pre">route</span></code> 在 <code class="docutils literal notranslate"><span class="pre">error</span></code> 中提示当前 Leader 是否有该集群的 Worker 注册记录。
+没有注册记录也可能是集群名有误，或换主后 Worker 尚未重新注册。旧版 Coordinator 未提供注册情况时，只提示可能的原因。
+两种情况均保留 <code class="docutils literal notranslate"><span class="pre">Not</span> <span class="pre">ready</span></code> 和退出码 1。</p>
 <p>查询不会猜测或输出部分节点、部分路由。只有 <code class="docutils literal notranslate"><span class="pre">status=OK</span></code> 且退出码为 0 的结果可用于自动化。</p>
 </section>
 <section id="dscli-delete">
@@ -1672,19 +1675,19 @@ topologyTable version 推进后自动清理。</p>
 </div>
 <p>成功输出示例：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"cluster_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"OK"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"deleted_members"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">  </span><span class="nt">&quot;schema_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1.0&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;cluster_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;OK&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;deleted_members&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.20:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"membership_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"notify_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"probe_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"ub_health_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"topology_member_removed"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"topology_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span>
+<span class="w">      </span><span class="nt">&quot;address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.20:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;membership_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;notify_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;probe_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;ub_health_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;topology_member_removed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;topology_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
@@ -1692,30 +1695,30 @@ topologyTable version 推进后自动清理。</p>
 </div>
 <p>部分失败时 <code class="docutils literal notranslate"><span class="pre">status</span></code> 为 <code class="docutils literal notranslate"><span class="pre">Partial</span></code>，退出码为 1，<code class="docutils literal notranslate"><span class="pre">deleted_members</span></code> 仍包含逐地址明细：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"cluster_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Partial"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"one or more addresses failed; check deleted_members for details"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"deleted_members"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">  </span><span class="nt">&quot;schema_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1.0&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;cluster_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Partial&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;one or more addresses failed; check deleted_members for details&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;deleted_members&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.20:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"membership_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"notify_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"probe_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"ub_health_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"topology_member_removed"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"topology_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span>
+<span class="w">      </span><span class="nt">&quot;address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.20:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;membership_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;notify_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;probe_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;ub_health_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;topology_member_removed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;topology_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">6</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span>
 <span class="w">    </span><span class="p">},</span>
 <span class="w">    </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"address"</span><span class="p">:</span><span class="w"> </span><span class="s2">"192.0.2.21:31501"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"membership_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"notify_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"probe_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"ub_health_deleted"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"topology_member_removed"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"topology_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"worker is still online; use --force to override"</span>
+<span class="w">      </span><span class="nt">&quot;address&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;192.0.2.21:31501&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;membership_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;notify_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;probe_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;ub_health_deleted&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;topology_member_removed&quot;</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;topology_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;worker is still online; use --force to override&quot;</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
@@ -1723,10 +1726,10 @@ topologyTable version 推进后自动清理。</p>
 </div>
 <p>整体 RPC 失败时输出最小错误对象并返回退出码 1：</p>
 <div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"cluster_name"</span><span class="p">:</span><span class="w"> </span><span class="s2">""</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"RPC unavailable"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"failed to connect to coordination backend"</span>
+<span class="w">  </span><span class="nt">&quot;schema_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;1.0&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;cluster_name&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;RPC unavailable&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;failed to connect to coordination backend&quot;</span>
 <span class="p">}</span>
 </pre></div>
 </div>
@@ -1735,9 +1738,9 @@ address 清理失败，需检查 <code class="docutils literal notranslate"><spa
 </section>
 </section>
 <section id="id15">
-<span id="配置项说明"></span><h2>配置项说明<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
+<h2>配置项说明<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
 <section id="id16">
-<span id="集群配置项"></span><h3>集群配置项<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<h3>集群配置项<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
 <p>集群相关配置项位于 <code class="docutils literal notranslate"><span class="pre">cluster_config.json</span></code> 文件中，如下表所示：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -1785,10 +1788,10 @@ address 清理失败，需检查 <code class="docutils literal notranslate"><spa
 </div>
 </section>
 <section id="id17">
-<span id="命令行参数配置项"></span><h3>命令行参数配置项<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
+<h3>命令行参数配置项<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
 <p>服务启动配置项分别位于 <code class="docutils literal notranslate"><span class="pre">worker_config.json</span></code> 和 <code class="docutils literal notranslate"><span class="pre">coordinator_config.json</span></code>。配置文件只包含对应服务进程的启动参数；服务类型由 <code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">start</span></code> 的启动选项决定，例如使用 <code class="docutils literal notranslate"><span class="pre">--worker_config_path</span></code> 启动 Worker，使用 <code class="docutils literal notranslate"><span class="pre">--coordinator_config_path</span></code> 启动 Coordinator。</p>
 <section id="id18">
-<span id="coordinator配置项"></span><h4>Coordinator配置项<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h4>
+<h4>Coordinator配置项<a class="headerlink" href="#id18" title="Link to this heading">¶</a></h4>
 <p><code class="docutils literal notranslate"><span class="pre">coordinator_config.json</span></code> 包含 Coordinator 启动参数。可以使用 <code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">start</span> <span class="pre">--coordinator_config_path</span> <span class="pre">./coordinator_config.json</span></code> 启动，
 使用 <code class="docutils literal notranslate"><span class="pre">dscli</span> <span class="pre">stop</span> <span class="pre">--coordinator_config_path</span> <span class="pre">./coordinator_config.json</span></code> 停止。</p>
 <div class="table-wrapper colwidths-auto docutils container">
@@ -1993,7 +1996,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，<code class
 </div></blockquote>
 </section>
 <section id="id19">
-<span id="资源相关配置"></span><h4>资源相关配置<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h4>
+<h4>资源相关配置<a class="headerlink" href="#id19" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2036,7 +2039,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，<code class
 估算适用范围、共进程影响及回退说明见<a class="reference internal" href="k8s_configuration.html#id6"><span class="std std-ref">元数据容量限制与升级检查</span></a>。</p>
 </section>
 <section id="ipc-rpc">
-<span id="ipcrpc相关配置"></span><h4>IPC/RPC相关配置<a class="headerlink" href="#ipc-rpc" title="Link to this heading">¶</a></h4>
+<h4>IPC/RPC相关配置<a class="headerlink" href="#ipc-rpc" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2208,7 +2211,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，<code class
 <p><code class="docutils literal notranslate"><span class="pre">kv_events_config</span></code> 为空时 KV event publisher 保持关闭。配置为非空 JSON 对象时，字段类型、必填字段和取值校验全部通过后自动启用；校验失败时保持关闭并记录错误日志。<code class="docutils literal notranslate"><span class="pre">enabled</span></code> 是内部派生状态，不是 JSON 配置字段。</p>
 </section>
 <section id="spill">
-<span id="spill相关配置"></span><h4>Spill相关配置<a class="headerlink" href="#spill" title="Link to this heading">¶</a></h4>
+<h4>Spill相关配置<a class="headerlink" href="#spill" title="Link to this heading">¶</a></h4>
 <p>单目录可保留原路径，例如 <code class="docutils literal notranslate"><span class="pre">--spill_directory</span> <span class="pre">/data/ssd1</span></code>。多目录用逗号分隔，例如 <code class="docutils literal notranslate"><span class="pre">--spill_directory</span> <span class="pre">/data/ssd1,/data/ssd2</span></code>。</p>
 <section id="id20">
 <h5>常规配置<a class="headerlink" href="#id20" title="Link to this heading">¶</a></h5>
@@ -2304,7 +2307,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，<code class
 <p>启用本地 Spill 后，每个 Worker 固定创建 4 个 Spill 文件管理器。按配置顺序从 0 给目录编号，第 i 个目录分给编号为 <code class="docutils literal notranslate"><span class="pre">i</span> <span class="pre">%</span> <span class="pre">4</span></code> 的管理器。少于 4 个目录时，剩余管理器从首个目录起循环复用。例如配置两个目录时，管理器 0 和 2 使用第一个，1 和 3 使用第二个。缓冲 I/O 优先复用可写文件。管理器分到多个目录时，新建文件会在这些目录间轮转，并跳过剩余空间不足以容纳本次写入的目录。</p>
 <p>在 <code class="docutils literal notranslate"><span class="pre">direct_io_uring</span></code> 模式下，每个管理器成功初始化时各有一个 ring。每个引擎使用一个完成处理线程，队列深度固定为 48，排队及在途请求总数上限为 192，字节预算为 24 MiB。单个请求超过该预算时，须等其他请求全部完成后才能进入队列。有读请求时为读取预留 8 个槽位。每个引擎对应的写快照池、读快照池和临时对齐缓冲池各有 64 MiB 预算。</p>
 <p>例如，Coordinator 已启动时，可用以下命令配置 Worker 的本地 SSD。</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">"127.0.0.1:31501"</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">"127.0.0.1:31511"</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>dscli<span class="w"> </span>start<span class="w"> </span>--worker_args<span class="w"> </span>--worker_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31501&quot;</span><span class="w"> </span>--coordinator_address<span class="w"> </span><span class="s2">&quot;127.0.0.1:31511&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--spill_directory<span class="w"> </span>/mnt/ssd/spill<span class="w"> </span>--spill_io_mode<span class="w"> </span>direct_io_uring
 </pre></div>
 </div>
@@ -2313,7 +2316,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，<code class
 </section>
 </section>
 <section id="memory-rebalance">
-<span id="memory-rebalance相关配置"></span><h4>Memory Rebalance相关配置<a class="headerlink" href="#memory-rebalance" title="Link to this heading">¶</a></h4>
+<h4>Memory Rebalance相关配置<a class="headerlink" href="#memory-rebalance" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2357,7 +2360,7 @@ Coordinator 按该成员列表启动 Raft 选主。启用选主后，<code class
 </div></blockquote>
 </section>
 <section id="id21">
-<span id="日志与可观测相关配置"></span><h4>日志与可观测相关配置<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h4>
+<h4>日志与可观测相关配置<a class="headerlink" href="#id21" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2478,7 +2481,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 </div></blockquote>
 </section>
 <section id="id22">
-<span id="支持动态修改的参数总表"></span><h4>支持动态修改的参数总表<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h4>
+<h4>支持动态修改的参数总表<a class="headerlink" href="#id22" title="Link to this heading">¶</a></h4>
 <p>下表为当前全部支持动态修改的参数（与源码 <code class="docutils literal notranslate"><span class="pre">DS_DEFINE_*_dynamic</span></code> 注册保持一致，<code class="docutils literal notranslate"><span class="pre">inject_actions</span></code> 仅测试注入用，不提供给生产部署）：</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
@@ -2598,7 +2601,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 </div></blockquote>
 </section>
 <section id="id23">
-<span id="二级缓存相关配置"></span><h4>二级缓存相关配置<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h4>
+<h4>二级缓存相关配置<a class="headerlink" href="#id23" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2681,7 +2684,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 </div>
 </section>
 <section id="id24">
-<span id="元数据相关配置"></span><h4>元数据相关配置<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h4>
+<h4>元数据相关配置<a class="headerlink" href="#id24" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2722,7 +2725,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 </div>
 </section>
 <section id="id25">
-<span id="可靠性相关配置"></span><h4>可靠性相关配置<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h4>
+<h4>可靠性相关配置<a class="headerlink" href="#id25" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2774,7 +2777,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 死亡节点写保护、隔离和被动缩容始终启用，不再提供关闭开关。</p>
 </section>
 <section id="id26">
-<span id="优雅退出相关配置"></span><h4>优雅退出相关配置<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h4>
+<h4>优雅退出相关配置<a class="headerlink" href="#id26" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2797,7 +2800,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 </div>
 </section>
 <section id="id27">
-<span id="性能相关配置"></span><h4>性能相关配置<a class="headerlink" href="#id27" title="Link to this heading">¶</a></h4>
+<h4>性能相关配置<a class="headerlink" href="#id27" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -2939,7 +2942,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 </ol>
 </section>
 <section id="ak-sk">
-<span id="aksk相关配置"></span><h4>AK/SK相关配置<a class="headerlink" href="#ak-sk" title="Link to this heading">¶</a></h4>
+<h4>AK/SK相关配置<a class="headerlink" href="#ak-sk" title="Link to this heading">¶</a></h4>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>

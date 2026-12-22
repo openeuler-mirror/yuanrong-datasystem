@@ -565,14 +565,14 @@ document.addEventListener('DOMContentLoaded', function() {
         </div>
         <article role="main" id="furo-main-content">
           <section class="tex2jax_ignore mathjax_ignore" id="atlas-800-a3-pd-glm-5-1-w8a8">
-<span id="在-atlas-800-a3-上使用-pd-分离方式部署-glm-51-w8a8"></span><h1>在 Atlas 800 A3 上使用 PD 分离方式部署 GLM-5.1-w8a8<a class="headerlink" href="#atlas-800-a3-pd-glm-5-1-w8a8" title="Link to this heading">¶</a></h1>
+<h1>在 Atlas 800 A3 上使用 PD 分离方式部署 GLM-5.1-w8a8<a class="headerlink" href="#atlas-800-a3-pd-glm-5-1-w8a8" title="Link to this heading">¶</a></h1>
 <p>PD 分离架构下，Prefill 节点与 Decode 节点各司其职，通过 MultiConnector 组合 KV Transfer 与 KV Pool 能力。同时，通过 AscendStoreConnector（openYuanrong 后端）实现外部 KV 缓存池，支持前缀缓存复用，可有效降低重复前缀场景下的首 token 时延。</p>
 <section id="id1">
-<span id="方案介绍"></span><h2>方案介绍<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
+<h2>方案介绍<a class="headerlink" href="#id1" title="Link to this heading">¶</a></h2>
 <p>本案例在 4 台 Atlas 800I A3 / Atlas 800T A3 服务器上部署 GLM-5.1-w8a8 模型，使用 PD 分离架构并叠加 openYuanrong Datasystem 作为 KV Pool 后端。其中，两台 A3 作为 Prefill 组，剩余两台 A3 作为 Decode 组。</p>
 </section>
 <section id="id2">
-<span id="准备工作"></span><h2>准备工作<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
+<h2>准备工作<a class="headerlink" href="#id2" title="Link to this heading">¶</a></h2>
 <ul class="simple">
 <li><p><strong>硬件要求</strong>：Atlas 800I A3 或 Atlas 800T A3 ，4机64卡</p></li>
 <li><p><strong>通信网络</strong>：4 台服务器之间已完成灵衢组网，业务网卡和 NPU 通信网络互通。</p></li>
@@ -589,7 +589,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>A3 上配置 <code class="docutils literal notranslate"><span class="pre">VLLM_ASCEND_ENABLE_FUSED_MC2=1</span></code> 可以开启 Prefill/Decode 两侧的 MoE 融合算子。这一能力当前仅支持 <code class="docutils literal notranslate"><span class="pre">W8A8</span></code>，仍属于实验特性，如遇稳定性问题，可先回退为 <code class="docutils literal notranslate"><span class="pre">VLLM_ASCEND_ENABLE_FUSED_MC2=0</span></code>。</p>
 </div>
 <section id="id3">
-<span id="网络检查"></span><h3>网络检查<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
+<h3>网络检查<a class="headerlink" href="#id3" title="Link to this heading">¶</a></h3>
 <p>在每个节点上检查 NPU 状态：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>npu-smi<span class="w"> </span>info
 </pre></div>
@@ -606,22 +606,22 @@ document.addEventListener('DOMContentLoaded', function() {
 </section>
 </section>
 <section id="id4">
-<span id="部署流程"></span><h2>部署流程<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
+<h2>部署流程<a class="headerlink" href="#id4" title="Link to this heading">¶</a></h2>
 <p>在开始部署前，先在所有节点上配置以下环境变量（替换为实际值）：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># ===== 节点 IP（所有节点均需配置） =====</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">P0_IP</span><span class="o">=</span><span class="s2">"&lt;节点0业务IP&gt;"</span><span class="w">      </span><span class="c1"># Prefill 主节点（同时运行 etcd）</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">P1_IP</span><span class="o">=</span><span class="s2">"&lt;节点1业务IP&gt;"</span><span class="w">      </span><span class="c1"># Prefill 节点</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">D0_IP</span><span class="o">=</span><span class="s2">"&lt;节点2业务IP&gt;"</span><span class="w">      </span><span class="c1"># Decode 主节点</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">D1_IP</span><span class="o">=</span><span class="s2">"&lt;节点3业务IP&gt;"</span><span class="w">      </span><span class="c1"># Decode 节点</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">P0_IP</span><span class="si">}</span><span class="s2">"</span><span class="w">         </span><span class="c1"># etcd 部署在节点 0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">P0_IP</span><span class="o">=</span><span class="s2">&quot;&lt;节点0业务IP&gt;&quot;</span><span class="w">      </span><span class="c1"># Prefill 主节点（同时运行 etcd）</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">P1_IP</span><span class="o">=</span><span class="s2">&quot;&lt;节点1业务IP&gt;&quot;</span><span class="w">      </span><span class="c1"># Prefill 节点</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">D0_IP</span><span class="o">=</span><span class="s2">&quot;&lt;节点2业务IP&gt;&quot;</span><span class="w">      </span><span class="c1"># Decode 主节点</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">D1_IP</span><span class="o">=</span><span class="s2">&quot;&lt;节点3业务IP&gt;&quot;</span><span class="w">      </span><span class="c1"># Decode 节点</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">P0_IP</span><span class="si">}</span><span class="s2">&quot;</span><span class="w">         </span><span class="c1"># etcd 部署在节点 0</span>
 
 <span class="c1"># ===== 本节点配置（每台节点按自身情况设置） =====</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">LOCAL_IP</span><span class="o">=</span><span class="s2">"&lt;当前节点业务IP&gt;"</span><span class="w">  </span><span class="c1"># 当前节点的业务 IP</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">NIC_NAME</span><span class="o">=</span><span class="s2">"&lt;业务网卡名&gt;"</span><span class="w">     </span><span class="c1"># 例如 enp3s0、bond0</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">LOCAL_IP</span><span class="o">=</span><span class="s2">&quot;&lt;当前节点业务IP&gt;&quot;</span><span class="w">  </span><span class="c1"># 当前节点的业务 IP</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">NIC_NAME</span><span class="o">=</span><span class="s2">&quot;&lt;业务网卡名&gt;&quot;</span><span class="w">     </span><span class="c1"># 例如 enp3s0、bond0</span>
 </pre></div>
 </div>
 <section id="id5">
-<span id="步骤-1配置内存大页"></span><h3>步骤 1、配置内存大页<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
+<h3>步骤 1、配置内存大页<a class="headerlink" href="#id5" title="Link to this heading">¶</a></h3>
 <p>根据 Hugepagesize 大小选择配置方法，在每个宿主机执行对应命令，分配 500G 大页内存。</p>
 <p>使用命令查看页大小：<code class="docutils literal notranslate"><span class="pre">grep</span> <span class="pre">Huge</span> <span class="pre">/proc/meminfo</span></code>。</p>
 <div class="admonition tip">
@@ -645,23 +645,23 @@ document.addEventListener('DOMContentLoaded', function() {
 <p>执行 <code class="docutils literal notranslate"><span class="pre">grep</span> <span class="pre">Huge</span> <span class="pre">/proc/meminfo</span></code> 查看内存大页配置是否配置成功。</p>
 </section>
 <section id="id6">
-<span id="步骤-2拉取镜像与创建容器"></span><h3>步骤 2、拉取镜像与创建容器<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
+<h3>步骤 2、拉取镜像与创建容器<a class="headerlink" href="#id6" title="Link to this heading">¶</a></h3>
 <section id="id7">
-<span id="拉取镜像"></span><h4>拉取镜像<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h4>
+<h4>拉取镜像<a class="headerlink" href="#id7" title="Link to this heading">¶</a></h4>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>docker<span class="w"> </span>pull<span class="w"> </span>quay.io/ascend/vllm-ascend:v0.18.0-a3
 </pre></div>
 </div>
 <p>如果下载较慢，可将 <code class="docutils literal notranslate"><span class="pre">quay.io</span></code> 替换为 <code class="docutils literal notranslate"><span class="pre">m.daocloud.io/quay.io</span></code> 或 <code class="docutils literal notranslate"><span class="pre">quay.nju.edu.cn</span></code> 以加速拉取。</p>
 </section>
 <section id="id8">
-<span id="创建容器"></span><h4>创建容器<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h4>
+<h4>创建容器<a class="headerlink" href="#id8" title="Link to this heading">¶</a></h4>
 <p>每个节点上创建脚本 <code class="docutils literal notranslate"><span class="pre">start-docker.sh</span></code>，内容如下：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
-<span class="nv">IMAGES_ID</span><span class="o">=</span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span>
-<span class="nv">NAME</span><span class="o">=</span><span class="s2">"</span><span class="nv">$2</span><span class="s2">"</span>
-<span class="nv">SHM_SIZE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$3</span><span class="s2">"</span>
+<span class="nv">IMAGES_ID</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$1</span><span class="s2">&quot;</span>
+<span class="nv">NAME</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$2</span><span class="s2">&quot;</span>
+<span class="nv">SHM_SIZE</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$3</span><span class="s2">&quot;</span>
 
-docker<span class="w"> </span>run<span class="w"> </span>--name<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">NAME</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>-it<span class="w"> </span>-d<span class="w"> </span>--net<span class="o">=</span>host<span class="w"> </span>--shm-size<span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">SHM_SIZE</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+docker<span class="w"> </span>run<span class="w"> </span>--name<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">NAME</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>-it<span class="w"> </span>-d<span class="w"> </span>--net<span class="o">=</span>host<span class="w"> </span>--shm-size<span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">SHM_SIZE</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--privileged<span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-w<span class="w"> </span>/home<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--device<span class="o">=</span>/dev/davinci_manager<span class="w"> </span><span class="se">\</span>
@@ -679,9 +679,9 @@ docker<span class="w"> </span>run<span class="w"> </span>--name<span class="w"> 
 <span class="w">    </span>-v<span class="w"> </span>/tmp:/tmp<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-v<span class="w"> </span>/data:/data<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-v<span class="w"> </span>/usr/share/zoneinfo/Asia/Shanghai:/etc/localtime<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-e<span class="w"> </span><span class="nv">http_proxy</span><span class="o">=</span><span class="s2">"</span><span class="nv">$http_proxy</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-e<span class="w"> </span><span class="nv">https_proxy</span><span class="o">=</span><span class="s2">"</span><span class="nv">$https_proxy</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="s2">"</span><span class="si">${</span><span class="nv">IMAGES_ID</span><span class="si">}</span><span class="s2">"</span>
+<span class="w">    </span>-e<span class="w"> </span><span class="nv">http_proxy</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$http_proxy</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-e<span class="w"> </span><span class="nv">https_proxy</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$https_proxy</span><span class="s2">&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">IMAGES_ID</span><span class="si">}</span><span class="s2">&quot;</span>
 </pre></div>
 </div>
 <p>创建并进入容器：</p>
@@ -691,7 +691,7 @@ docker<span class="w"> </span><span class="nb">exec</span><span class="w"> </spa
 </div>
 </section>
 <section id="transformers">
-<span id="升级-transformers-版本"></span><h4>升级 transformers 版本<a class="headerlink" href="#transformers" title="Link to this heading">¶</a></h4>
+<h4>升级 transformers 版本<a class="headerlink" href="#transformers" title="Link to this heading">¶</a></h4>
 <p>GLM-5 模型要求较高版本的 transformers，进入容器后需先升级：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="nv">transformers</span><span class="o">==</span><span class="m">5</span>.2.0<span class="w"> </span>--no-deps<span class="w"> </span>--force-reinstall
 pip<span class="w"> </span>install<span class="w"> </span><span class="nv">huggingface_hub</span><span class="o">==</span><span class="m">1</span>.5.0<span class="w"> </span>--no-deps<span class="w"> </span>--force-reinstall
@@ -699,13 +699,13 @@ pip<span class="w"> </span>install<span class="w"> </span><span class="nv">huggi
 </div>
 </section>
 <section id="id9">
-<span id="添加补丁"></span><h4>添加补丁<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
+<h4>添加补丁<a class="headerlink" href="#id9" title="Link to this heading">¶</a></h4>
 <p>根据镜像版本打对应的补丁。将补丁文件上传到容器内固定目录 <code class="docutils literal notranslate"><span class="pre">/workspace/yuanrong_patches/</span></code>，然后按版本选择执行。</p>
 <p>准备工作（所有版本通用）：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>mkdir<span class="w"> </span>-p<span class="w"> </span>/workspace/yuanrong_patches
 
-git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.email<span class="w"> </span><span class="s2">"deploy@local"</span>
-git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.name<span class="w"> </span><span class="s2">"deploy"</span>
+git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.email<span class="w"> </span><span class="s2">&quot;deploy@local&quot;</span>
+git<span class="w"> </span>config<span class="w"> </span>--global<span class="w"> </span>user.name<span class="w"> </span><span class="s2">&quot;deploy&quot;</span>
 </pre></div>
 </div>
 <p>根据 vllm-ascend 版本打补丁：</p>
@@ -786,17 +786,17 @@ git<span class="w"> </span>am<span class="w"> </span>/workspace/yuanrong_patches
 </section>
 </section>
 <section id="etcd">
-<span id="步骤-3安装并启动-etcd"></span><h3>步骤 3、安装并启动 etcd<a class="headerlink" href="#etcd" title="Link to this heading">¶</a></h3>
+<h3>步骤 3、安装并启动 etcd<a class="headerlink" href="#etcd" title="Link to this heading">¶</a></h3>
 <p>示例为单实例部署，etcd 只需在 P 主节点安装和启动，其他节点无需操作。</p>
 <section id="id10">
-<span id="安装-etcd"></span><h4>安装 etcd<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
+<h4>安装 etcd<a class="headerlink" href="#id10" title="Link to this heading">¶</a></h4>
 <p>openYuanrong 服务启动脚本依赖 <code class="docutils literal notranslate"><span class="pre">etcd</span></code> 和 <code class="docutils literal notranslate"><span class="pre">etcdctl</span></code>。至少在节点0（P0节点）安装，其他节点连接同一个 etcd。</p>
 <p>执行如下脚本下载并安装 etcd。若本地已有 etcd 安装包，可跳过 <code class="docutils literal notranslate"><span class="pre">wget</span></code> 下载步骤。</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">ETCD_VERSION</span><span class="o">=</span><span class="s2">"v3.5.12"</span>
-<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>uname<span class="w"> </span>-m<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"aarch64"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">"linux-arm64"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">ETCD_VERSION</span><span class="o">=</span><span class="s2">&quot;v3.5.12&quot;</span>
+<span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">&quot;</span><span class="k">$(</span>uname<span class="w"> </span>-m<span class="k">)</span><span class="s2">&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;aarch64&quot;</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">&quot;linux-arm64&quot;</span>
 <span class="k">else</span>
-<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">"linux-amd64"</span>
+<span class="w">  </span><span class="nv">ETCD_ARCH</span><span class="o">=</span><span class="s2">&quot;linux-amd64&quot;</span>
 <span class="k">fi</span>
 wget<span class="w"> </span>https://github.com/etcd-io/etcd/releases/download/<span class="si">${</span><span class="nv">ETCD_VERSION</span><span class="si">}</span>/etcd-<span class="si">${</span><span class="nv">ETCD_VERSION</span><span class="si">}</span>-<span class="si">${</span><span class="nv">ETCD_ARCH</span><span class="si">}</span>.tar.gz
 tar<span class="w"> </span>-xvf<span class="w"> </span>etcd-<span class="si">${</span><span class="nv">ETCD_VERSION</span><span class="si">}</span>-<span class="si">${</span><span class="nv">ETCD_ARCH</span><span class="si">}</span>.tar.gz
@@ -811,11 +811,11 @@ etcdctl<span class="w"> </span>version
 </div>
 </section>
 <section id="id11">
-<span id="启动-etcd"></span><h4>启动 etcd<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
+<h4>启动 etcd<a class="headerlink" href="#id11" title="Link to this heading">¶</a></h4>
 <p>创建启动脚本 <code class="docutils literal notranslate"><span class="pre">run_etcd.sh</span></code>，在节点 0（P0节点）启动 etcd：</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="k">:-</span><span class="si">${</span><span class="nv">P0_IP</span><span class="si">}}</span><span class="s2">"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="k">:-</span><span class="si">${</span><span class="nv">P0_IP</span><span class="si">}}</span><span class="s2">&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PORT</span><span class="o">=</span><span class="m">2379</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PEER_PORT</span><span class="o">=</span><span class="m">2380</span>
 
@@ -831,15 +831,15 @@ etcd<span class="w"> </span><span class="se">\</span>
 
 sleep<span class="w"> </span><span class="m">3</span>
 
-etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>put<span class="w"> </span>key<span class="w"> </span><span class="s2">"value"</span>
-etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>get<span class="w"> </span>key
+etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>put<span class="w"> </span>key<span class="w"> </span><span class="s2">&quot;value&quot;</span>
+etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>get<span class="w"> </span>key
 
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"ETCD start finished, log dir: /tmp/etcd.log"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">&quot;ETCD start finished, log dir: /tmp/etcd.log&quot;</span>
 </pre></div>
 </div>
 <p>验证 etcd 服务可用：</p>
-<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># 方式1，预期输出：{"health":"true","reason":""}</span>
-etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>endpoint<span class="w"> </span>health
+<div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># 方式1，预期输出：{&quot;health&quot;:&quot;true&quot;,&quot;reason&quot;:&quot;&quot;}</span>
+etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:</span><span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span>endpoint<span class="w"> </span>health
 
 <span class="c1"># 方式2，预期输出：100.100.xxx.xxx:2379 is healthy: successfully committed proposal: took = 1.43913ms</span>
 curl<span class="w"> </span>-L<span class="w"> </span>http://<span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span>:<span class="si">${</span><span class="nv">ETCD_PORT</span><span class="si">}</span>/health
@@ -848,9 +848,9 @@ curl<span class="w"> </span>-L<span class="w"> </span>http://<span class="si">${
 </section>
 </section>
 <section id="openyuanrong">
-<span id="步骤-4安装并启动-openyuanrong-服务"></span><h3>步骤 4、安装并启动 openYuanrong 服务<a class="headerlink" href="#openyuanrong" title="Link to this heading">¶</a></h3>
+<h3>步骤 4、安装并启动 openYuanrong 服务<a class="headerlink" href="#openyuanrong" title="Link to this heading">¶</a></h3>
 <section id="openyuanrong-datasystem">
-<span id="安装-openyuanrong-datasystem"></span><h4>安装 openYuanrong Datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h4>
+<h4>安装 openYuanrong Datasystem<a class="headerlink" href="#openyuanrong-datasystem" title="Link to this heading">¶</a></h4>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>若执行 <code class="docutils literal notranslate"><span class="pre">getconf</span> <span class="pre">PAGE_SIZE</span></code> 显示的页大小为 64k，需要使用 64k 包，请联系我们的支持团队获取安装包。</p>
@@ -861,18 +861,18 @@ pip<span class="w"> </span>install<span class="w"> </span>openyuanrong_datasyste
 </pre></div>
 </div>
 <p>验证安装：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import yr.datasystem; print('Yuanrong Datasystem 安装成功')"</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;import yr.datasystem; print(&#39;Yuanrong Datasystem 安装成功&#39;)&quot;</span>
 </pre></div>
 </div>
 </section>
 <section id="id12">
-<span id="启动-openyuanrong-服务"></span><h4>启动 openYuanrong 服务<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h4>
+<h4>启动 openYuanrong 服务<a class="headerlink" href="#id12" title="Link to this heading">¶</a></h4>
 <p>所有节点都需要启动 openYuanrong Datasystem Worker，并连接到节点 0 上的 etcd。</p>
 <p>在每个节点创建 <code class="docutils literal notranslate"><span class="pre">run_yr_worker.sh</span></code>，修改 <code class="docutils literal notranslate"><span class="pre">HOST_IP</span></code> 和 <code class="docutils literal notranslate"><span class="pre">ETCD_IP</span></code>（可直接引用上方定义的环境变量，如 <code class="docutils literal notranslate"><span class="pre">export</span> <span class="pre">HOST_IP=&quot;${P0_IP}&quot;</span></code>）：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">HOST_IP</span><span class="k">:-</span><span class="p">&lt;当前节点IP&gt;</span><span class="si">}</span><span class="s2">"</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="k">:-</span><span class="si">${</span><span class="nv">P0_IP</span><span class="si">}}</span><span class="s2">"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HOST_IP</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">HOST_IP</span><span class="k">:-</span><span class="p">&lt;当前节点IP&gt;</span><span class="si">}</span><span class="s2">&quot;</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_IP</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="k">:-</span><span class="si">${</span><span class="nv">P0_IP</span><span class="si">}}</span><span class="s2">&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">WORKER_PORT</span><span class="o">=</span><span class="m">18481</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">ETCD_PORT</span><span class="o">=</span><span class="m">2379</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">SHM_SIZE</span><span class="o">=</span><span class="m">512000</span>
@@ -894,9 +894,9 @@ dscli<span class="w"> </span>start<span class="w"> </span>--interleave<span clas
 </section>
 </section>
 <section id="vllm">
-<span id="步骤-5部署-vllm-服务"></span><h3>步骤 5、部署 vLLM 服务<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
+<h3>步骤 5、部署 vLLM 服务<a class="headerlink" href="#vllm" title="Link to this heading">¶</a></h3>
 <section id="id13">
-<span id="准备部署脚本"></span><h4>准备部署脚本<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
+<h4>准备部署脚本<a class="headerlink" href="#id13" title="Link to this heading">¶</a></h4>
 <p>以下所有步骤均在 <code class="docutils literal notranslate"><span class="pre">/workspace/glm5-a3-large-ep</span></code> 下执行。</p>
 <ol class="arabic">
 <li><p>拷贝 vLLM 相关脚本到 <code class="docutils literal notranslate"><span class="pre">/workspace/glm5-a3-large-ep</span></code> 目录。</p>
@@ -912,10 +912,10 @@ cp<span class="w"> </span>/vllm-workspace/vllm-ascend/examples/disaggregated_pre
 <p>在节点 0 和 1（Prefill 节点）上分别创建 <code class="docutils literal notranslate"><span class="pre">run_dp_template.sh</span></code>，脚本会从环境变量 <code class="docutils literal notranslate"><span class="pre">NIC_NAME</span></code> 和 <code class="docutils literal notranslate"><span class="pre">LOCAL_IP</span></code> 读取网卡名和本机 IP（已在部署流程开头配置）。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nv">nic_name</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">NIC_NAME</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="c1"># change to your own nic name</span>
-<span class="nv">local_ip</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">LOCAL_IP</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="c1"># change to your own ip</span>
+<span class="nv">nic_name</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">NIC_NAME</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="c1"># change to your own nic name</span>
+<span class="nv">local_ip</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">LOCAL_IP</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="c1"># change to your own ip</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_ASCEND_ENABLE_FUSED_MC2</span><span class="o">=</span><span class="m">1</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">"AIV"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">&quot;AIV&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_ASCEND_ENABLE_FLASHCOMM1</span><span class="o">=</span><span class="m">1</span>
 
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_IF_IP</span><span class="o">=</span><span class="nv">$local_ip</span>
@@ -937,7 +937,7 @@ cp<span class="w"> </span>/vllm-workspace/vllm-ascend/examples/disaggregated_pre
 <span class="nb">export</span><span class="w"> </span><span class="nv">LD_LIBRARY_PATH</span><span class="o">=</span><span class="nv">$LD_LIBRARY_PATH</span>:/usr/local/lib
 
 <span class="c1"># Yuanrong</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span class="w"> </span><span class="se">\</span>
@@ -949,11 +949,11 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span
 <span class="w">    </span>--data-parallel-rpc-port<span class="w"> </span><span class="nv">$6</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tensor-parallel-size<span class="w"> </span><span class="nv">$7</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable-expert-parallel<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--speculative-config<span class="w"> </span><span class="s1">'{"num_speculative_tokens": 3, "method":"deepseek_mtp"}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speculative-config<span class="w"> </span><span class="s1">&#39;{&quot;num_speculative_tokens&quot;: 3, &quot;method&quot;:&quot;deepseek_mtp&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--seed<span class="w"> </span><span class="m">1024</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--served-model-name<span class="w"> </span>glm-5.1<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-model-len<span class="w"> </span><span class="m">202752</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--additional-config<span class="w"> </span><span class="s1">'{"enable_npugraph_ex": true, "fuse_muls_add":true,"multistream_overlap_shared_expert":true,"recompute_scheduler_enable" : true}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--additional-config<span class="w"> </span><span class="s1">&#39;{&quot;enable_npugraph_ex&quot;: true, &quot;fuse_muls_add&quot;:true,&quot;multistream_overlap_shared_expert&quot;:true,&quot;recompute_scheduler_enable&quot; : true}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-num-batched-tokens<span class="w"> </span><span class="m">4096</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--trust-remote-code<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-num-seqs<span class="w"> </span><span class="m">64</span><span class="w"> </span><span class="se">\</span>
@@ -964,40 +964,40 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span
 <span class="w">    </span>--tool-call-parser<span class="w"> </span>glm47<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--reasoning-parser<span class="w"> </span>glm45<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--kv-transfer-config<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="s1">'{</span>
-<span class="s1">        "kv_connector": "MultiConnector",</span>
-<span class="s1">        "kv_role": "kv_producer",</span>
-<span class="s1">        "engine_id": "0",</span>
-<span class="s1">        "kv_connector_extra_config": {</span>
-<span class="s1">            "connectors": [</span>
+<span class="w">    </span><span class="s1">&#39;{</span>
+<span class="s1">        &quot;kv_connector&quot;: &quot;MultiConnector&quot;,</span>
+<span class="s1">        &quot;kv_role&quot;: &quot;kv_producer&quot;,</span>
+<span class="s1">        &quot;engine_id&quot;: &quot;0&quot;,</span>
+<span class="s1">        &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">            &quot;connectors&quot;: [</span>
 <span class="s1">                {</span>
-<span class="s1">                    "kv_connector": "MooncakeConnectorV1",</span>
-<span class="s1">                    "kv_role": "kv_producer",</span>
-<span class="s1">                    "kv_port": "30000",</span>
-<span class="s1">                    "kv_connector_module_path": "vllm_ascend.distributed.mooncake_connector",</span>
-<span class="s1">                    "kv_connector_extra_config": {</span>
-<span class="s1">                        "use_ascend_direct": true,</span>
-<span class="s1">                        "prefill": {</span>
-<span class="s1">                            "dp_size": 2,</span>
-<span class="s1">                            "tp_size": 16</span>
+<span class="s1">                    &quot;kv_connector&quot;: &quot;MooncakeConnectorV1&quot;,</span>
+<span class="s1">                    &quot;kv_role&quot;: &quot;kv_producer&quot;,</span>
+<span class="s1">                    &quot;kv_port&quot;: &quot;30000&quot;,</span>
+<span class="s1">                    &quot;kv_connector_module_path&quot;: &quot;vllm_ascend.distributed.mooncake_connector&quot;,</span>
+<span class="s1">                    &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">                        &quot;use_ascend_direct&quot;: true,</span>
+<span class="s1">                        &quot;prefill&quot;: {</span>
+<span class="s1">                            &quot;dp_size&quot;: 2,</span>
+<span class="s1">                            &quot;tp_size&quot;: 16</span>
 <span class="s1">                        },</span>
-<span class="s1">                        "decode": {</span>
-<span class="s1">                            "dp_size": 2,</span>
-<span class="s1">                            "tp_size": 16</span>
+<span class="s1">                        &quot;decode&quot;: {</span>
+<span class="s1">                            &quot;dp_size&quot;: 2,</span>
+<span class="s1">                            &quot;tp_size&quot;: 16</span>
 <span class="s1">                        }</span>
 <span class="s1">                    }</span>
 <span class="s1">                },</span>
 <span class="s1">                {</span>
-<span class="s1">                    "kv_connector": "AscendStoreConnector",</span>
-<span class="s1">                    "kv_role": "kv_producer",</span>
-<span class="s1">                    "kv_connector_extra_config": {</span>
-<span class="s1">                        "lookup_rpc_port": "0",</span>
-<span class="s1">                        "backend": "yuanrong"</span>
+<span class="s1">                    &quot;kv_connector&quot;: &quot;AscendStoreConnector&quot;,</span>
+<span class="s1">                    &quot;kv_role&quot;: &quot;kv_producer&quot;,</span>
+<span class="s1">                    &quot;kv_connector_extra_config&quot;: {</span>
+<span class="s1">                        &quot;lookup_rpc_port&quot;: &quot;0&quot;,</span>
+<span class="s1">                        &quot;backend&quot;: &quot;yuanrong&quot;</span>
 <span class="s1">                    }</span>
 <span class="s1">                }</span>
 <span class="s1">            ]</span>
 <span class="s1">        }</span>
-<span class="s1">    }'</span>
+<span class="s1">    }&#39;</span>
 </pre></div>
 </div>
 </li>
@@ -1005,10 +1005,10 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span
 <p>在节点 2 和 3（Decode 节点）上分别创建 <code class="docutils literal notranslate"><span class="pre">run_dp_template.sh</span></code>。脚本会从环境变量 <code class="docutils literal notranslate"><span class="pre">NIC_NAME</span></code> 和 <code class="docutils literal notranslate"><span class="pre">LOCAL_IP</span></code> 读取网卡名和本机 IP（已在部署流程开头配置）。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="ch">#!/bin/bash</span>
 
-<span class="nv">nic_name</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">NIC_NAME</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="c1"># change to your own nic name</span>
-<span class="nv">local_ip</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">LOCAL_IP</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="c1"># change to your own ip</span>
+<span class="nv">nic_name</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">NIC_NAME</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="c1"># change to your own nic name</span>
+<span class="nv">local_ip</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">LOCAL_IP</span><span class="k">:-</span><span class="nv">xxxx</span><span class="si">}</span><span class="s2">&quot;</span><span class="w"> </span><span class="c1"># change to your own ip</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_ASCEND_ENABLE_FUSED_MC2</span><span class="o">=</span><span class="m">1</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">"AIV"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_OP_EXPANSION_MODE</span><span class="o">=</span><span class="s2">&quot;AIV&quot;</span>
 
 <span class="nb">export</span><span class="w"> </span><span class="nv">HCCL_IF_IP</span><span class="o">=</span><span class="nv">$local_ip</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">GLOO_SOCKET_IFNAME</span><span class="o">=</span><span class="nv">$nic_name</span>
@@ -1035,7 +1035,7 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span
 <span class="nb">export</span><span class="w"> </span><span class="nv">LD_LIBRARY_PATH</span><span class="o">=</span><span class="nv">$LD_LIBRARY_PATH</span>:/usr/local/lib
 
 <span class="c1"># Yuanrong</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">"</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481"</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">DS_WORKER_ADDR</span><span class="o">=</span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">local_ip</span><span class="si">}</span><span class="s2">:18481&quot;</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">PYTHONHASHSEED</span><span class="o">=</span><span class="m">0</span>
 
 vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span class="w"> </span><span class="se">\</span>
@@ -1047,13 +1047,13 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span
 <span class="w">    </span>--data-parallel-rpc-port<span class="w"> </span><span class="nv">$6</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--tensor-parallel-size<span class="w"> </span><span class="nv">$7</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--enable-expert-parallel<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--speculative-config<span class="w"> </span><span class="s1">'{"num_speculative_tokens": 3,  "method":"deepseek_mtp"}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speculative-config<span class="w"> </span><span class="s1">&#39;{&quot;num_speculative_tokens&quot;: 3,  &quot;method&quot;:&quot;deepseek_mtp&quot;}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--seed<span class="w"> </span><span class="m">1024</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--served-model-name<span class="w"> </span>glm-5.1<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-model-len<span class="w"> </span><span class="m">202752</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-num-batched-tokens<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--compilation-config<span class="w"> </span><span class="s1">'{"cudagraph_mode":"FULL_DECODE_ONLY", "cudagraph_capture_sizes":[4, 8, 12, 16, 20, 24, 28, 32]}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>--additional-config<span class="w"> </span><span class="s1">'{"enable_npugraph_ex": true, "fuse_muls_add":true,"multistream_overlap_shared_expert":true,"recompute_scheduler_enable" : true}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--compilation-config<span class="w"> </span><span class="s1">&#39;{&quot;cudagraph_mode&quot;:&quot;FULL_DECODE_ONLY&quot;, &quot;cudagraph_capture_sizes&quot;:[4, 8, 12, 16, 20, 24, 28, 32]}&#39;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--additional-config<span class="w"> </span><span class="s1">&#39;{&quot;enable_npugraph_ex&quot;: true, &quot;fuse_muls_add&quot;:true,&quot;multistream_overlap_shared_expert&quot;:true,&quot;recompute_scheduler_enable&quot; : true}&#39;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--trust-remote-code<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--max-num-seqs<span class="w"> </span><span class="m">8</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--gpu-memory-utilization<span class="w"> </span><span class="m">0</span>.92<span class="w"> </span><span class="se">\</span>
@@ -1063,39 +1063,39 @@ vllm<span class="w"> </span>serve<span class="w"> </span>/data/GLM-5.1-w8a8<span
 <span class="w">    </span>--tool-call-parser<span class="w"> </span>glm47<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--reasoning-parser<span class="w"> </span>glm45<span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>--kv-transfer-config<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="s2">"{</span>
-<span class="s2">        \"kv_connector\": \"MultiConnector\",</span>
-<span class="s2">        \"kv_role\": \"kv_consumer\",</span>
-<span class="s2">        \"kv_connector_extra_config\": {</span>
-<span class="s2">            \"connectors\": [</span>
+<span class="w">    </span><span class="s2">&quot;{</span>
+<span class="s2">        \&quot;kv_connector\&quot;: \&quot;MultiConnector\&quot;,</span>
+<span class="s2">        \&quot;kv_role\&quot;: \&quot;kv_consumer\&quot;,</span>
+<span class="s2">        \&quot;kv_connector_extra_config\&quot;: {</span>
+<span class="s2">            \&quot;connectors\&quot;: [</span>
 <span class="s2">                {</span>
-<span class="s2">                    \"kv_connector\": \"MooncakeConnectorV1\",</span>
-<span class="s2">                    \"kv_role\": \"kv_consumer\",</span>
-<span class="s2">                    \"kv_port\": \"30100\",</span>
-<span class="s2">                    \"kv_connector_module_path\": \"vllm_ascend.distributed.mooncake_connector\",</span>
-<span class="s2">                    \"kv_connector_extra_config\": {</span>
-<span class="s2">                        \"use_ascend_direct\": true,</span>
-<span class="s2">                        \"prefill\": {</span>
-<span class="s2">                            \"dp_size\": 2,</span>
-<span class="s2">                            \"tp_size\": 16</span>
+<span class="s2">                    \&quot;kv_connector\&quot;: \&quot;MooncakeConnectorV1\&quot;,</span>
+<span class="s2">                    \&quot;kv_role\&quot;: \&quot;kv_consumer\&quot;,</span>
+<span class="s2">                    \&quot;kv_port\&quot;: \&quot;30100\&quot;,</span>
+<span class="s2">                    \&quot;kv_connector_module_path\&quot;: \&quot;vllm_ascend.distributed.mooncake_connector\&quot;,</span>
+<span class="s2">                    \&quot;kv_connector_extra_config\&quot;: {</span>
+<span class="s2">                        \&quot;use_ascend_direct\&quot;: true,</span>
+<span class="s2">                        \&quot;prefill\&quot;: {</span>
+<span class="s2">                            \&quot;dp_size\&quot;: 2,</span>
+<span class="s2">                            \&quot;tp_size\&quot;: 16</span>
 <span class="s2">                        },</span>
-<span class="s2">                        \"decode\": {</span>
-<span class="s2">                            \"dp_size\": 2,</span>
-<span class="s2">                            \"tp_size\": 16</span>
+<span class="s2">                        \&quot;decode\&quot;: {</span>
+<span class="s2">                            \&quot;dp_size\&quot;: 2,</span>
+<span class="s2">                            \&quot;tp_size\&quot;: 16</span>
 <span class="s2">                        }</span>
 <span class="s2">                    }</span>
 <span class="s2">                },</span>
 <span class="s2">                {</span>
-<span class="s2">                    \"kv_connector\": \"AscendStoreConnector\",</span>
-<span class="s2">                    \"kv_role\": \"kv_consumer\",</span>
-<span class="s2">                    \"kv_connector_extra_config\": {</span>
-<span class="s2">                        \"lookup_rpc_port\": \"</span><span class="nv">$4</span><span class="s2">\",</span>
-<span class="s2">                        \"backend\": \"yuanrong\"</span>
+<span class="s2">                    \&quot;kv_connector\&quot;: \&quot;AscendStoreConnector\&quot;,</span>
+<span class="s2">                    \&quot;kv_role\&quot;: \&quot;kv_consumer\&quot;,</span>
+<span class="s2">                    \&quot;kv_connector_extra_config\&quot;: {</span>
+<span class="s2">                        \&quot;lookup_rpc_port\&quot;: \&quot;</span><span class="nv">$4</span><span class="s2">\&quot;,</span>
+<span class="s2">                        \&quot;backend\&quot;: \&quot;yuanrong\&quot;</span>
 <span class="s2">                    }</span>
 <span class="s2">                }</span>
 <span class="s2">            ]</span>
 <span class="s2">        }</span>
-<span class="s2">    }"</span>
+<span class="s2">    }&quot;</span>
 </pre></div>
 </div>
 </li>
@@ -1126,7 +1126,7 @@ python<span class="w"> </span>load_balance_proxy_server_example.py<span class="w
 </ol>
 </section>
 <section id="id14">
-<span id="启动-vllm-服务"></span><h4>启动 vLLM 服务<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h4>
+<h4>启动 vLLM 服务<a class="headerlink" href="#id14" title="Link to this heading">¶</a></h4>
 <p>每个节点对应执行以下命令拉起 vLLM 服务</p>
 <p>节点 0（Prefill 节点）：</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span>python launch_online_dp.py --dp-size 2 --tp-size 16 --dp-size-local 1 --dp-rank-start 0 --dp-address ${P0_IP} --dp-rpc-port 10521 --vllm-start-port 6700
@@ -1152,40 +1152,40 @@ python<span class="w"> </span>load_balance_proxy_server_example.py<span class="w
 </section>
 </section>
 <section id="id15">
-<span id="测试验证"></span><h2>测试验证<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
+<h2>测试验证<a class="headerlink" href="#id15" title="Link to this heading">¶</a></h2>
 <section id="id16">
-<span id="执行推理请求"></span><h3>执行推理请求<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Accept: application/json"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<h3>执行推理请求<a class="headerlink" href="#id16" title="Link to this heading">¶</a></h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">&quot;Accept: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span>-X<span class="w"> </span>POST<span class="w"> </span><span class="se">\</span>
-<span class="w">    </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">        "model": "glm-5.1",</span>
-<span class="s1">        "messages": [{</span>
-<span class="s1">            "role": "user",</span>
-<span class="s1">            "content": "你好"</span>
+<span class="w">    </span>-d<span class="w"> </span><span class="s1">&#39;{</span>
+<span class="s1">        &quot;model&quot;: &quot;glm-5.1&quot;,</span>
+<span class="s1">        &quot;messages&quot;: [{</span>
+<span class="s1">            &quot;role&quot;: &quot;user&quot;,</span>
+<span class="s1">            &quot;content&quot;: &quot;你好&quot;</span>
 <span class="s1">        }],</span>
-<span class="s1">        "stream": false,</span>
-<span class="s1">        "temperature": 0,</span>
-<span class="s1">        "max_tokens": 256</span>
-<span class="s1">    }'</span><span class="w"> </span>http://<span class="si">${</span><span class="nv">P0_IP</span><span class="si">}</span>:8088/v1/chat/completions
+<span class="s1">        &quot;stream&quot;: false,</span>
+<span class="s1">        &quot;temperature&quot;: 0,</span>
+<span class="s1">        &quot;max_tokens&quot;: 256</span>
+<span class="s1">    }&#39;</span><span class="w"> </span>http://<span class="si">${</span><span class="nv">P0_IP</span><span class="si">}</span>:8088/v1/chat/completions
 </pre></div>
 </div>
 </section>
 <section id="metrics">
-<span id="查看-metrics"></span><h3>查看 metrics<a class="headerlink" href="#metrics" title="Link to this heading">¶</a></h3>
+<h3>查看 metrics<a class="headerlink" href="#metrics" title="Link to this heading">¶</a></h3>
 <p>代理不会聚合各后端的 metrics，建议直接查看具体后端实例：</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://<span class="si">${</span><span class="nv">P0_IP</span><span class="si">}</span>:6700/metrics<span class="w"> </span><span class="p">|</span><span class="w"> </span>head
 </pre></div>
 </div>
 </section>
 <section id="id17">
-<span id="缓存命中率监控"></span><h3>缓存命中率监控<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
+<h3>缓存命中率监控<a class="headerlink" href="#id17" title="Link to this heading">¶</a></h3>
 <p><code class="docutils literal notranslate"><span class="pre">launch_online_dp.py</span></code> 默认将 vLLM 日志输出到当前工作目录下的 <code class="docutils literal notranslate"><span class="pre">vllm_log.log</span></code>。</p>
 <div class="highlight-sh notranslate"><div class="highlight"><pre><span></span><span class="c1"># 查看最新日志</span>
 tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log
 
 <span class="c1"># 实时监控命中率相关日志</span>
-tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">"Prefix cache hit rate|External prefix cache hit rate|num_computed_tokens"</span>
+tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s2">&quot;Prefix cache hit rate|External prefix cache hit rate|num_computed_tokens&quot;</span>
 </pre></div>
 </div>
 </section>
@@ -1224,7 +1224,7 @@ tail<span class="w"> </span>-f<span class="w"> </span>vllm_log.log<span class="w
 </li>
 <li><p><strong>etcd 连接失败</strong></p>
 <p>在节点 0 检查 etcd 健康状态，并确认其他节点可以访问节点 0 的 <code class="docutils literal notranslate"><span class="pre">2379</span></code> 端口：</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:2379"</span><span class="w"> </span>endpoint<span class="w"> </span>health
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>etcdctl<span class="w"> </span>--endpoints<span class="w"> </span><span class="s2">&quot;</span><span class="si">${</span><span class="nv">ETCD_IP</span><span class="si">}</span><span class="s2">:2379&quot;</span><span class="w"> </span>endpoint<span class="w"> </span>health
 </pre></div>
 </div>
 </li>
