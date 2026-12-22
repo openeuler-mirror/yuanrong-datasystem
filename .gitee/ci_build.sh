@@ -125,8 +125,6 @@ function run_compile() {
     process_dir "${datasystem_dir}/build/tests/ut" \
     "ds_ut" "ds_ut_stream" "ds_ut_object" &
     process_dir "${datasystem_dir}/build/src/datasystem/worker" "datasystem_worker" &
-    process_dir "${datasystem_dir}/build/tests/perf/zmq" \
-    "zmq_perf_agent" "zmq_perf_client" "zmq_perf_server" &
     wait
     echo "[TIMER] Strip cost: $(($(date +%s) - base_time)) seconds"
     rm -rf docs cmake k8s

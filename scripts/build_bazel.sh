@@ -237,10 +237,6 @@ function build_datasystem_bazel() {
   if is_on "${PACKAGE_PYTHON}"; then
     targets+=("//bazel:datasystem_wheel")
   fi
-  # Tools (only when tests enabled, matching CMake behavior)
-  if [[ "${RUN_TESTS}" != "off" ]]; then
-    targets+=("//:curve_keygen_file")
-  fi
   # Strip/sym artifacts (only for non-debug builds)
   if [[ "${BUILD_TYPE}" != "Debug" ]] && is_on "${ENABLE_STRIP}"; then
     targets+=(
@@ -385,9 +381,6 @@ function _bazel_install_outputs() {
     mkdir -p "${DS_DIR}/tools"
     if [[ -f "${bazel_bin}/yr/datasystem/tools/hashring_parser" ]]; then
       cp -f "${bazel_bin}/yr/datasystem/tools/hashring_parser" "${DS_DIR}/tools/"
-    fi
-    if [[ -f "${bazel_bin}/yr/datasystem/tools/curve_keygen" ]]; then
-      cp -f "${bazel_bin}/yr/datasystem/tools/curve_keygen" "${DS_DIR}/tools/"
     fi
   fi
 
