@@ -48,6 +48,7 @@ public:
     bool IsQuarantined() const;
     size_t FabricMemoryBytes() const;
     uint64_t RegistrationEpoch() const;
+    uint64_t SessionId() const { return transferExecutor_->SessionId(); }
     Status Shutdown();
 
 private:

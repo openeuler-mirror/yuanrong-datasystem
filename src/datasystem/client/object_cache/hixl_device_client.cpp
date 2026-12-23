@@ -476,7 +476,10 @@ Status ObjectClientImpl::WriteHccsGroup(const HostPort &worker, const std::vecto
     bool safeToRelease = true;
     auto rc = PrepareWrite(keys, blobs, routed, context, worker, *rpc, *session, memoryRefCount_,
                            routed ? std::atomic_load(&routing_) : nullptr, allocations, publish, batches);
-    if (rc.IsOk() && !publish.object_info().empty()) {
+    if (rc.IsError()) {
+        LOG(ERROR) << "HIXL write prepare failed: session_id=" << session->transport.SessionId()
+                   << " worker=" << worker.ToString() << " code=" << rc.GetCode();
+    } else if (!publish.object_info().empty()) {
         auto write = session->transport.Transfer(transfer::HixlOp::Write, std::move(batches), Deadline());
         safeToRelease = write.safeToRelease;
         rc = std::move(write.status);
@@ -485,6 +488,9 @@ Status ObjectClientImpl::WriteHccsGroup(const HostPort &worker, const std::vecto
             rc = remainingMs > 0
                 ? PublishWrite(*rpc, worker, context, param, remainingMs, routed, publish, confirmed, usedHixl)
                 : Status(K_RPC_DEADLINE_EXCEEDED, "HIXL deadline expired before publish");
+            LOG_IF(ERROR, rc.IsError())
+                << "HIXL write publish failed: session_id=" << session->transport.SessionId()
+                << " worker=" << worker.ToString() << " code=" << rc.GetCode();
         }
     }
     if (rc.IsError() && !allocations.empty()) {
@@ -492,7 +498,10 @@ Status ObjectClientImpl::WriteHccsGroup(const HostPort &worker, const std::vecto
         const auto cleanup = rpc->Invoke(worker, "DecreaseReference", [&](client::WorkerRpcClient &c) {
             return c.ReleaseHixlWrites(context, allocations, !safeToRelease);
         });
-        LOG_IF_ERROR(cleanup.status, "Worker will recover unreturned HIXL writes");
+        LOG_IF(ERROR, cleanup.status.IsError())
+            << "HIXL write DecreaseReference failed: session_id=" << session->transport.SessionId()
+            << " worker=" << worker.ToString() << " status=" << cleanup.status
+            << "; Worker will recover unreturned HIXL writes";
     }
     return rc;
 }
@@ -714,7 +723,14 @@ Status ObjectClientImpl::HixlReadBatch::Fetch(HixlReadGroup &group, int64_t subT
     auto refsRc = CollectDeviceReadRefs(group.response, client.hixlOptions_->mode, client.memoryRefCount_,
                                         group.refs, group.owner == api->hostPort_, boundShmAddress,
                                         group.forwardedLocalRefs);
-    RETURN_IF_NOT_OK(group.status.IsError() ? group.status : refsRc);
+    if (group.status.IsError()) {
+        if (auto session = std::atomic_load(&client.hixl_)) {
+            LOG(ERROR) << "HIXL Get failed: session_id=" << session->transport.SessionId()
+                       << " worker=" << group.owner.ToString() << " code=" << group.status.GetCode();
+        }
+        return group.status;
+    }
+    RETURN_IF_NOT_OK(refsRc);
     CHECK_FAIL_RETURN_STATUS(payloads.empty() && group.response.payload_info().empty()
                                  && static_cast<size_t>(group.response.objects_size()) == group.count,
                              K_INVALID, "Unexpected device Get response");

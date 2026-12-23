@@ -55,6 +55,7 @@ ds_cc_test(
     deps = [
         "//src/datasystem/client/object_cache:hixl_device_batch",
         "//src/datasystem/common/device/ascend:acl_device_manager",
+        "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/transfer/hixl:hixl_runtime",
         "//src/datasystem/common/transfer/hixl:hixl_transport",
     ],

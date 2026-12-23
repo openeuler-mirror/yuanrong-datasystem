@@ -83,6 +83,7 @@ public:
     HixlTransferResult Execute(const HixlTransferTask &task);
     Status Shutdown();
     const HixlOptions &Options() const { return options_; }
+    uint64_t SessionId() const { return sessionId_; }
     bool IsQuarantined() const { return quarantined_.load(); }
     size_t FabricMemoryBytes() const { return fabricBytes_.load(std::memory_order_relaxed); }
     uint64_t RegistrationEpoch() const { return registrationEpoch_.load(std::memory_order_acquire); }
@@ -94,6 +95,7 @@ private:
         bool ownsBacking;
         int32_t allocationDevice;
         std::vector<std::pair<int32_t, DsHixlMemHandle>> handles;
+        uint64_t id;
     };
     struct Connection {
         std::shared_timed_mutex mutex;
@@ -117,6 +119,8 @@ private:
     const HixlOptions options_;
     const DsHixlApi &api_;
     const HixlDeviceBinder bind_;
+    const uint64_t sessionId_;
+    uint64_t nextRegionId_ = 0;
     mutable std::shared_timed_mutex lifecycle_;
     std::map<int32_t, DsHixlEngineHandle> engines_;
     std::map<int32_t, std::string> endpoints_;
