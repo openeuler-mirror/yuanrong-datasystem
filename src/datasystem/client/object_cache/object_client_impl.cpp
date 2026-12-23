@@ -1494,18 +1494,7 @@ Status ObjectClientImpl::PreRegisterDeviceMemory(const std::vector<void *> &data
     auto session = std::atomic_load(&hixl_);
     RETURN_RUNTIME_ERROR_IF_NULL(session);
     std::lock_guard<std::mutex> lock(preRegisteredDeviceMemoryMutex_);
-    preRegisteredDeviceMemoryAddrs_.reserve(preRegisteredDeviceMemoryAddrs_.size() + data.size());
-    for (size_t i = 0; i < data.size(); ++i) {
-        auto rc = session->transport.RegisterMemory(data[i], dataSize[i]);
-        if (rc.IsError()) {
-            while (i > 0) {
-                LOG_IF_ERROR(session->transport.UnregisterMemory(data[--i]), "HIXL pre-registration rollback");
-            }
-            return rc;
-        }
-    }
-    preRegisteredDeviceMemoryAddrs_.insert(preRegisteredDeviceMemoryAddrs_.end(), data.begin(), data.end());
-    return Status::OK();
+    return session->transport.RegisterDeviceMemories(data, dataSize, preRegisteredDeviceMemoryAddrs_);
 #endif
 }
 

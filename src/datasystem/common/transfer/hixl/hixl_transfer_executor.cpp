@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <limits>
+#include <new>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -263,13 +264,11 @@ Status HixlTransferExecutor::RegisterRegion(uintptr_t address, size_t size, int3
                              K_INVALID, "Overlapping HIXL registrations");
     CHECK_FAIL_RETURN_STATUS(!options_.client || regions_.size() < MAX_DEVICE_REGISTRATIONS,
                              K_OUT_OF_MEMORY, "HIXL device registration budget exhausted");
-    auto it = regions_.emplace_hint(next, address, Region{ size, 1, owned, allocationDevice, {}, ++nextRegionId_ });
-    if (owned) {
-        *backingAdopted = true;
-    }
+    auto it = regions_.end();
     bool complete = false;
+    // Constructing Raii can allocate. Install it before publishing a region that has no handles yet.
     Raii rollback([&] {
-        if (!complete) {
+        if (!complete && it != regions_.end()) {
             auto rc = ReleaseRegion(address, it->second);
             if (rc.IsOk()) {
                 regions_.erase(it);
@@ -279,6 +278,10 @@ Status HixlTransferExecutor::RegisterRegion(uintptr_t address, size_t size, int3
             }
         }
     });
+    it = regions_.emplace_hint(next, address, Region{ size, 1, owned, allocationDevice, {}, ++nextRegionId_ });
+    if (owned) {
+        *backingAdopted = true;
+    }
     it->second.handles.reserve(options_.registerOwnerOnly ? 1 : engines_.size());
     const auto [first, last] = options_.registerOwnerOnly ? engines_.equal_range(allocationDevice)
                                                           : std::make_pair(engines_.begin(), engines_.end());
@@ -348,20 +351,24 @@ Status HixlTransferExecutor::RegisterMemory(void *address, size_t bytes)
     if (options_.client) {
         const auto regionId = regions_.at(base).id;
         lock.unlock();
-        LOG(INFO) << "HIXL device memory registered: session_id=" << sessionId_
-                  << " device_id=" << options_.devices.front() << " region_id=" << regionId << " bytes=" << bytes;
+        try {
+            LOG(INFO) << "HIXL device memory registered: session_id=" << sessionId_
+                      << " device_id=" << options_.devices.front() << " region_id=" << regionId << " bytes=" << bytes;
+        } catch (const std::bad_alloc &) {
+            // Registration has committed. The caller must still record the address for cleanup.
+        }
     }
     return Status::OK();
 }
 
-Status HixlTransferExecutor::UnregisterMemories(std::vector<void *> &addresses)
+Status HixlTransferExecutor::UnregisterMemories(std::vector<void *> &addresses, size_t first)
 {
     std::unique_lock<std::shared_timed_mutex> lock(lifecycle_);
     CHECK_FAIL_RETURN_STATUS(!quarantined_ && !rebuildPending_, K_NOT_READY,
                              FormatString("session_id=%llu ", sessionId_) +
                              "HIXL memory retained after uncertain transfer");
-    bool disconnect = options_.client && options_.mode == HixlMode::RoceDirect;
-    while (!addresses.empty()) {
+    bool disconnect = options_.client && UsesRegisteredDeviceMemory(options_.mode);
+    while (addresses.size() > first) {
         RETURN_IF_NOT_OK(UnregisterRegion(addresses.back(), disconnect));
         addresses.pop_back();
     }

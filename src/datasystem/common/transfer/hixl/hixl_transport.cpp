@@ -4,6 +4,8 @@
  */
 #include "datasystem/common/transfer/hixl/hixl_transport.h"
 
+#include <new>
+
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/status_helper.h"
 
@@ -50,6 +52,37 @@ Status HixlTransport::RegisterMemory(void *address, size_t bytes)
     return transferExecutor_->RegisterMemory(address, bytes);
 }
 
+Status HixlTransport::RegisterDeviceMemories(const std::vector<void *> &addresses, const std::vector<uint64_t> &sizes,
+                                             std::vector<void *> &clientRegistrations)
+{
+    CHECK_FAIL_RETURN_STATUS(transferExecutor_->Options().client && !addresses.empty()
+                                 && addresses.size() == sizes.size(),
+                             K_INVALID, "Invalid HIXL client memory batch");
+    const size_t first = clientRegistrations.size();
+    Status rc;
+    try {
+        clientRegistrations.reserve(first + addresses.size());
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            rc = RegisterMemory(addresses[i], sizes[i]);
+            if (rc.IsError()) {
+                break;
+            }
+            clientRegistrations.push_back(addresses[i]);
+        }
+    } catch (const std::bad_alloc &) {
+        rc = Status(K_OUT_OF_MEMORY, "Cannot allocate HIXL device registration metadata");
+    }
+    RETURN_OK_IF_TRUE(rc.IsOk());
+    auto rollback = UnregisterMemoriesFrom(clientRegistrations, first);
+    if (rollback.IsOk()) {
+        return rc;
+    }
+    const bool quarantined = IsQuarantined();
+    return Status(quarantined ? K_NOT_READY : rollback.GetCode(),
+                  FormatString("HIXL registration failed: %s. Rollback failed: %s.%s", rc.ToString(),
+                               rollback.ToString(), quarantined ? " HIXL SDK requires process restart" : ""));
+}
+
 Status HixlTransport::UnregisterMemory(void *address)
 {
     std::vector<void *> addresses{ address };
@@ -58,7 +91,12 @@ Status HixlTransport::UnregisterMemory(void *address)
 
 Status HixlTransport::UnregisterMemories(std::vector<void *> &addresses)
 {
-    RETURN_OK_IF_TRUE(addresses.empty());
+    return UnregisterMemoriesFrom(addresses, 0);
+}
+
+Status HixlTransport::UnregisterMemoriesFrom(std::vector<void *> &addresses, size_t first)
+{
+    RETURN_OK_IF_TRUE(addresses.size() == first);
     std::unique_lock<std::mutex> lock(mutex_);
     Raii resume([&] {
         if (!lock.owns_lock()) {
@@ -70,7 +108,7 @@ Status HixlTransport::UnregisterMemories(std::vector<void *> &addresses)
     ++pendingDrains_;
     available_.wait(lock, [this] { return inFlight_ == 0; });
     lock.unlock();
-    return transferExecutor_->UnregisterMemories(addresses);
+    return transferExecutor_->UnregisterMemories(addresses, first);
 }
 
 Status HixlTransport::GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const
