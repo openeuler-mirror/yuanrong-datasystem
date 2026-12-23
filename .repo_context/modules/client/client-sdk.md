@@ -528,7 +528,10 @@ companion. The source currently implements the following consolidation boundary:
     result of false means its global wakeup was coalesced, not that the request had no effect: it can still extend the
     global retry deadline. The owner quota therefore measures attempts rather than new wakeups.
   - A direct local-cache Get reports target failures to Routing. Safe reads may continue through the transport path for
-    missing keys; the client does not submit a global worker-switch task.
+    missing keys; the client does not submit a global worker-switch task. When the ingress worker rejects admission with
+    worker-not-ready or draining-for-scale-in, the local-preference Get maps the failure to `K_CLIENT_WORKER_DISCONNECT`
+    before reporting routing state, so the broken-worker filter briefly isolates the worker, the routed retry explicitly
+    excludes it, and the re-route lands on the refreshed hash ring instead of throwing `K_NOT_READY` to the caller.
   - Stream uses its own `client::stream_cache::StreamClientImpl`.
   - `ListenWorker` closes request admission before invoking recovery callbacks for a changed `worker_start_id` or a
     worker-reported missing client. Recovery callbacks return `Status`; successful heartbeats do not reopen admission
