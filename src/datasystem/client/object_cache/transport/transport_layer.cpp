@@ -832,7 +832,7 @@ void TransportLayer::UpdateBoundWorkerShmCapability(bool enabled)
 }
 
 Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key, const StringView &suffix,
-                              const AppendParam &param, const TransportRequestContext &context)
+                              const AppendParam &param, const TransportRequestContext &context, bool redirected)
 {
     RETURN_IF_NOT_OK(ApiDeadline::Instance().CheckApiDeadline());
     const auto runUbWrite = [this, &workerAddr](ObjectBufferInfo &info, const std::function<Status()> &upload) {
@@ -849,7 +849,7 @@ Status TransportLayer::Append(const HostPort &workerAddr, const std::string &key
         return manager_->WithDataPlaneLease(workerAddr, hint, [&](const auto &transporter, const auto &) {
             attemptedTcp = transporter->Kind() == AccessTransportKind::TCP;
             return transporter->Append(request, result);
-        });
+        }, nullptr, false, !redirected);
     };
     auto hint = manager_->ResolveTransportHint(workerAddr, advisor_->GetTransportHint(workerAddr));
     auto rc = attempt(hint);

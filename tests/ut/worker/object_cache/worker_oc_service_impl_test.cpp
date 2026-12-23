@@ -2145,7 +2145,7 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendReadRechecksDeadlineAfterUnlo
     meta.set_is_append(true);
     meta.set_primary_address(localAddress_.ToString());
     meta.set_version(1);
-    BINEXPECT_CALL(&WorkerOcServiceAppendImpl::QueryDirectory, (key, _))
+    BINEXPECT_CALL(&WorkerOcServiceAppendImpl::QueryDirectory, (key, _, _))
         .WillOnce(DoAll(SetArgReferee<1>(meta), Return(Status::OK())));
     BINEXPECT_CALL(&GetRequest::IsRoutedShmGet, (key)).WillOnce(Return(true));
     GetRequest request(AccessRecorderKey::DS_POSIX_GET);

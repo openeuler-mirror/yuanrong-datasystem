@@ -395,14 +395,14 @@ Status DataPlaneManager::GetOrCreateForDataLocation(const HostPort &workerAddr, 
 Status DataPlaneManager::AcquireDataPlaneLease(const HostPort &workerAddr, TransportHint hint,
                                                std::unique_ptr<DataPlaneLease> &lease,
                                                TransportPhaseLatencyRecorder *recorder,
-                                               bool respectUbReadRecovery)
+                                               bool respectUbReadRecovery, bool requireSnapshotAdmission)
 {
     lease.reset();
     const AccessTransportKind expectedKind = KindForHint(hint);
     std::shared_ptr<WorkerTransportEntry> entry;
     const auto lookupBegin = recorder == nullptr ? TransportPhaseLatencyRecorder::TimePoint{}
                                                  : recorder->StartPhase();
-    Status status = GetOrCreateEntry(workerAddr.ToString(), entry);
+    Status status = GetOrCreateEntry(workerAddr.ToString(), entry, requireSnapshotAdmission);
     if (recorder != nullptr) {
         recorder->RecordPhase("connection_entry_lookup", lookupBegin, TransportLatencyThreshold::PROCESS);
     }
@@ -441,11 +441,12 @@ Status DataPlaneManager::WithDataPlaneLease(
     const HostPort &workerAddr, TransportHint hint,
     const std::function<Status(const std::shared_ptr<IDataTransporter> &,
                                const std::shared_ptr<WorkerRpcClient> &)> &operation,
-    TransportPhaseLatencyRecorder *recorder, bool respectUbReadRecovery)
+    TransportPhaseLatencyRecorder *recorder, bool respectUbReadRecovery, bool requireSnapshotAdmission)
 {
     CHECK_FAIL_RETURN_STATUS(static_cast<bool>(operation), K_INVALID, "Data-plane lease operation is empty");
     std::unique_ptr<DataPlaneLease> lease;
-    RETURN_IF_NOT_OK(AcquireDataPlaneLease(workerAddr, hint, lease, recorder, respectUbReadRecovery));
+    RETURN_IF_NOT_OK(AcquireDataPlaneLease(workerAddr, hint, lease, recorder, respectUbReadRecovery,
+                                           requireSnapshotAdmission));
     return operation(lease->GetTransporter(), lease->GetRpcClient());
 }
 
