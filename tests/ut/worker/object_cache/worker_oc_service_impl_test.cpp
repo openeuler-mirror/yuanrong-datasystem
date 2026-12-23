@@ -1300,6 +1300,69 @@ static void CaptureSubscriptionTimer(std::function<void()> &callback)
         .WillOnce(testing::DoAll(testing::SaveArg<1>(&callback), Return(Status::OK())));
 }
 
+TEST_F(WorkerOcServiceImplWithAllocatorTest, MultiCreateChargesEachAggregateOnce)
+{
+    MultiCreateReqPb req;
+    req.set_skip_check_existence(true);
+    constexpr int count = 80;
+    constexpr uint64_t size = 400 * 1024;
+    for (int i = 0; i < count; ++i) {
+        req.add_object_key(std::to_string(i));
+        req.add_data_size(size);
+    }
+    MultiCreateRspPb resp;
+    // Five objects share a 2 MiB allocation. Rounding each object separately would exceed 32 MiB.
+    DS_ASSERT_OK(impl_->createProc_->CheckMultiCreateCapacity(req, {}, resp));
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, MultiCreateRechecksPublishedNXKey)
+{
+    ScopedRequestContext ctx;
+    GetRequestContext()->reqTimeoutDuration.Init(5000);
+    const std::vector<std::string> keys{ "published", "missing" };
+    MultiCreateReqPb req;
+    req.set_client_id("nx-client");
+    req.set_request_timeout(5000);
+    MultiCreateRspPb resp;
+    for (const auto &key : keys) {
+        req.add_object_key(key);
+        resp.add_exists(false);
+    }
+    req.add_data_size(K_REMOTE_GET_TEST_MEMORY_SIZE + 1);
+    req.add_data_size(1024);
+    ASSERT_NO_FATAL_FAILURE(AddReadableObject(keys.front()));
+    DS_ASSERT_OK(impl_->createProc_->MultiCreateImpl(req, keys, resp));
+    EXPECT_TRUE(resp.exists(0));
+    EXPECT_FALSE(resp.exists(1));
+    ASSERT_EQ(resp.results_size(), 2);
+    EXPECT_FALSE(resp.results(1).shm_id().empty());
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, MultiCreateStopsNXRecheckBeforeLockedKey)
+{
+    ScopedRequestContext ctx;
+    const std::vector<std::string> keys{ "missing", "locked" };
+    MultiCreateReqPb req;
+    MultiCreateRspPb resp;
+    for (const auto &key : keys) {
+        req.add_object_key(key);
+        resp.add_exists(false);
+    }
+    req.add_data_size(K_REMOTE_GET_TEST_MEMORY_SIZE + 1);
+    req.add_data_size(K_REMOTE_GET_TEST_MEMORY_SIZE + 1);
+    ASSERT_NO_FATAL_FAILURE(AddReadableObject(keys.back()));
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(keys.back(), entry));
+    DS_ASSERT_OK(entry->WLock());
+    Raii unlock([&entry]() { entry->WUnlock(); });
+    GetRequestContext()->reqTimeoutDuration.Init(100);
+    EXPECT_EQ(impl_->createProc_->CheckMultiCreateCapacity(req, keys, resp).GetCode(), K_NO_SPACE);
+
+    req.set_data_size(0, 1024);
+    GetRequestContext()->reqTimeoutDuration.Init(10);
+    EXPECT_EQ(impl_->createProc_->CheckMultiCreateCapacity(req, keys, resp).GetCode(), K_RPC_DEADLINE_EXCEEDED);
+}
+
 TEST_F(WorkerOcServiceImplWithAllocatorTest, GetTimerReturnsPartialHitDespiteExpiredThreadDeadline)
 {
     DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));

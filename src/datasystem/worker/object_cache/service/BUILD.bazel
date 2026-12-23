@@ -230,11 +230,13 @@ ds_cc_library(
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/parallel:common_parallel",
         "//src/datasystem/common/perf:common_perf",
+        "//src/datasystem/common/shared_memory:common_shared_memory",
         "//src/datasystem/common/string_intern:string_ref",
         "//src/datasystem/common/util:format",
         "//src/datasystem/common/util:status_helper",
         "//src/datasystem/common/util:uuid_generator",
         "//src/datasystem/worker:authenticate",
+        "//src/datasystem/worker/object_cache:worker_oc_constants",
         "//src/datasystem/worker/object_cache/service:worker_oc_service_crud_common_api_header",
     ],
 )

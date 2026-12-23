@@ -86,6 +86,9 @@ public:
      */
     static Status Allocate(unsigned arenaInd, uint64_t &bytes, void *&pointer);
 
+    // Returns zero if jemalloc cannot represent this allocation.
+    static uint64_t GetAllocationSize(uint64_t bytes);
+
     /**
      * @brief Get the largest jemalloc size class that does not exceed the given size.
      * @param[in] maxSize Maximum allocation size.

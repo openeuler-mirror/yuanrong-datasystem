@@ -512,6 +512,11 @@
     admitted writes to finish before taking its migration snapshot. This gate is deliberately separate from incoming
     migration admission. Read-only RPCs keep their existing behavior. Worker shutdown always follows the lossless
     topology exit path.
+  - Before allocating shared memory, `MultiCreateImpl` checks logical object capacity (metadata and aggregate padding)
+    and physical pool capacity (jemalloc size class per standalone object or aggregate group). These pool-wide limits
+    do not model per-device FabricMem partitions. Only the oversized-batch NX recheck uses timed read locks to
+    detect concurrent publication before returning `K_NO_SPACE`. Recheck timeouts propagate. Temporary memory
+    pressure still follows the allocation and eviction retry path.
   - Routed Create/MultiCreate requests may carry client-generated allocation UUIDs. The Worker validates each UUID,
     uses it directly as the `shmId`, and reserves it in a short-lived TBB concurrent hash set before allocating memory.
     A completed duplicate returns `K_DUPLICATED`; an in-flight duplicate returns `K_TRY_AGAIN`; neither path allocates a

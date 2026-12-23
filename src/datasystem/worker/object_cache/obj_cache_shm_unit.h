@@ -243,6 +243,35 @@ Status AllocateMemoryForObject(const std::string &objectKey, const uint64_t data
 Status DistributeMemoryForObject(const std::string &objectKey, const uint64_t dataSize, uint64_t metadataSize,
                                  bool populate, std::shared_ptr<ShmOwner> shmOwner, ShmUnit &shmUnit);
 
+class AggregateGroup {
+public:
+    explicit AggregateGroup(uint64_t maxKeys) : maxKeys_(maxKeys) {}
+
+    // Returns the size of the previous group if this object starts a new one.
+    uint64_t Add(uint64_t alignedSize)
+    {
+        uint64_t completed = 0;
+        if (count_ >= maxKeys_ || (size_ > 0 && size_ + alignedSize > WORKER_BATCH_GET_AGGREGATE_GROUP_MAX_SIZE)) {
+            completed = size_;
+            size_ = 0;
+            count_ = 0;
+        }
+        size_ += alignedSize;
+        ++count_;
+        return completed;
+    }
+
+    uint64_t Size() const
+    {
+        return size_;
+    }
+
+private:
+    uint64_t maxKeys_;
+    uint64_t size_ = 0;
+    uint64_t count_ = 0;
+};
+
 /**
  * @brief Allocate aggregated chunks of shared memory.
  * @param[in] firstObjectKey The first object key.

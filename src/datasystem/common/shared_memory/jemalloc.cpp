@@ -130,6 +130,11 @@ Status Jemalloc::Allocate(unsigned arenaInd, uint64_t &bytes, void *&pointer)
     return Status::OK();
 }
 
+uint64_t Jemalloc::GetAllocationSize(uint64_t bytes)
+{
+    return bytes == 0 ? 0 : datasystem_nallocx(bytes, MALLOCX_ALIGN(FLAGS_memory_alignment));
+}
+
 uint64_t Jemalloc::GetLargestSizeClass(uint64_t maxSize)
 {
     if (maxSize == 0) {

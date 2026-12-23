@@ -82,6 +82,11 @@ private:
 
     Status AuthenticateCreateRequest(const CreateReqPb &req, std::string &tenantId);
 
+    Status RecheckNXKey(const std::string &objectKey, int index, MultiCreateRspPb &resp);
+
+    Status CheckMultiCreateCapacity(const MultiCreateReqPb &req, const std::vector<std::string> &objectKeys,
+                                    MultiCreateRspPb &resp);
+
     bool IsMultiCreateObjectExisting(const MultiCreateReqPb &req, int index, const std::string &objectKey,
                                      MultiCreateRspPb &resp);
 
