@@ -147,11 +147,18 @@ HixlTransferResult HixlTransport::ConsumeBatches(HixlOp op, HixlEndpointBatches 
         try {
             auto result = future.get();
             endpoint->second.completed = result.status.IsOk();
+            LOG_IF(ERROR, !endpoint->second.completed)
+                << "HIXL transfer failed: session_id=" << SessionId()
+                << " op=" << (op == HixlOp::Read ? "read" : "write")
+                << " endpoint=" << endpoint->first << " status=" << result.status;
             batch.safeToRelease &= result.safeToRelease;
             if (batch.status.IsOk()) {
                 batch.status = std::move(result.status);
             }
         } catch (const std::exception &e) {
+            LOG(ERROR) << "HIXL transfer failed: session_id=" << SessionId() << " op="
+                       << (op == HixlOp::Read ? "read" : "write") << " endpoint=" << endpoint->first
+                       << " exception=" << e.what();
             batch.safeToRelease = false;
             if (batch.status.IsOk()) {
                 batch.status = Status(K_RUNTIME_ERROR, e.what());

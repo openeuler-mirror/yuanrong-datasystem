@@ -5,10 +5,12 @@
 #include <gtest/gtest.h>
 #include <cstring>
 #include <cstdlib>
+#include <sstream>
 #include "datasystem/client/object_cache/hixl_device_batch.h"
 #include "datasystem/common/device/ascend/acl_device_manager.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/log/trace.h"
 #include "datasystem/common/transfer/hixl/hixl_runtime.h"
 #include "datasystem/common/transfer/hixl/hixl_transport.h"
 #include "datasystem/common/util/raii.h"
@@ -406,10 +408,18 @@ TEST_F(HixlEndpointBatchTest, UnregisterBindFailureQuarantinesSharedSession)
     ASSERT_TRUE(transport.RegisterMemory(ptr, 8).IsOk());
     failBind = true;
     std::vector<void *> outstanding{ ptr };
-    EXPECT_EQ(transport.UnregisterMemories(outstanding).GetCode(), K_ACL_ERROR);
+    const auto session = "session_id=" + std::to_string(transport.SessionId());
+    const auto rc = transport.UnregisterMemories(outstanding);
+    EXPECT_EQ(rc.GetCode(), K_ACL_ERROR);
+    EXPECT_NE(rc.GetMsg().find(session), std::string::npos);
+    for (const auto *field : { "bind failed", "device_id=0", "region_id=1", "bytes=8" }) {
+        EXPECT_NE(rc.GetMsg().find(field), std::string::npos) << rc;
+    }
+    EXPECT_NE(transport.UnregisterMemories(outstanding).GetMsg().find(session), std::string::npos);
     EXPECT_EQ(outstanding, (std::vector<void *>{ ptr }));
     EXPECT_TRUE(transport.IsQuarantined());
     EXPECT_EQ(transport.RegisterMemory(ptr, 8).GetCode(), K_NOT_READY);
+    EXPECT_NE(transport.Shutdown().GetMsg().find(session), std::string::npos);
     EXPECT_EQ(registrations, 1);
     EXPECT_EQ(releases, 0);
     delete engine;  // The quarantined fake engine has no outstanding DMA.
@@ -1079,6 +1089,115 @@ TEST_F(HixlEndpointBatchTest, MissingLinkFailsOnlyCurrentCallAndReconnectsOnNext
         EXPECT_TRUE(client->Submit(t).get().status.IsOk());
         EXPECT_EQ(engine->connects[t.endpoint], 2);
         EXPECT_EQ(engine->connects[peer.endpoint], 1);
+    }
+}
+
+TEST_F(HixlEndpointBatchTest, DeregistrationFailureIdentifiesRegionAndRetainedSession)
+{
+    auto client = Make(HixlMode::BufferPool, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    uint8_t buffer[8]{};
+    ASSERT_TRUE(client->RegisterMemory(buffer, sizeof(buffer)).IsOk());
+    ASSERT_TRUE(client->UnregisterMemory(buffer).IsOk());
+    ASSERT_TRUE(client->RegisterMemory(buffer, sizeof(buffer)).IsOk());
+    ASSERT_TRUE(client->RegisterMemory(buffer, sizeof(buffer)).IsOk());
+    ASSERT_TRUE(client->UnregisterMemory(buffer).IsOk());
+    api.deregister_memory = [](DsHixlEngineHandle, DsHixlMemHandle, uint32_t *vendor) {
+        *vendor = 103900;
+        return DS_HIXL_INVALID_ARGUMENT;
+    };
+    const auto session = "session_id=" + std::to_string(client->SessionId());
+    auto rc = client->UnregisterMemory(buffer);
+    EXPECT_EQ(rc.GetCode(), K_INVALID);
+    EXPECT_NE(rc.GetMsg().find(session), std::string::npos);
+    for (const auto *field : { "device_id=3", "region_id=2", "bytes=8", "result=1", "vendor=103900" }) {
+        EXPECT_NE(rc.GetMsg().find(field), std::string::npos) << rc;
+    }
+    EXPECT_NE(client->UnregisterMemory(buffer).GetMsg().find(session), std::string::npos);
+    EXPECT_NE(client->Shutdown().GetMsg().find(session), std::string::npos);
+    delete engine;
+}
+
+TEST_F(HixlEndpointBatchTest, DisconnectFailureIdentifiesPeerAndSession)
+{
+    api.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *vendor) {
+        *vendor = 42;
+        return DS_HIXL_RUNTIME_ERROR;
+    };
+    auto client = Make(HixlMode::RoceDirect, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    uint8_t buffer{};
+    ASSERT_TRUE(client->RegisterMemory(&buffer, sizeof(buffer)).IsOk());
+    HixlTransferTask read{ HixlOp::Read, "127.0.0.1:30001", {{reinterpret_cast<uintptr_t>(&buffer), 100, 1}},
+                           std::chrono::steady_clock::now() + std::chrono::seconds(2), 1 };
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    auto rc = client->UnregisterMemory(&buffer);
+    EXPECT_EQ(rc.GetCode(), K_RUNTIME_ERROR);
+    EXPECT_NE(rc.GetMsg().find("session_id=" + std::to_string(client->SessionId())), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("endpoint=" + read.endpoint), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("vendor=42"), std::string::npos);
+    EXPECT_EQ(releases, 0);
+    delete engine;
+}
+
+void CheckTransferFailureLog(std::istream &logs, const std::string &session, const std::string &endpoint, HixlOp op)
+{
+    int failures = 0;
+    for (std::string line; std::getline(logs, line);) {
+        if (line.find("HIXL transfer failed:") == std::string::npos) {
+            continue;
+        }
+        ++failures;
+        EXPECT_NE(line.find("hixl-test-request"), std::string::npos) << line;
+        EXPECT_NE(line.find(session), std::string::npos) << line;
+        EXPECT_NE(line.find("endpoint=" + endpoint), std::string::npos) << line;
+        EXPECT_NE(line.find(op == HixlOp::Read ? "finalize rejected transfer" : "finalize after uncertain DMA"),
+                  std::string::npos) << line;
+        const auto first = op == HixlOp::Read ? DS_HIXL_INVALID_ARGUMENT : DS_HIXL_RUNTIME_ERROR;
+        EXPECT_NE(line.find("transfer_sync failed: result=" + std::to_string(first) + " vendor=103900"),
+                  std::string::npos) << line;
+    }
+    EXPECT_EQ(failures, 1);
+}
+
+TEST_F(HixlEndpointBatchTest, RequestLogRetainsTransferErrorWhenRecoveryAlsoFails)
+{
+    api.transfer_sync = [](DsHixlEngineHandle, const DsHixlTransferRequest *req, uint32_t *vendor) {
+        if (req->descriptors[0].remoteAddr == 100) {
+            return DS_HIXL_OK;
+        }
+        *vendor = 103900;
+        return req->operation == DS_HIXL_TRANSFER_READ ? DS_HIXL_INVALID_ARGUMENT : DS_HIXL_RUNTIME_ERROR;
+    };
+    api.finalize_engine = [](DsHixlEngineHandle) { return DS_HIXL_RUNTIME_ERROR; };
+    for (auto op : { HixlOp::Read, HixlOp::Write }) {
+        SCOPED_TRACE(static_cast<int>(op));
+        HixlOptions options{ HixlMode::BufferPool, true, { 3 }, "127.0.0.1", "4:8" };
+        options.threads = 1;  // Finish the first endpoint before the second quarantines the session.
+        HixlTransport client(options, api, [](int32_t) { return Status::OK(); });
+        ASSERT_TRUE(client.Init().IsOk());
+        uint8_t buffer[2]{};
+        ASSERT_TRUE(client.RegisterMemory(buffer, sizeof(buffer)).IsOk());
+        const std::string good = "127.0.0.1:30001", bad = "127.0.0.1:30002";
+        HixlEndpointBatches batches;
+        batches[good].segments.push_back({ reinterpret_cast<uintptr_t>(buffer), 100, 1 });
+        batches[bad].segments.push_back({ reinterpret_cast<uintptr_t>(buffer + 1), 200, 1 });
+        const auto session = "session_id=" + std::to_string(client.SessionId());
+        testing::internal::CaptureStderr();
+        auto result = [&] {
+            auto trace = Trace::Instance().SetTraceNewID("hixl-test-request");
+            return client.ConsumeBatches(op, batches, std::chrono::steady_clock::now() + std::chrono::seconds(2));
+        }();
+        std::istringstream logs(testing::internal::GetCapturedStderr());
+        EXPECT_EQ(result.status.GetCode(), K_RUNTIME_ERROR);
+        EXPECT_FALSE(result.safeToRelease);
+        EXPECT_TRUE(batches.at(good).completed);
+        EXPECT_FALSE(batches.at(bad).completed);
+        CheckTransferFailureLog(logs, session, bad, op);
+        ASSERT_TRUE(client.IsQuarantined());
+        EXPECT_NE(client.UnregisterMemory(buffer).GetMsg().find(session), std::string::npos);
+        EXPECT_NE(client.Shutdown().GetMsg().find(session), std::string::npos);
+        delete engine;
     }
 }
 
