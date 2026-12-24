@@ -18,6 +18,7 @@
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <thread>
 
@@ -29,6 +30,7 @@
 #include <unistd.h>
 
 #include <brpc/channel.h>
+#include <butil/time.h>
 
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/perf/perf_manager.h"
@@ -57,6 +59,23 @@ namespace datasystem {
 namespace {
 constexpr int64_t SLOW_RPC_STUB_THRESHOLD_MS = 2;
 constexpr int RPC_STUB_TRANSIENT_LOG_EVERY_N = 50'000;
+
+class CachedMasterOCStub final : public master::MasterOCService_BrpcGenericStub {
+public:
+    CachedMasterOCStub(brpc::Channel &channel, int32_t timeoutMs)
+        : MasterOCService_BrpcGenericStub(&channel, timeoutMs), channel_(channel)
+    {
+    }
+    ~CachedMasterOCStub() override = default;
+
+    bool IsAvailable() const
+    {
+        return channel_.CheckHealth() == 0;
+    }
+
+private:
+    brpc::Channel &channel_;  // The aliasing stub holder keeps the channel alive.
+};
 
 bool IsTcpPeerDeadError(int errorCode)
 {
@@ -192,7 +211,7 @@ Status RpcStubCacheMgr::CreateBrpcStub(StubType type, const std::shared_ptr<brpc
             stub = std::make_shared<WorkerWorkerOCService_BrpcGenericStub>(brpcChannel.get(), timeoutMs);
             break;
         case StubType::WORKER_MASTER_OC_SVC:
-            stub = std::make_shared<master::MasterOCService_BrpcGenericStub>(brpcChannel.get(), timeoutMs);
+            stub = std::make_shared<CachedMasterOCStub>(*brpcChannel, timeoutMs);
             break;
         case StubType::MASTER_WORKER_OC_SVC:
             stub = std::make_shared<MasterWorkerOCService_BrpcGenericStub>(brpcChannel.get(), timeoutMs);
@@ -282,24 +301,18 @@ bool WaitForTcpPortAvailable(const HostPort &addr, int timeoutMs)
     return ProbeTcpPort(addr, timeoutMs) == TcpPortProbeResult::AVAILABLE;
 }
 
-Status RpcStubCacheMgr::CreateBrpcChannel(const HostPort &hostPort, std::shared_ptr<brpc::Channel> &brpcChannel)
+static Status CreateMeshChannel(const BrpcChannelConfig &cfg, const RpcSigningBinding &binding,
+                                std::shared_ptr<brpc::Channel> &channel)
 {
-    CHECK_FAIL_RETURN_STATUS(brpcChannel == nullptr, K_RUNTIME_ERROR, "brpc channel is not nullptr");
-    const auto cfg = PrepareMeshChannelConfig(hostPort);
-    auto channel = BrpcChannelFactory::Create(cfg);
-    CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(channel != nullptr, K_RPC_UNAVAILABLE,
-                                         FormatString("Failed to init brpc channel to %s", hostPort.ToString()));
-    brpcChannel = std::move(channel);
-    return Status::OK();
-}
-
-Status RpcStubCacheMgr::CreateSignedBrpcChannel(const HostPort &hostPort, const RpcSigningBinding &binding,
-                                                std::shared_ptr<brpc::Channel> &brpcChannel)
-{
-    CHECK_FAIL_RETURN_STATUS(brpcChannel == nullptr, K_RUNTIME_ERROR, "brpc channel is not nullptr");
-    std::unique_ptr<brpc::Channel> channel;
-    RETURN_IF_NOT_OK(CreateBrpcAuthChannel(PrepareMeshChannelConfig(hostPort), binding, channel));
-    brpcChannel = std::move(channel);
+    if (binding.credentials != nullptr) {
+        std::unique_ptr<brpc::Channel> signedChannel;
+        RETURN_IF_NOT_OK(CreateBrpcAuthChannel(cfg, binding, signedChannel));
+        channel = std::move(signedChannel);
+    } else {
+        channel = BrpcChannelFactory::Create(cfg);
+        CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(channel != nullptr, K_RPC_UNAVAILABLE,
+                                             FormatString("Failed to init brpc channel to %s", cfg.endpoint));
+    }
     return Status::OK();
 }
 
@@ -311,20 +324,22 @@ bool RpcStubCacheMgr::EnableScWorkerWorkerDirectPort()
 RpcStubCacheMgr::RpcStubCacheCreateFunc RpcStubCacheMgr::MakeBrpcCreator(StubType stubType,
     const RpcSigningBinding &binding)
 {
-    if (binding.credentials == nullptr || stubType == StubType::TO_COORDINATOR_SVC ||
-        stubType == StubType::COORDINATOR_WORKER_SVC) {
-        return [stubType](const HostPort &hostPort, std::shared_ptr<RpcStubBase> &rpcStub) {
-            return BrpcCreatorTemplate(
-                [&hostPort](std::shared_ptr<brpc::Channel> &brpcChannel) {
-                    return CreateBrpcChannel(hostPort, brpcChannel);
-                },
-                stubType, rpcStub);
-        };
-    }
-    return [stubType, binding](const HostPort &hostPort, std::shared_ptr<RpcStubBase> &rpcStub) {
+    const bool coordinator = stubType == StubType::TO_COORDINATOR_SVC || stubType == StubType::COORDINATOR_WORKER_SVC;
+    return [stubType, signing = coordinator ? RpcSigningBinding{} : binding](
+               const HostPort &hostPort, std::shared_ptr<RpcStubBase> &rpcStub) {
         return BrpcCreatorTemplate(
             [&](std::shared_ptr<brpc::Channel> &channel) {
-                return CreateSignedBrpcChannel(hostPort, binding, channel);
+                auto cfg = PrepareMeshChannelConfig(hostPort);
+                RETURN_IF_NOT_OK(CreateMeshChannel(cfg, signing, channel));
+                if (stubType == StubType::WORKER_MASTER_OC_SVC && channel->CheckHealth() != 0) {
+                    // A new default channel can still share the failed socket held by another mesh service.
+                    static std::atomic<uint64_t> generation{ 0 };
+                    const auto id = generation.fetch_add(1, std::memory_order_relaxed);
+                    cfg.connection_group = "master-recovery/" + std::to_string(id);
+                    INJECT_POINT_NO_RETURN("RpcStubCacheMgr.CreateMasterRecoveryChannel");
+                    return CreateMeshChannel(cfg, signing, channel);
+                }
+                return Status::OK();
             }, stubType, rpcStub);
     };
 }
@@ -348,10 +363,44 @@ Status RpcStubCacheMgr::InitCreators(const std::shared_ptr<Signature> &rpcCreden
     return Status::OK();
 }
 
-void RpcStubCacheMgr::MaybeEvictStaleBrpcStub(const HostPort &hostPort, StubType type,
-                                              std::shared_ptr<RpcStubBase> &rpcStub)
+template <typename Operation>
+Status RpcStubCacheMgr::WithMasterUpdate(const HostPort &peer, std::chrono::steady_clock::time_point deadline,
+                                         Operation &&operation)
 {
-    HostPort brpcAddr(hostPort.Host(), hostPort.Port());
+    // Count waiters as well as the owner. No registry or LRU lock is held while creating the channel.
+    MasterUpdate *update;
+    {
+        std::lock_guard<std::mutex> guard(masterUpdatesMutex_);
+        update = &masterUpdates_[peer];
+        ++update->users;
+    }
+    Raii release([this, &peer] {
+        std::lock_guard<std::mutex> guard(masterUpdatesMutex_);
+        auto it = masterUpdates_.find(peer);
+        if (--it->second.users == 0) {
+            masterUpdates_.erase(it);
+        }
+    });
+    if (deadline == std::chrono::steady_clock::time_point::max()) {
+        update->mutex.lock();
+    } else {
+        const auto remaining = deadline - std::chrono::steady_clock::now();
+        const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(remaining).count();
+        const auto until = butil::microseconds_from_now(waitUs);
+        CHECK_FAIL_RETURN_STATUS(waitUs > 0 && update->mutex.timed_lock(&until), K_RPC_DEADLINE_EXCEEDED,
+                                 "Get RPC stub deadline exceeded");
+    }
+    std::lock_guard<bthread::Mutex> lock(update->mutex, std::adopt_lock);
+    CHECK_FAIL_RETURN_STATUS(std::chrono::steady_clock::now() < deadline, K_RPC_DEADLINE_EXCEEDED,
+                             "Get RPC stub deadline exceeded");
+    return operation();
+}
+
+static bool IsStubAvailable(const HostPort &hostPort, StubType type, const std::shared_ptr<RpcStubBase> &rpcStub)
+{
+    const auto *masterStub = type == StubType::WORKER_MASTER_OC_SVC
+                                 ? dynamic_cast<const CachedMasterOCStub *>(rpcStub.get())
+                                 : nullptr;
     // Single non-blocking check: IsAvailable() costs <1us. If the socket is
     // dead, evict the stub so the next access creates a fresh one. No retries —
     // blocking 3s on the hot path would stall all concurrent RPCs after worker
@@ -363,8 +412,20 @@ void RpcStubCacheMgr::MaybeEvictStaleBrpcStub(const HostPort &hostPort, StubType
     // sleeping. brpc SocketMap read lock is sharded, so under 4w QPS the
     // contention is bounded. If profiling shows this still hot, move the
     // check off the cache-hit path entirely and rely on E112 retry alone.
-    if (!WaitForBrpcSocketAvailable(brpcAddr, 1, 0)) {
-        auto rc = Remove(hostPort, type);
+    return masterStub != nullptr ? masterStub->IsAvailable() : WaitForBrpcSocketAvailable(hostPort, 1, 0);
+}
+
+void RpcStubCacheMgr::MaybeEvictStaleBrpcStub(const HostPort &hostPort, StubType type,
+                                              std::shared_ptr<RpcStubBase> &rpcStub)
+{
+    if (!IsStubAvailable(hostPort, type, rpcStub)) {
+        if (type == StubType::WORKER_MASTER_OC_SVC) {
+            // Only discard this caller's reference. GetOrCreateMasterStub rechecks the current entry under lock.
+            rpcStub.reset();
+            INJECT_POINT_NO_RETURN("RpcStubCacheMgr.MasterStaleObserved");
+            return;
+        }
+        auto rc = RemoveCachedStub(hostPort, type);
         if (rc.IsOk()) {
             LOG_EVERY_N(WARNING, RPC_STUB_TRANSIENT_LOG_EVERY_N)
                 << FormatString("RPC_STUB_EVICTION action=evicted dst=%s type=%d", hostPort.ToString(),
@@ -372,6 +433,43 @@ void RpcStubCacheMgr::MaybeEvictStaleBrpcStub(const HostPort &hostPort, StubType
         }
         rpcStub.reset();
     }
+}
+
+Status RpcStubCacheMgr::GetOrCreateMasterStub(const HostPort &peer, std::shared_ptr<RpcStubBase> &stub,
+                                               std::chrono::steady_clock::time_point deadline)
+{
+    constexpr auto type = StubType::WORKER_MASTER_OC_SVC;
+    return WithMasterUpdate(peer, deadline, [&]() -> Status {
+        const HashKeyForRpcStubCacheMgr key(peer, type);
+        std::shared_ptr<RpcStubCacheMgrObj> current;
+        if (lruCache_->Lookup(key, &current).IsOk()) {
+            auto cached = current->GetData();
+            if (cached && IsStubAvailable(peer, type, cached)) {
+                stub = std::move(cached);
+                return Status::OK();
+            }
+        }
+        auto creator = creators_.find(type);
+        CHECK_FAIL_RETURN_STATUS(creator != creators_.end() && creator->second, K_RUNTIME_ERROR,
+                                 "Missing master stub creator");
+        std::shared_ptr<RpcStubBase> created;
+        RETURN_IF_NOT_OK(creator->second(peer, created));
+        CHECK_FAIL_RETURN_STATUS(std::chrono::steady_clock::now() < deadline, K_RPC_DEADLINE_EXCEEDED,
+                                 "Get RPC stub deadline exceeded");
+        auto replacement = std::make_shared<RpcStubCacheMgrObj>(peer, type);
+        replacement->SetDataWithoutLck(created);
+        auto rc = lruCache_->Access(key, replacement);
+        if (rc.GetCode() == K_TRY_AGAIN) {
+            CHECK_FAIL_RETURN_STATUS(std::chrono::steady_clock::now() < deadline, K_RPC_DEADLINE_EXCEEDED,
+                                     "Get RPC stub deadline exceeded");
+            rc = lruCache_->Access(key, replacement);
+            CHECK_FAIL_RETURN_STATUS(rc.GetCode() != K_TRY_AGAIN, K_RUNTIME_ERROR,
+                                     "Get error after retry: " + rc.GetMsg());
+        }
+        RETURN_IF_NOT_OK(rc);
+        stub = std::move(created);
+        return Status::OK();
+    });
 }
 
 Status RpcStubCacheMgr::GetStub(const HostPort &hostPort, StubType type, std::shared_ptr<RpcStubBase> &rpcStub)
@@ -412,6 +510,17 @@ Status RpcStubCacheMgr::GetStub(const HostPort &hostPort, StubType type, std::sh
         }
     } else {
         lookupElapsedMs = static_cast<int64_t>(timer.ElapsedMilliSecondAndReset());
+    }
+    if (type == StubType::WORKER_MASTER_OC_SVC) {
+        point.RecordAndReset(PerfKey::WORKER_RPC_STUB_CACHE_CONNECT);
+        const auto rc = GetOrCreateMasterStub(hostPort, rpcStub, deadline);
+        createElapsedMs = static_cast<int64_t>(timer.ElapsedMilliSecond());
+        LogStubGetEvent(rc.IsOk() ? "SLOW_RPC_STUB_GET" : "RPC_STUB_GET_FAIL", hostPort, type, cacheHit,
+                        lookupElapsedMs, getDataElapsedMs, 0, createElapsedMs, 0, rc.IsOk() ? nullptr : &rc);
+        RETURN_IF_NOT_OK(rc);
+        CHECK_FAIL_RETURN_STATUS(std::chrono::steady_clock::now() < deadline, K_RPC_DEADLINE_EXCEEDED,
+                                 "Get RPC stub deadline exceeded");
+        return Status::OK();
     }
     point.RecordAndReset(PerfKey::WORKER_RPC_STUB_CACHE_FIND_CREATOR);
     auto creator = creators_.find(type);
@@ -462,6 +571,15 @@ Status RpcStubCacheMgr::GetStub(const HostPort &hostPort, StubType type, std::sh
 }
 
 Status RpcStubCacheMgr::Remove(const HostPort &hostPort, StubType type)
+{
+    if (type == StubType::WORKER_MASTER_OC_SVC) {
+        return WithMasterUpdate(hostPort, std::chrono::steady_clock::time_point::max(),
+                                [&] { return RemoveCachedStub(hostPort, type); });
+    }
+    return RemoveCachedStub(hostPort, type);
+}
+
+Status RpcStubCacheMgr::RemoveCachedStub(const HostPort &hostPort, StubType type)
 {
     Timer timer;
     Status rc = lruCache_->Remove(HashKeyForRpcStubCacheMgr(hostPort, type));

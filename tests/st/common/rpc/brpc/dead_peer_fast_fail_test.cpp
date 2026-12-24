@@ -18,6 +18,7 @@
  * Description: End-to-end brpc dead-peer fast-fail tests.
  */
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,9 +30,12 @@
 #include "datasystem/common/ak_sk/ak_sk_manager.h"
 #include "datasystem/common/ak_sk/signature.h"
 #include "datasystem/common/flags/common_flags.h"
+#include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
+#include "datasystem/common/signal/signal.h"
 #include "datasystem/common/util/file_util.h"
+#include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/rpc_util.h"
 #include "datasystem/common/util/status_helper.h"
@@ -203,6 +207,58 @@ TEST_F(BrpcDeadPeerFastFailTest, WorkerMasterCreateMetaFastFailsAfterMasterKille
 
     ASSERT_EQ(status.GetCode(), StatusCode::K_RPC_PEER_DEAD) << status.ToString();
     ASSERT_LT(elapsedMs, kFastFailMaxMs) << status.ToString();
+}
+
+TEST_F(BrpcDeadPeerFastFailTest, LEVEL1_ReconciliationBoundsRecoveryChannelsAndRecovers)
+{
+    constexpr char retryTimeout[] = "WorkerRemoteMasterOCApi.ReconcileMembershipChange.retryTimeout";
+    constexpr char recoveryChannel[] = "RpcStubCacheMgr.CreateMasterRecoveryChannel";
+    constexpr int retryBudgetMs = 350;
+    constexpr int schedulingSlackMs = 500;
+    constexpr uint64_t maxRecoveryGroups = 4;  // Immediate refresh, then at most three 100 ms intervals.
+    auto api = CreateWorkerMasterApi();
+    ASSERT_NE(api, nullptr);
+    HostPort masterAddr;
+    DS_ASSERT_OK(cluster_->GetWorkerAddr(kMasterWorkerIndex, masterAddr));
+    std::shared_ptr<RpcStubBase> original;
+    DS_ASSERT_OK(RpcStubCacheMgr::Instance().GetStub(masterAddr, StubType::WORKER_MASTER_OC_SVC, original));
+    DS_ASSERT_OK(cluster_->KillWorker(kMasterWorkerIndex));
+
+    ScopedRequestContext requestCtx;
+    master::ReconciliationQueryPb req;
+    master::ReconciliationRspPb rsp;
+    req.set_event_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
+    Raii clearInject([&] {
+        (void)inject::Clear(recoveryChannel);
+        (void)inject::Clear(retryTimeout);
+    });
+    DS_ASSERT_OK(inject::Set(recoveryChannel, "off"));
+    DS_ASSERT_OK(inject::Set(retryTimeout, "1*call(" + std::to_string(retryBudgetMs) + ")"));
+    Timer timer;
+    auto rc = api->ReconcileMembershipChange(req, rsp);
+    EXPECT_EQ(rc.GetCode(), K_RPC_PEER_DEAD) << rc.ToString();
+    const auto outageMs = timer.ElapsedMilliSecond();
+    EXPECT_LT(outageMs, retryBudgetMs + schedulingSlackMs);
+    const auto groups = inject::GetExecuteCount(recoveryChannel);
+    EXPECT_GT(groups, 0u);
+    EXPECT_LE(groups, maxRecoveryGroups);
+
+    {
+        const auto savedExitFlag = g_exitFlag;
+        Raii restoreExit([savedExitFlag] { g_exitFlag = savedExitFlag; });
+        g_exitFlag = 1;
+        EXPECT_EQ(api->ReconcileMembershipChange(req, rsp).GetCode(), K_RPC_CANCELLED);
+        EXPECT_EQ(inject::GetExecuteCount(recoveryChannel), groups);
+    }
+    DS_ASSERT_OK(cluster_->StartNode(WORKER, kMasterWorkerIndex, ""));
+    DS_ASSERT_OK(cluster_->WaitNodeReady(WORKER, kMasterWorkerIndex));
+    ApiDeadlineGuard deadline(kFastFailMaxMs);
+    timer.Reset();
+    DS_ASSERT_OK(api->ReconcileMembershipChange(req, rsp));
+    const auto recoveryMs = timer.ElapsedMilliSecond();
+    EXPECT_LT(recoveryMs, kFastFailMaxMs);
+    LOG(INFO) << "Reconciliation recovery groups=" << groups << " outage_ms=" << outageMs
+              << " recovery_ms=" << recoveryMs;
 }
 }  // namespace st
 }  // namespace datasystem

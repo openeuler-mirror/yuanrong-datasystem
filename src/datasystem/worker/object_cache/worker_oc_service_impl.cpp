@@ -1951,12 +1951,17 @@ Status WorkerOCServiceImpl::LockReconciliationIfWorkerUnhealthy(BthreadWriteGuar
         return Status::OK();
     }
     Timer timer;
-    const auto lockTimeoutMs =
+    auto lockTimeoutMs =
         isRestartReconciliation ? REJOIN_RECONCILIATION_LOCK_TIMEOUT_MS : ORDINARY_RECONCILIATION_LOCK_TIMEOUT_MS;
+    INJECT_POINT_NO_RETURN("WorkerOCServiceImpl.Reconciliation.ExpireLockWait",
+                           [&lockTimeoutMs] { lockTimeoutMs = 0; });
     haveRecon.Assign(&reconFlag_);
     while (!haveRecon.TryLockIfUnlocked()) {
-        CHECK_FAIL_RETURN_STATUS(timer.ElapsedMilliSecond() < lockTimeoutMs, K_NOT_READY,
-                                 "rejoin cleanup is in progress");
+        // The first restart push can hold reconFlag_ for the full client reconnect window.
+        // No state has changed yet, so let the master retry the same restart push.
+        CHECK_FAIL_RETURN_STATUS(timer.ElapsedMilliSecond() < lockTimeoutMs,
+                                 isRestartReconciliation ? K_TRY_AGAIN : K_NOT_READY,
+                                 "Reconciliation lock is busy during restart or rejoin cleanup");
         (void)bthread_usleep(ORDINARY_RPC_DRAIN_POLL_INTERVAL_MS * MS_TO_US);
     }
     if (timer.ElapsedMilliSecond() > 0) {

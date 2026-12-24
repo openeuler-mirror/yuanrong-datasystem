@@ -25,8 +25,10 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <unordered_map>
 
 #include <brpc/channel.h>
+#include <bthread/mutex.h>
 
 #include "datasystem/common/rpc/brpc_auth.h"
 #include "datasystem/common/log/log.h"
@@ -304,10 +306,6 @@ protected:
     static Status CreateBrpcStub(StubType type, const std::shared_ptr<brpc::Channel> &brpcChannel,
                                  std::shared_ptr<RpcStubBase> &stub);
 
-    static Status CreateBrpcChannel(const HostPort &hostPort, std::shared_ptr<brpc::Channel> &brpcChannel);
-    static Status CreateSignedBrpcChannel(const HostPort &hostPort, const RpcSigningBinding &binding,
-                                          std::shared_ptr<brpc::Channel> &brpcChannel);
-
     /**
      * @brief Brpc version of CreatorTemplate that creates a brpc::Channel and _BrpcGenericStub.
      * Uses a holder struct to keep the brpc::Channel alive for the lifetime of the stub.
@@ -338,6 +336,21 @@ protected:
     std::shared_ptr<Signature> rpcCredentials_;
 
 private:
+    struct MasterUpdate {
+        bthread::Mutex mutex;
+        size_t users = 0;
+    };
+
+    template <typename Operation>
+    Status WithMasterUpdate(const HostPort &peer, std::chrono::steady_clock::time_point deadline,
+                            Operation &&operation);
+    Status GetOrCreateMasterStub(const HostPort &peer, std::shared_ptr<RpcStubBase> &stub,
+                                 std::chrono::steady_clock::time_point deadline);
+    Status RemoveCachedStub(const HostPort &peer, StubType type);
+
+    std::mutex masterUpdatesMutex_;
+    std::unordered_map<HostPort, MasterUpdate> masterUpdates_;
+
     static Status CreateMeshMethodMap(std::shared_ptr<const RpcMethodMap> &methods);
     static void InitStreamCreators(const RpcSigningBinding &binding, RpcStubCreators &creators);
     static RpcStubCacheCreateFunc MakeBrpcCreator(StubType stubType, const RpcSigningBinding &binding);

@@ -18,6 +18,7 @@
 #include "datasystem/worker/object_cache/worker_master_oc_api.h"
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <memory>
@@ -34,6 +35,7 @@
 #include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/thread_local.h"
 #include "datasystem/common/object_cache/object_base.h"
+#include "datasystem/common/rpc/bthread_utils.h"
 #include "datasystem/common/rpc/rpc_stub_base.h"
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
 #include "datasystem/common/rpc/timeout_duration.h"
@@ -49,7 +51,6 @@ DS_DECLARE_uint32(node_timeout_s);
 namespace datasystem {
 namespace worker {
 
-static constexpr int64_t WORKER_ADD_MILLISECOND = 5 * 1000;
 static constexpr int64_t RETRY_WAIT_MAX_TIME_MS = 2;
 static constexpr int64_t RESOURCE_REPORT_RPC_TIMEOUT_MS = 3 * 1000;
 
@@ -179,17 +180,23 @@ WorkerRemoteMasterOCApi::WorkerRemoteMasterOCApi(const HostPort &hostPort, const
 
 Status WorkerRemoteMasterOCApi::Init()
 {
-    std::shared_ptr<RpcStubBase> rpcStub;
-    RETURN_IF_NOT_OK(RpcStubCacheMgr::Instance().GetStub(hostPort_, StubType::WORKER_MASTER_OC_SVC, rpcStub));
-    brpcSession_ = std::dynamic_pointer_cast<master::MasterOCService_BrpcGenericStub>(rpcStub);
-    RETURN_RUNTIME_ERROR_IF_NULL(brpcSession_);
-    return Status::OK();
+    return RebuildStub();
 }
 
 Status WorkerRemoteMasterOCApi::RebuildStub()
 {
-    (void)RpcStubCacheMgr::Instance().Remove(hostPort_, StubType::WORKER_MASTER_OC_SVC);
-    return Init();
+    // GetStub rechecks the cached instance. Removing by key could evict a concurrent recovery.
+    auto deadline = std::chrono::steady_clock::time_point::max();
+    if (ApiDeadline::Instance().IsInitialized()) {
+        const auto remaining = std::chrono::microseconds(ApiDeadline::Instance().ApiRemainingUs());
+        deadline = std::chrono::steady_clock::now() + remaining;
+    }
+    std::shared_ptr<RpcStubBase> rpcStub;
+    RETURN_IF_NOT_OK(RpcStubCacheMgr::Instance().GetStub(hostPort_, StubType::WORKER_MASTER_OC_SVC, rpcStub, deadline));
+    auto session = std::dynamic_pointer_cast<master::MasterOCService_BrpcGenericStub>(rpcStub);
+    RETURN_RUNTIME_ERROR_IF_NULL(session);
+    brpcSession_ = std::move(session);
+    return Status::OK();
 }
 
 Status WorkerRemoteMasterOCApi::RetryWithStubRebuild(int64_t timeoutMs,
@@ -201,20 +208,51 @@ Status WorkerRemoteMasterOCApi::RetryWithStubRebuild(int64_t timeoutMs,
     // brpcSession_ holds a failed socket against a restarting master; rebuild the stub and
     // retry until the deadline so a brief boot window does not surface as a permanent
     // metadata-recovery failure. `func` reads this->brpcSession_ so the rebuilt stub is used.
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    using Clock = std::chrono::steady_clock;
+    constexpr auto backoff = std::chrono::microseconds(kBrpcConnRetryIntervalUs);
+    const auto deadline = Clock::now() + std::min<std::chrono::microseconds>(
+        std::chrono::milliseconds(timeoutMs), std::chrono::microseconds(ApiDeadline::Instance().ApiRemainingUs()));
+    // K_RPC_CANCELLED is retryable in both callers. Stop the inner loop before mapping shutdown to cancellation.
+    auto attempt = [&func, &retryOn](int32_t rpcTimeoutMs) -> Status {
+        CHECK_FAIL_RETURN_STATUS(!IsTermSignalReceived(), K_INTERRUPTED, "Worker is shutting down");
+        auto status = func(rpcTimeoutMs);
+        if (IsTermSignalReceived() && ShouldRetryOnStatusCode(status.GetCode(), retryOn)) {
+            return Status(K_INTERRUPTED, "Worker is shutting down");
+        }
+        return status;
+    };
     Status rc;
+    bool rebuilt = false;
     do {
         if (IsTermSignalReceived()) {
+            rc = Status(K_RPC_CANCELLED, "Worker is shutting down");
             break;
         }
-        int32_t remainMs = static_cast<int32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now()).count());
-        rc = RetryOnError(std::max<int32_t>(remainMs, 0), func, []() { return Status::OK(); }, retryOn);
+        auto remainMs = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        rc = RetryOnError(std::max<int32_t>(remainMs, 0), attempt, []() { return Status::OK(); }, retryOn);
         if (rc.GetCode() != StatusCode::K_RPC_PEER_DEAD && rc.GetCode() != StatusCode::K_RPC_NETWORK_BLIP) {
             break;
         }
-        (void)RebuildStub();
-    } while (std::chrono::steady_clock::now() < deadline);
+        if (rebuilt) {
+            if (IsTermSignalReceived() || Clock::now() + backoff >= deadline) {
+                break;
+            }
+            SleepCurrentFor(backoff);
+        }
+        const auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now());
+        if (IsTermSignalReceived() || remainingUs.count() <= 0) {
+            break;
+        }
+        ApiDeadlineGuard rebuildBudget(remainingUs.count(), InUs{});
+        if (RebuildStub().IsError()) {
+            break;
+        }
+        rebuilt = true;
+    } while (Clock::now() < deadline);
+    if (IsTermSignalReceived() && (rc.GetCode() == K_INTERRUPTED || rc.GetCode() == K_RPC_PEER_DEAD
+                                   || rc.GetCode() == K_RPC_NETWORK_BLIP)) {
+        rc = Status(K_RPC_CANCELLED, "Worker is shutting down");
+    }
     return WithRpcDiag(rc, diagName, localHostPort_, hostPort_);
 }
 
@@ -642,7 +680,7 @@ Status WorkerRemoteMasterOCApi::PushMetadataToMaster(master::PushMetaToMasterReq
     return RetryWithStubRebuild(timeoutMs,
         [this, &req, &rsp](int32_t rpcTimeoutMs) {
             RpcOptions opts;
-            opts.SetTimeout(rpcTimeoutMs + WORKER_ADD_MILLISECOND);
+            opts.SetTimeout(rpcTimeoutMs);
             Timer timer;
             Status rc = brpcSession_->PushMetaToMaster(opts, req, rsp);
             GetWorkerTimeCost().Append("Worker to master rpc PushMetadataToMaster", timer.ElapsedMilliSecond());
@@ -671,9 +709,11 @@ Status WorkerRemoteMasterOCApi::ReconcileMembershipChange(master::Reconciliation
     const std::unordered_set<StatusCode> &retryOn = { StatusCode::K_NOT_FOUND, StatusCode::K_RPC_CANCELLED,
                                                       StatusCode::K_RPC_DEADLINE_EXCEEDED,
                                                       StatusCode::K_RPC_UNAVAILABLE };
-    auto retryFun = [this, &req, &rsp](int32_t) {
+    auto retryFun = [this, &req, &rsp](int32_t rpcTimeoutMs) {
+        RpcOptions opts;
+        opts.SetTimeout(rpcTimeoutMs);
         Timer timer;
-        Status rc = brpcSession_->ReconcileMembershipChange(req, rsp);
+        Status rc = brpcSession_->ReconcileMembershipChange(opts, req, rsp);
         GetWorkerTimeCost().Append("Worker to master rpc ReconcileMembershipChange", timer.ElapsedMilliSecond());
         return rc;
     };

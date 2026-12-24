@@ -166,10 +166,11 @@ public:
 
     Status StartWithJoiningLocalMember(const HostPort &localAddress)
     {
-        return StartWithLocalMember(localAddress, cluster::MemberState::JOINING);
+        return StartWithLocalMember(localAddress, cluster::MemberState::JOINING, "127.0.0.1:18482");
     }
 
-    Status StartWithLocalMember(const HostPort &localAddress, cluster::MemberState state)
+    Status StartWithLocalMember(const HostPort &localAddress, cluster::MemberState state,
+                                const std::string &activePeer = {})
     {
         CHECK_FAIL_RETURN_STATUS(engine_ != nullptr, K_NOT_READY, "test topology engine is not initialized");
         const auto address = localAddress.ToString();
@@ -180,10 +181,11 @@ public:
         topology.members = { cluster::Member{ { std::string(16, 'l'), address }, state,
                                               MakeTokens(address, 0) } };
         if (state == cluster::MemberState::JOINING) {
-            const std::string existingAddress = "127.0.0.1:18482";
-            topology.members.emplace_back(cluster::Member{ { std::string(16, 'p'), existingAddress },
-                                                           cluster::MemberState::ACTIVE, MakeTokens(existingAddress, 0) });
             topology.activeBatch = cluster::ActiveBatch{ cluster::TopologyChangeType::SCALE_OUT, topology.version };
+        }
+        if (!activePeer.empty()) {
+            topology.members.emplace_back(cluster::Member{ { std::string(16, 'p'), activePeer },
+                                                           cluster::MemberState::ACTIVE, MakeTokens(activePeer, 0) });
         }
         std::unique_ptr<cluster::TopologyKeyHelper> keys;
         RETURN_IF_NOT_OK(cluster::TopologyKeyHelper::Create("", keys));

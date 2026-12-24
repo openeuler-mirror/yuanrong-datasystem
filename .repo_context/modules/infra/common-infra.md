@@ -121,6 +121,19 @@ Detailed follow-up docs now exist for:
     not use the prefixed allocator owned by `shared_memory`, does not create a collection thread or write files, and
     remains inactive unless an owning process explicitly constructs it.
   - `rpc` contains generation tooling and BRPC transport. `brpc_factory.cpp`, `rpc_server.cpp` and the BRPC client/server adapters are the current transport entrypoints; historical zmq library/plugin names in CMake are not evidence of an active ZMQ request path. Verify against `rpc/CMakeLists.txt` and `rpc/BUILD.bazel` before selecting build targets.
+  - `RpcStubCacheMgr` checks the cached Worker-to-Master object stub's own brpc channel. If a new
+    default channel still points at a failed shared socket, the cache creates one isolated connection group
+    for the replacement. Only misses, stale entries and removals participate in per-address serialization
+    for this service. A new channel is published fully initialized after rechecking the cache. Late health
+    checks cannot evict another instance. No registry or LRU lock is held during channel creation.
+    For background metadata push and reconciliation, `RetryOnError` returns `K_RPC_PEER_DEAD` immediately.
+    Both callers retry `K_RPC_UNAVAILABLE`, so the inner loop also retries `K_RPC_NETWORK_BLIP`
+    (including `ECONNRESET`) on the same stub with backoff. Only if the loop returns `K_RPC_PEER_DEAD`
+    or `K_RPC_NETWORK_BLIP` and time remains does `RetryWithStubRebuild` attempt a rebuild. The first
+    attempt is immediate. Later rebuilds require a 100 ms backoff and sufficient remaining budget.
+    `RebuildStub` can reuse a healthy cached stub. Shutdown checks before dispatch and after retryable
+    failures stop retries and report cancellation without overriding a successful reply.
+    Foreground Publish keeps its short retry policy.
   - `rpc/brpc_auth.*` signs the original serializer output once and wraps existing native BRPC adapters in a
     generic `BrpcAuthService` only when authentication is enabled. `brpc_auth_capture.*` owns Controller-bound
     capture and checksum 1004. The receiving entry verifies MAC before dispatch; no auth identity uses TLS or

@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -29,6 +30,9 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <brpc/socket.h>
+#include <brpc/socket_map.h>
 
 #include "ut/common.h"
 #include "datasystem/common/rpc/rpc_stub_base.h"
@@ -136,6 +140,84 @@ TEST_F(RpcStubCacheMgrTest, AuthenticationCreatorsFreezeOwnerAndRetainItOnlyForS
     worker.reset();
     EXPECT_TRUE(weak.expired());
     coordinator.reset();
+}
+
+TEST_F(RpcStubCacheMgrTest, MasterStubReusesRecoveredChannelWhileDefaultSocketIsDown)
+{
+    constexpr int cacheSize = 4;
+    const HostPort peer("127.0.0.1", 1);
+    RpcAuthCacheProbe cache;
+    DS_ASSERT_OK(cache.Init(cacheSize));
+    std::shared_ptr<RpcStubBase> original;
+    DS_ASSERT_OK(cache.GetStub(peer, StubType::WORKER_MASTER_OC_SVC, original));
+    butil::EndPoint endpoint;
+    ASSERT_EQ(butil::str2endpoint(peer.Host().c_str(), peer.Port(), &endpoint), 0);
+    brpc::SocketId socketId;
+    ASSERT_EQ(brpc::SocketMapFind(brpc::SocketMapKey(endpoint), &socketId), 0);
+    ASSERT_EQ(brpc::Socket::SetFailed(socketId), 0);
+
+    std::shared_ptr<RpcStubBase> recovered;
+    DS_ASSERT_OK(cache.GetStub(peer, StubType::WORKER_MASTER_OC_SVC, recovered));
+    ASSERT_NE(recovered, original);
+    std::shared_ptr<RpcStubBase> reused;
+    DS_ASSERT_OK(cache.GetStub(peer, StubType::WORKER_MASTER_OC_SVC, reused));
+    EXPECT_EQ(reused, recovered);
+    EXPECT_EQ(cache.Size(), 1u);
+}
+
+TEST_F(RpcStubCacheMgrTest, ConcurrentMasterRecoveryPublishesOneChannel)
+{
+    constexpr int cacheSize = 4;
+    constexpr auto waitTimeout = std::chrono::seconds(3);
+    constexpr auto peerPort = 2;
+    constexpr auto type = StubType::WORKER_MASTER_OC_SVC;
+    constexpr char recovery[] = "RpcStubCacheMgr.CreateMasterRecoveryChannel";
+    const HostPort peer("127.0.0.1", peerPort);
+    RpcAuthCacheProbe cache;
+    DS_ASSERT_OK(cache.Init(cacheSize));
+    std::shared_ptr<RpcStubBase> original;
+    DS_ASSERT_OK(cache.GetStub(peer, type, original));
+    butil::EndPoint endpoint;
+    ASSERT_EQ(butil::str2endpoint(peer.Host().c_str(), peer.Port(), &endpoint), 0);
+    brpc::SocketId socketId;
+    ASSERT_EQ(brpc::SocketMapFind(brpc::SocketMapKey(endpoint), &socketId), 0);
+    ASSERT_EQ(brpc::Socket::SetFailed(socketId), 0);
+
+    constexpr char observed[] = "RpcStubCacheMgr.MasterStaleObserved";
+    std::promise<bool> paused;
+    auto ready = paused.get_future();
+    bool entered = false;
+    std::shared_ptr<RpcStubBase> late;
+    std::future<Status> request;
+    // Release the paused call before the async future is joined, including on assertion failure.
+    Raii clear([&] {
+        (void)inject::Clear(observed);
+        (void)inject::Clear(recovery);
+    });
+    DS_ASSERT_OK(inject::Set(recovery, "off"));
+    DS_ASSERT_OK(inject::Set(observed, "1*pause()"));
+    DS_ASSERT_OK(inject::SetPauseEnteredHook(observed, [&] {
+        entered = true;
+        paused.set_value(true);
+    }));
+    request = std::async(std::launch::async, [&] {
+        // Clearing before pause is armed can lose the wakeup. Report an early return on this same thread.
+        Raii notify([&] {
+            if (!entered) {
+                paused.set_value(false);
+            }
+        });
+        return cache.GetStub(peer, type, late, std::chrono::steady_clock::now() + waitTimeout);
+    });
+    ASSERT_TRUE(ready.get());
+    std::shared_ptr<RpcStubBase> recovered;
+    DS_ASSERT_OK(cache.GetStub(peer, type, recovered, std::chrono::steady_clock::now() + waitTimeout));
+    DS_ASSERT_OK(inject::Clear(observed));
+    DS_ASSERT_OK(request.get());
+    ASSERT_NE(recovered, nullptr);
+    EXPECT_NE(recovered, original);
+    EXPECT_EQ(late, recovered);
+    EXPECT_EQ(inject::GetExecuteCount(recovery), 1u);
 }
 
 TEST_F(RpcStubCacheMgrTest, BasicTest)
