@@ -62,9 +62,6 @@
 #include "datasystem/common/log/latency_phase_types.h"
 #include "datasystem/common/ak_sk/ak_sk_manager.h"
 #include "datasystem/common/object_cache/object_base.h"
-#ifdef USE_NPU
-#include "datasystem/common/rdma/npu/remote_h2d_manager.h"
-#endif
 #include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/rpc/rpc_helper.h"
 #include "datasystem/common/string_intern/string_ref.h"
@@ -303,12 +300,11 @@ public:
      * required. 0 means no waiting time allowed.
      * @param[out] buffers The return vector of the objects.
      * @param[in] queryL2Cache whether query l2cache.
-     * @param[in] isRH2DSupported whether the get request supports RH2D.
      * @param[in] requestTimeoutMs Optional per-call timeout; 0 uses the configured business timeout.
      * @return Status of the result.
      */
     Status Get(const std::vector<std::string> &objectKeys, int64_t subTimeoutMs, std::vector<Optional<Buffer>> &buffers,
-               bool queryL2Cache = true, bool isRH2DSupported = false, int32_t requestTimeoutMs = 0);
+               bool queryL2Cache = true, int32_t requestTimeoutMs = 0);
 
     /**
      * @brief Invoke worker client to get an object.
@@ -546,7 +542,7 @@ public:
                    std::vector<std::string> &failedKeys, uint64_t timeoutMs);
 
     /**
-     * @brief Pre-register device memory regions for RemoteH2D/HCCS transfers.
+     * @brief Pre-register device memory regions for HiXL transfers.
      * @param[in] data Device memory addresses.
      * @param[in] dataSize Device memory region sizes.
      * @return Status of the result.
@@ -753,12 +749,6 @@ private:
      * @brief Init ParallelFor thread pool.
      */
     void InitParallelFor();
-
-    /**
-     * @brief The core synchronous implementation shared by MGetH2D and AsyncMGetH2D.
-     */
-    Status MGetH2DImpl(const std::vector<std::string> &objectKeys, const std::vector<DeviceBlobList> &devBlobList,
-                       uint64_t timeoutMs, std::vector<std::string> &failedKeys, transfer::AscendTransferType type);
 
     /**
      * @brief Validate MGetH2D input arguments.
@@ -1083,7 +1073,7 @@ private:
      */
     Status CheckDeviceValid(std::vector<uint32_t> deviceId);
 
-    Status PrepareDeviceTransfer(int32_t device, transfer::AscendTransferType &type);
+    Status PrepareDeviceTransfer(int32_t device);
     Status InitClientHixl(int32_t device);
     bool CanUseBoundShmForDeviceIo(const HostPort &worker) const;
     struct HixlReadBatch;
@@ -1234,11 +1224,11 @@ private:
                                     const std::vector<std::string> &objectKeys,
                                     std::vector<std::shared_ptr<Buffer>> &buffers, Status *ingressRpcStatus);
     Status GetFromLocalWorker(const std::vector<std::string> &objectKeys, int64_t subTimeoutMs,
-                              std::vector<std::shared_ptr<Buffer>> &buffers, bool queryL2Cache, bool isRH2DSupported,
+                              std::vector<std::shared_ptr<Buffer>> &buffers, bool queryL2Cache,
                               int32_t requestTimeoutMs);
     Status GetWithLocalPreference(const std::vector<std::string> &objectKeys, int64_t subTimeoutMs,
                                   std::vector<std::shared_ptr<Buffer>> &buffers, bool queryL2Cache,
-                                  bool isRH2DSupported, int32_t requestTimeoutMs, bool traceEnabled);
+                                  int32_t requestTimeoutMs, bool traceEnabled);
     Status SetShmObjectBuffer(const std::string &objectKey, const GetRspPb::ObjectInfoPb &info, uint32_t version,
                               std::shared_ptr<Buffer> &buffer, bool refAlreadyHeld = false);
     static std::shared_ptr<ObjectBufferInfo> MakeObjectBufferInfo(

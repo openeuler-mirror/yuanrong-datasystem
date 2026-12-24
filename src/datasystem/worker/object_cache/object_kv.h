@@ -79,11 +79,9 @@ struct ReadKey : public OffsetInfo {
 
 class ReadObjectKV : public ObjectKV, protected OffsetInfo {
 public:
-    ReadObjectKV(const ReadKey &readKey, SafeObjType &entry,
-                 std::shared_ptr<std::string> commId = nullptr)
+    ReadObjectKV(const ReadKey &readKey, SafeObjType &entry)
         : ObjectKV(readKey.objectKey, entry),
-          OffsetInfo(readKey.readOffset, readKey.readSize),
-          commId_(std::move(commId))
+          OffsetInfo(readKey.readOffset, readKey.readSize)
     {
         // update when cache is valid.
         if (!GetObjEntry()->stateInfo.IsCacheInvalid()) {
@@ -119,9 +117,6 @@ public:
         }
         RETURN_STATUS(K_OUT_OF_RANGE, FormatString("Read offset %zu out of range [0, %zu)", readOffset, dataSize));
     }
-
-    // Hold the client communicator root info so it can be passed to the remote worker.
-    std::shared_ptr<std::string> commId_{ nullptr };
 };
 
 struct ObjEntryParams {

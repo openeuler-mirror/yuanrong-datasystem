@@ -182,19 +182,15 @@ TEST(HixlConfigurationTest, WorkerValidatesRawCapacityBeforeStartingEngines)
 TEST(HixlConfigurationTest, DeviceOperationsUseWorkerModeAndLocalBackend)
 {
     using T = AscendTransferType;
-    T active;
     for (auto type : { T::ROCE, T::HCCS_FABRIC_MEM, T::HCCS_BUFFER_POOL }) {
-        EXPECT_TRUE(ResolveDeviceTransfer(type, true, 0, active).IsOk());
-        EXPECT_EQ(active, type);
-        EXPECT_EQ(ResolveDeviceTransfer(type, true, -1, active).GetCode(), K_INVALID);
+        EXPECT_TRUE(ValidateDeviceTransfer(type, true, 0).IsOk());
+        EXPECT_EQ(ValidateDeviceTransfer(type, true, -1).GetCode(), K_INVALID);
     }
-    EXPECT_EQ(ResolveDeviceTransfer(T::NONE, true, 0, active).GetCode(), K_NOT_SUPPORTED);
-    EXPECT_EQ(active, T::NONE);
-    EXPECT_EQ(ResolveDeviceTransfer(T::ROCE, false, 0, active).GetCode(), K_NOT_SUPPORTED);
-    EXPECT_EQ(active, T::NONE);
-    EXPECT_EQ(ResolveDeviceTransfer(T::HCCS_FABRIC_MEM, false, 0, active).GetCode(), K_NOT_SUPPORTED);
-    EXPECT_EQ(ResolveDeviceTransfer(T::HCCS_BUFFER_POOL, false, 0, active).GetCode(), K_NOT_SUPPORTED);
-    EXPECT_EQ(ResolveDeviceTransfer(T::INVALID, true, 0, active).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ValidateDeviceTransfer(T::NONE, true, 0).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ValidateDeviceTransfer(T::ROCE, false, 0).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ValidateDeviceTransfer(T::HCCS_FABRIC_MEM, false, 0).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ValidateDeviceTransfer(T::HCCS_BUFFER_POOL, false, 0).GetCode(), K_NOT_SUPPORTED);
+    EXPECT_EQ(ValidateDeviceTransfer(T::INVALID, true, 0).GetCode(), K_NOT_SUPPORTED);
 }
 
 #ifndef USE_NPU
@@ -297,6 +293,7 @@ protected:
         engine = {};
         hostRanges.clear();
         registrations = releases = failAt = 0;
+        finalized = destroyed = 0;
         api.structSize = sizeof(api);
         api.create_engine = [](DsHixlEngineHandle *out) {
             *out = reinterpret_cast<DsHixlEngineHandle>(new Engine);
@@ -313,8 +310,12 @@ protected:
             }
             return DS_HIXL_OK;
         };
-        api.finalize_engine = [](DsHixlEngineHandle) { return DS_HIXL_OK; };
-        api.destroy_engine = [](DsHixlEngineHandle h) { delete reinterpret_cast<Engine *>(h); return DS_HIXL_OK; };
+        api.finalize_engine = [](DsHixlEngineHandle) { ++finalized; return DS_HIXL_OK; };
+        api.destroy_engine = [](DsHixlEngineHandle h) {
+            ++destroyed;
+            delete reinterpret_cast<Engine *>(h);
+            return DS_HIXL_OK;
+        };
         api.register_memory = [](DsHixlEngineHandle h, const DsHixlRegisterMemoryRequest *req,
                                  DsHixlMemHandle *out, uint32_t *) {
             *out = nullptr;
@@ -362,8 +363,36 @@ protected:
     static inline Engine *engine;
     static inline std::map<std::string, std::map<uintptr_t, uint64_t>> hostRanges;
     static inline int registrations, releases, failAt;
+    static inline int finalized, destroyed;
     DsHixlApi api{};
 };
+
+TEST_F(HixlEndpointBatchTest, FailedSecondEngineRollsBackBothDevicesAndAllowsRetry)
+{
+    static int attempts;
+    attempts = 0;
+    api.initialize_engine = [](DsHixlEngineHandle, DsHixlStringView, const DsHixlOption *, uint32_t, uint32_t *) {
+        return ++attempts == 2 ? DS_HIXL_RUNTIME_ERROR : DS_HIXL_OK;
+    };
+    auto worker = Make(HixlMode::BufferPool, false);
+    EXPECT_EQ(worker->Init().GetCode(), K_RUNTIME_ERROR);
+    EXPECT_EQ(finalized, 2);
+    EXPECT_EQ(destroyed, 2);
+    ASSERT_TRUE(worker->Init().IsOk());
+    ASSERT_TRUE(worker->Shutdown().IsOk());
+    EXPECT_TRUE(worker->Shutdown().IsOk());
+    EXPECT_EQ(finalized, 4);
+    EXPECT_EQ(destroyed, 4);
+}
+
+TEST_F(HixlEndpointBatchTest, DuplicateDeviceRollsBackOnlyTheFirstEngine)
+{
+    HixlOptions options{ HixlMode::BufferPool, false, { 0, 0 }, "127.0.0.1", "4:8" };
+    HixlTransport worker(std::move(options), api, [](int32_t) { return Status::OK(); });
+    EXPECT_EQ(worker.Init().GetCode(), K_INVALID);
+    EXPECT_EQ(finalized, 1);
+    EXPECT_EQ(destroyed, 1);
+}
 
 TEST_F(HixlEndpointBatchTest, ClientSessionRequiresMatchingWorkerOptions)
 {
@@ -401,7 +430,7 @@ TEST_F(HixlEndpointBatchTest, UnregisterBindFailureQuarantinesSharedSession)
 {
     bool failBind = false;
     HixlOptions options{ HixlMode::RoceDirect, true, { 0 }, "127.0.0.1", {} };
-    HixlTransport transport(options, api, [&](int32_t) {
+    HixlTransport transport(std::move(options), api, [&](int32_t) {
         return std::exchange(failBind, false) ? Status(K_ACL_ERROR, "bind failed") : Status::OK();
     });
     ASSERT_TRUE(transport.Init().IsOk());
@@ -1350,7 +1379,7 @@ TEST_F(HixlEndpointBatchTest, RequestLogRetainsTransferErrorWhenRecoveryAlsoFail
         SCOPED_TRACE(static_cast<int>(op));
         HixlOptions options{ HixlMode::BufferPool, true, { 3 }, "127.0.0.1", "4:8" };
         options.threads = 1;  // Finish the first endpoint before the second quarantines the session.
-        HixlTransport client(options, api, [](int32_t) { return Status::OK(); });
+        HixlTransport client(std::move(options), api, [](int32_t) { return Status::OK(); });
         ASSERT_TRUE(client.Init().IsOk());
         uint8_t buffer[2]{};
         ASSERT_TRUE(client.RegisterMemory(buffer, sizeof(buffer)).IsOk());

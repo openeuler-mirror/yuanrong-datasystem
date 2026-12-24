@@ -104,13 +104,11 @@ Status ClientPhysicalDevice(int32_t logicalDevice, int32_t &physicalDevice)
 #endif
 }
 
-Status ResolveDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device, AscendTransferType &active)
+Status ValidateDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device)
 {
-    active = AscendTransferType::NONE;
     CHECK_FAIL_RETURN_STATUS(UsesHixl(workerType), K_NOT_SUPPORTED, "Bound worker does not advertise a usable HiXL mode");
     CHECK_FAIL_RETURN_STATUS(usesNpu, K_NOT_SUPPORTED, "Configured Ascend transfer requires an available NPU backend");
     CHECK_FAIL_RETURN_STATUS(device >= 0, K_INVALID, "Ascend device operation requires a valid logical NPU ID");
-    active = workerType;
     return Status::OK();
 }
 

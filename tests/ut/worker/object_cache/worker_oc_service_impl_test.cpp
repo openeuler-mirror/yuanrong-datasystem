@@ -1957,7 +1957,7 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BatchAdmissionPinsRequestToTcpBeforeLaneA
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
-    WorkerWorkerOCServiceImpl::BatchRh2dContext batchTransportContext;
+    WorkerWorkerOCServiceImpl::BatchTransportContext batchTransportContext;
     BatchGetObjectRemoteRspPb rsp;
     std::vector<RpcMessage> payload;
     std::vector<WorkerWorkerOCServiceImpl::HitSource> stagedHits;
@@ -1981,7 +1981,7 @@ TEST_F(WorkerOcServiceImplTest, DisabledUrmaRejectsStaleSingleAndMixedBatchReads
     WorkerWorkerOCServiceImpl service(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
-    WorkerWorkerOCServiceImpl::BatchRh2dContext context;
+    WorkerWorkerOCServiceImpl::BatchTransportContext context;
     auto req = MakeUrmaRemoteGetRequest("stale", 16, HostPort("192.0.2.33", 18481));
     EXPECT_EQ(service.PrepareSingleGetObjectRemoteReq(req, context).GetCode(), K_URMA_NEED_CONNECT);
     BatchGetObjectRemoteReqPb batch;
@@ -2006,7 +2006,7 @@ TEST_F(WorkerOcServiceImplTest, BatchAdmissionFailsBeforeLaneWhenFallbackDisable
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
-    WorkerWorkerOCServiceImpl::BatchRh2dContext batchTransportContext;
+    WorkerWorkerOCServiceImpl::BatchTransportContext batchTransportContext;
 
     auto rc = remoteService.PrepareBatchGetObjectRemoteReq(req, batchTransportContext);
 

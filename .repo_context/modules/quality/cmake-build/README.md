@@ -151,21 +151,16 @@ The Python wheel carries only DaemonSet entrypoint files under `yr/datasystem/do
     stays close to master; `common_acl_device` uses repository CANN type shims when `USE_NPU` is absent, while
     `acl_plugin`, Ascend library discovery, HCCL library linkage, and transfer-engine integration remain gated by
     `BUILD_HETERO_NPU`.
-  - Remote H2D currently remains NPU/Ascend-specific: its implementation is
-    `src/datasystem/common/rdma/npu/remote_h2d_manager.cpp`, its public header depends on Ascend/HCCL types, and
-    `IsRemoteH2DEnabled()` returns false when `USE_NPU` is absent.
-- Regression pattern:
-  - undefined references to `datasystem::RemoteH2DManager::*` from `libdatasystem.so` during GPU-only test/executable
-    links mean a source file compiled a Remote H2D call under broad `BUILD_HETERO` while
-    `remote_h2d_manager.cpp` was correctly omitted because `BUILD_HETERO_NPU=off`.
-  - The narrow fix is to guard direct Remote H2D includes and calls with `USE_NPU`, not to link the NPU implementation
-    back into GPU-only builds.
+  - Ascend device reads and writes use `common_hixl_runtime` and `common_hixl_transport` under
+    `src/datasystem/common/transfer/hixl/`. The NPU build adds the HiXL plugin loader from
+    `src/datasystem/common/rdma/npu/` when `ASCEND_HIXL_HCCS_SUPPORTED` is available.
+    The CUDA KV pipeline is independently gated by `BUILD_PIPLN_H2D`.
 - Local verification notes from the same investigation:
   - `cmake --build build --target ds_device_llt -j 8` passed in a GPU-only build with `BUILD_HETERO=on`,
     `BUILD_HETERO_GPU=on`, `BUILD_HETERO_NPU=off`, and `WITH_TESTS=on`; the target compiled ACL mock tests such as
     `acl_resource_manager_fallback_test.cpp`, `ascend_device_manager_test.cpp`, and the broader device LLT sources.
   - A full GPU-only test build linked `libdatasystem.so`, `dsbench_cpp`, `ds_device_llt`, `datasystem_worker`,
-    `ds_ut`, `ds_ut_object`, and ST binaries without `RemoteH2DManager` undefined references.
+    `ds_ut`, `ds_ut_object`, and ST binaries.
   - If CMake selects a Python interpreter without `wheel` or SSL support, Python wheel packaging can fail after C++
     build/link succeeds. In this workspace, passing `-P /usr` made CMake choose `/usr/bin/python3.12`, and
     `cmake --install build` completed wheel packaging after deleting stale `build/python_api` staging files.

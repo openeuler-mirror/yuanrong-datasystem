@@ -1344,15 +1344,14 @@ Status ObjectClientImpl::MGetH2D(const std::vector<std::string> &objectKeys,
         access.Result(rc).Record();
         return rc;
     }
-    transfer::AscendTransferType type;
-    rc = PrepareDeviceTransfer(devBlobList.front().deviceIdx, type);
+    rc = PrepareDeviceTransfer(devBlobList.front().deviceIdx);
     if (rc.IsError()) {
         failedKeys = objectKeys;
         access.Result(rc).Record();
         return rc;
     }
     ApiDeadlineGuard deadline(requestTimeoutMs_);
-    auto status = MGetH2DImpl(objectKeys, devBlobList, timeoutMs, failedKeys, type);
+    auto status = GetWithTransport(objectKeys, devBlobList, timeoutMs, failedKeys);
     access.Result(status).Record();
     return status;
 }
@@ -1408,8 +1407,7 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
         return MakeFailedAsyncH2DFuture(*access, rc, devBlobList, objectKeys, {});
     }
 
-    transfer::AscendTransferType type;
-    rc = PrepareDeviceTransfer(devBlobList.front().deviceIdx, type);
+    rc = PrepareDeviceTransfer(devBlobList.front().deviceIdx);
     if (rc.IsError()) {
         return MakeFailedAsyncH2DFuture(*access, rc, devBlobList, objectKeys, objectKeys);
     }
@@ -1418,7 +1416,7 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
     access->ObjectKeysSummaryRef(asyncState->objectKeys)
         .DataSizeProvider([asyncState] { return CalculateDeviceBlobSize(asyncState->devBlobList); });
     ApiDeadlineGuard deadline(requestTimeoutMs_);
-    return asyncGetCopyPool_->Submit([this, asyncState, access, timeoutMs, type,
+    return asyncGetCopyPool_->Submit([this, asyncState, access, timeoutMs,
                                       trace = Trace::Instance().GetContext(),
                                       tenant = GetRequestContext()->tenantId,
                                       remaining = ApiDeadline::Instance().ApiRemainingUs(),
@@ -1428,22 +1426,14 @@ std::shared_future<AsyncResult> ObjectClientImpl::AsyncMGetH2D(const std::vector
         GetRequestContext()->tenantId = tenant;
         auto status = InitTimeoutsFromDispatch(remaining, dispatch);
         if (status.IsOk()) {
-            status = MGetH2DImpl(asyncState->objectKeys, asyncState->devBlobList, timeoutMs,
-                                 asyncState->failedKeys, type);
+            status = GetWithTransport(asyncState->objectKeys, asyncState->devBlobList, timeoutMs,
+                                      asyncState->failedKeys);
         } else {
             asyncState->failedKeys = asyncState->objectKeys;
         }
         access->Result(status).Record();
         return AsyncResult{ status, std::move(asyncState->failedKeys) };
     });
-}
-
-Status ObjectClientImpl::MGetH2DImpl(const std::vector<std::string> &objectKeys,
-                                     const std::vector<DeviceBlobList> &devBlobList, uint64_t timeoutMs,
-                                     std::vector<std::string> &failedKeys, transfer::AscendTransferType type)
-{
-    CHECK_FAIL_RETURN_STATUS(transfer::UsesHixl(type), K_NOT_SUPPORTED, "Unsupported device Get transfer type");
-    return GetWithTransport(objectKeys, devBlobList, timeoutMs, failedKeys);
 }
 
 static Status ValidateDeviceMemoryRanges(const std::vector<void *> &data, const std::vector<uint64_t> &dataSize)
@@ -1600,9 +1590,7 @@ Status ObjectClientImpl::MSetD2HImpl(const std::vector<std::string> &objectKeys,
                                      const std::vector<DeviceBlobList> &devBlobList, const SetParam &setParam,
                                      std::vector<std::string> *outLocalSetKeys)
 {
-    transfer::AscendTransferType type;
-    RETURN_IF_NOT_OK(PrepareDeviceTransfer(devBlobList.front().deviceIdx, type));
-    CHECK_FAIL_RETURN_STATUS(transfer::UsesHixl(type), K_NOT_SUPPORTED, "Unsupported device Set transfer type");
+    RETURN_IF_NOT_OK(PrepareDeviceTransfer(devBlobList.front().deviceIdx));
     return SetWithTransport(objectKeys, devBlobList, setParam, outLocalSetKeys);
 }
 
@@ -3305,7 +3293,7 @@ Status ObjectClientImpl::CopyGetBufferToString(const std::string &objectKey, int
 }
 
 Status ObjectClientImpl::Get(const std::vector<std::string> &objectKeys, int64_t subTimeoutMs,
-                             std::vector<Optional<Buffer>> &buffers, bool queryL2Cache, bool isRH2DSupported,
+                             std::vector<Optional<Buffer>> &buffers, bool queryL2Cache,
                              int32_t requestTimeoutMs)
 {
     PerfPoint perfPoint(PerfKey::CLIENT_GET_OBJECT);
@@ -3325,11 +3313,9 @@ Status ObjectClientImpl::Get(const std::vector<std::string> &objectKeys, int64_t
     std::vector<std::shared_ptr<Buffer>> objectBuffers(objectKeys.size());
     Status rc;
     if (!enableLocalCache_) {
-        CHECK_FAIL_RETURN_STATUS(!isRH2DSupported, K_NOT_SUPPORTED,
-                                 "Remote H2D is not supported when local cache is disabled");
         rc = GetFromTransportLayer(objectKeys, objectBuffers, traceEnabled, subTimeoutMs, queryL2Cache);
     } else {
-        rc = GetWithLocalPreference(objectKeys, subTimeoutMs, objectBuffers, queryL2Cache, isRH2DSupported,
+        rc = GetWithLocalPreference(objectKeys, subTimeoutMs, objectBuffers, queryL2Cache,
                                     requestTimeoutMs, traceEnabled);
     }
     buffers.clear();
@@ -4546,7 +4532,7 @@ Status ObjectClientImpl::GetMetaInfo(const std::vector<std::string> &keys, const
     return Status::OK();
 }
 
-Status ObjectClientImpl::PrepareDeviceTransfer(int32_t device, transfer::AscendTransferType &type)
+Status ObjectClientImpl::PrepareDeviceTransfer(int32_t device)
 {
     std::shared_lock<std::shared_timed_mutex> guard(shutdownMux_);
     RETURN_IF_NOT_OK(IsClientReady());
@@ -4555,8 +4541,8 @@ Status ObjectClientImpl::PrepareDeviceTransfer(int32_t device, transfer::AscendT
     const auto backend = DeviceManagerFactory::ProbeBackend();
     CHECK_FAIL_RETURN_STATUS(backend != DeviceBackend::UNKNOWN, K_NOT_SUPPORTED,
                              "No NPU or GPU backend is available for device I/O");
-    RETURN_IF_NOT_OK(transfer::ResolveDeviceTransfer(workerApi_->ascendTransferType_.load(),
-                                                     backend == DeviceBackend::NPU, device, type));
+    RETURN_IF_NOT_OK(transfer::ValidateDeviceTransfer(workerApi_->ascendTransferType_.load(),
+                                                      backend == DeviceBackend::NPU, device));
     CHECK_FAIL_RETURN_STATUS(hixlOptions_, K_NOT_SUPPORTED, "HIXL transfers require a HeteroClient");
     return Status::OK();
 }
@@ -4648,7 +4634,7 @@ Status ObjectClientImpl::WarmupOneClientWorkerConnection(const std::string &key,
     remainingMs = static_cast<int32_t>(warmupBudget.CalcRealRemainingTime());
     CHECK_FAIL_RETURN_STATUS(remainingMs > 0, K_RPC_DEADLINE_EXCEEDED,
                              "Client-worker Set/Get warmup budget exhausted");
-    rc = Get({ key }, 0, buffers, true, false, remainingMs);
+    rc = Get({ key }, 0, buffers, true, remainingMs);
     if (rc.IsError()) {
         LOG(WARNING) << FormatString("[CLIENT_WORKER_WARMUP] get failed, key=%s, status=%s", key, rc.ToString());
         return rc;
@@ -5529,15 +5515,15 @@ Status ObjectClientImpl::RecoverWorker()
 
 Status ObjectClientImpl::GetWithLocalPreference(const std::vector<std::string> &objectKeys, int64_t subTimeoutMs,
                                                 std::vector<std::shared_ptr<Buffer>> &buffers, bool queryL2Cache,
-                                                bool isRH2DSupported, int32_t requestTimeoutMs, bool traceEnabled)
+                                                int32_t requestTimeoutMs, bool traceEnabled)
 {
-    auto rc = GetFromLocalWorker(objectKeys, subTimeoutMs, buffers, queryL2Cache, isRH2DSupported, requestTimeoutMs);
+    auto rc = GetFromLocalWorker(objectKeys, subTimeoutMs, buffers, queryL2Cache, requestTimeoutMs);
     const bool workerAdmissionRejected =
         client::IsWorkerNotReady(rc) || client::IsWorkerDrainingForScaleIn(rc);
     const bool shouldFallback =
         rc.IsError() && (ShouldRefreshRoutingAfterFailure(rc.GetCode()) || IsUbGetUnavailable(rc.GetCode())
                         || IsRoutingEvictionFailure(rc) || workerAdmissionRejected);
-    if (isRH2DSupported || !shouldFallback) {
+    if (!shouldFallback) {
         return rc;
     }
     std::vector<std::string> missingKeys;
@@ -5571,7 +5557,7 @@ Status ObjectClientImpl::GetWithLocalPreference(const std::vector<std::string> &
 
 Status ObjectClientImpl::GetFromLocalWorker(const std::vector<std::string> &objectKeys, int64_t subTimeoutMs,
                                             std::vector<std::shared_ptr<Buffer>> &buffers, bool queryL2Cache,
-                                            bool isRH2DSupported, int32_t requestTimeoutMs)
+                                            int32_t requestTimeoutMs)
 {
     client::DeadlineRetry retry;
     int64_t backoffMs = 1;
@@ -5586,7 +5572,6 @@ Status ObjectClientImpl::GetFromLocalWorker(const std::vector<std::string> &obje
                            .subTimeoutMs = subTimeoutMs,
                            .readParams = {},
                            .queryL2Cache = queryL2Cache,
-                           .isRH2DSupported = isRH2DSupported,
                            .requestTimeoutMs = requestTimeoutMs };
         Status ingressRpcStatus;
         rc = GetBuffersFromWorker(workerApi, getParam, buffers, &ingressRpcStatus);
@@ -5595,7 +5580,7 @@ Status ObjectClientImpl::GetFromLocalWorker(const std::vector<std::string> &obje
             rc = RecoverWorkerAndRetryGet(workerApi, getParam, objectKeys, buffers, &routingFailure);
         }
         HandleDirectGetFailure(workerApi, routingFailure);
-        if (isRH2DSupported || !IsUbGetUnavailable(rc.GetCode())) {
+        if (!IsUbGetUnavailable(rc.GetCode())) {
             return rc;
         }
         if (attempts == MAX_UB_GET_ATTEMPTS) {
@@ -5717,8 +5702,7 @@ Status ObjectClientImpl::GetBuffersFromWorker(std::shared_ptr<IClientWorkerApi> 
     const bool traceEnabled = ShouldCollectLatencyTrace(config);
 
 #ifdef USE_URMA
-    const bool usesDeviceTransport =
-        getParam.hixlPhysicalDevice >= 0 || (getParam.isRH2DSupported && IsRemoteH2DEnabled());
+    const bool usesDeviceTransport = getParam.hixlPhysicalDevice >= 0;
     bool useUb = false;
     if (!usesDeviceTransport && workerApi != nullptr) {
         RETURN_IF_NOT_OK(workerApi->PrepareGetTransport(useUb));
@@ -5908,7 +5892,6 @@ Status ObjectClientImpl::GetBufferBatchFromWorker(const std::shared_ptr<IClientW
                           .subTimeoutMs = getParam.subTimeoutMs,
                           .readParams = subReadRangeParams,
                           .queryL2Cache = getParam.queryL2Cache,
-                          .isRH2DSupported = getParam.isRH2DSupported,
                           .ubTotalSize = totalSize,
                           .ubMetaResolved = true,
                           .ubGetObjMetaElapsedMs = getParam.ubGetObjMetaElapsedMs,
@@ -6066,7 +6049,6 @@ Status ObjectClientImpl::GetOversizedBufferChunk(std::shared_ptr<IClientWorkerAp
                           .subTimeoutMs = getParam.subTimeoutMs,
                           .readParams = subReadRangeParams,
                           .queryL2Cache = getParam.queryL2Cache,
-                          .isRH2DSupported = getParam.isRH2DSupported,
                           .ubTotalSize = chunkSize,
                           .ubMetaResolved = true,
                           .ubGetObjMetaElapsedMs = getParam.ubGetObjMetaElapsedMs,

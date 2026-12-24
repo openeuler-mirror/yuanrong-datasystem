@@ -868,33 +868,5 @@ Status CudaDeviceManager::GetDeviceInfo(uint32_t deviceId, int32_t moduleType, i
     return Status(K_NOT_SUPPORTED, "GetDeviceInfo is NPU-specific and not supported on CUDA");
 }
 
-// ==================== P2P Host Memory Registration (Not Supported on CUDA) ====================
-
-Status CudaDeviceManager::P2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentBase *segmentInfo,
-                                             P2pSegmentPermBase permissions)
-{
-    (void)hostBuf;
-    (void)size;
-    (void)segmentInfo;
-    (void)permissions;
-    return Status(K_NOT_SUPPORTED, "P2PRegisterHostMem is NPU-specific and not supported on CUDA");
-}
-
-Status CudaDeviceManager::P2PImportHostSegment(P2pSegmentBase segmentInfo)
-{
-    (void)segmentInfo;
-    return Status(K_NOT_SUPPORTED, "P2PImportHostSegment is NPU-specific and not supported on CUDA");
-}
-
-Status CudaDeviceManager::P2PScatterBatchFromRemoteHostMem(P2pScatterBase *entries, uint32_t batchSize,
-                                                           void *comm, void *stream)
-{
-    (void)entries;
-    (void)batchSize;
-    (void)comm;
-    (void)stream;
-    return Status(K_NOT_SUPPORTED, "P2PScatterBatchFromRemoteHostMem is NPU-specific and not supported on CUDA");
-}
-
 }  // namespace cuda
 }  // namespace datasystem

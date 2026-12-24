@@ -161,21 +161,6 @@ public:
      */
     void SetAddress(const std::string &newAddress) override;
 
-#ifdef BUILD_HETERO
-    /**
-     * @brief Record the remote host info for the client.
-     * @param[in] clientCommId The client communicator identifier uuid.
-     * @param[in] remoteH2DHostInfo The remote H2D host info, containing segment info, roor info and data info.
-     */
-    void SetRemoteHostInfo(const std::string &clientCommId,
-                           const std::shared_ptr<RemoteH2DHostInfoPb> &remoteH2DHostInfo) override;
-
-    /**
-     * @brief Get the remote host info.
-     * @return The entire map for remote h2d host info.
-     */
-    std::shared_ptr<RemoteH2DHostInfoMap> GetRemoteHostInfo() const override;
-#endif
 private:
     std::shared_ptr<ShmUnit> shmUnit_{ nullptr };
     // Published logical payload length, shared with ObjectAppendState on an Append object.
@@ -189,8 +174,6 @@ private:
     std::string address_;
     // The life state of object.
     ObjectLifeState lifeState_ = ObjectLifeState::OBJECT_INVALID;
-    // This means the data is not local, and only metadata is here. So the shm unit shall be nullptr.
-    std::shared_ptr<RemoteH2DHostInfoMap> remoteH2DHostInfoMap_{ nullptr };
     // Visible only under the entry write lock, until the forwarding Get has taken its snapshot.
     // The source Worker charged this read reference to one SDK; it is not a reusable cache location.
     std::shared_ptr<HixlReadLocationPb> hixlLocation_;

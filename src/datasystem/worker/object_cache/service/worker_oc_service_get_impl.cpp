@@ -1576,8 +1576,7 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
     if (traceEnabled) {
         Trace::Instance().AddLatencyTick(LatencyTickKey::WORKER_QUERYMETA_START);
     }
-    const bool skipAddLocation = request && (request->RequiresPerReaderFetch()
-                                             || (IsRemoteH2DEnabled() && !request->GetClientCommUuid().empty()));
+    const bool skipAddLocation = request && request->RequiresPerReaderFetch();
     Status result = QueryMetadataFromMaster(needRemoteGetObjects, subTimeout, queryMetaResult, skipAddLocation);
     if (traceEnabled) {
         Trace::Instance().AddLatencyTick(LatencyTickKey::WORKER_QUERYMETA_END);
@@ -1832,7 +1831,6 @@ Status WorkerOcServiceGetImpl::ProcessObjectEntryAndSyncMetadata(ReadObjectKV &o
     if (entry->stateInfo.IsIncomplete()) {
         return Status::OK();
     }
-    // RH2D keeps remote host info only, without local shm data this worker cannot serve as a future copy provider.
     if (entry->GetShmUnit() == nullptr) {
         VLOG(1) << FormatString("[ObjectKey %s] Skip sync copy metadata because local shm data is non-existent.",
                                 objectKV.GetObjKey());
@@ -1999,12 +1997,8 @@ Status WorkerOcServiceGetImpl::ConstructBatchGetRequest(BatchGetRemoteRequestCon
     std::vector<uint32_t> shmIndexMapping(infos.size(), std::numeric_limits<uint32_t>::max());
     if (request && request->HixlReader()) {
         *batch.reqPb.mutable_hixl_reader() = *request->HixlReader();
-    } else if (batch.useFastTransport || IsRemoteH2DEnabled()) {
-        if (!IsRemoteH2DEnabled() || request == nullptr || request->GetClientCommUuid().empty()) {
-            RETURN_IF_NOT_OK(AggregateAllocateHelper(infos, shmOwners, shmIndexMapping));
-        } else {
-            *batch.reqPb.mutable_comm_id() = request->GetClientCommUuid();
-        }
+    } else if (batch.useFastTransport) {
+        RETURN_IF_NOT_OK(AggregateAllocateHelper(infos, shmOwners, shmIndexMapping));
     }
 
     Status lastRc;
@@ -2128,11 +2122,10 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
         localAddress_.ToString(), address);
     INJECT_POINT("worker.remote_get_failed");
     bool useFastTransport = IsFastTransportEnabled();
-    const auto fallback = objectKV.commId_ ? ReadTransportFallback::FORBIDDEN : ReadTransportFallback::ALLOWED;
     if (read.reader) {
         useFastTransport = false;
     } else {
-        RETURN_IF_NOT_OK(CheckRemoteReadAdmission(address, fallback, useFastTransport));
+        RETURN_IF_NOT_OK(CheckRemoteReadAdmission(address, ReadTransportFallback::ALLOWED, useFastTransport));
     }
     std::shared_ptr<WorkerRemoteWorkerOCApi> workerStub;
     RETURN_IF_NOT_OK_PRINT_ERROR_MSG(CreateRemoteWorkerApi(address, localAddress_, workerStub),
@@ -2151,9 +2144,6 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
     reqPb.set_read_size(objectKV.GetReadSize());
     if (objectKV.IsOffsetRead()) {
         objectKV.GetObjEntry()->stateInfo.SetIncompleted(true);
-    }
-    if (objectKV.commId_) {
-        (*reqPb.mutable_comm_id()) = (*objectKV.commId_);
     }
     std::string transportInstanceId;
     if (useFastTransport && GetLocalTransportInstanceId(transportInstanceId).IsOk()) {
@@ -2228,17 +2218,6 @@ Status WorkerOcServiceGetImpl::PullObjectDataFromRemoteWorker(const std::string 
     if (rspPb.data_source() == DataTransferSource::DATA_IN_PAYLOAD) {
         PerfPoint retrieveRemotePayloadPoint(PerfKey::WORKER_RETRIEVE_REMOTE_PAYLOAD);
         RETURN_IF_NOT_OK(RetrieveRemotePayload(address, objectKV, clientApi, rspPb));
-    }
-
-    if (IsRemoteH2DEnabled() && (rspPb.data_source() == DataTransferSource::DATA_DELAY_TRANSFER)
-        && rspPb.has_host_info()) {
-        // Return the remote host segment info back to client, so client can import the segment.
-        // Also the root info for communicator connection, and the offsets for get scattered.
-        auto hostInfo = std::make_shared<RemoteH2DHostInfoPb>();
-        *hostInfo = std::move(rspPb.host_info());
-#ifdef BUILD_HETERO
-        objectKV.GetObjEntry()->SetRemoteHostInfo(*objectKV.commId_, hostInfo);
-#endif
     }
 
     VLOG(1) << FormatString("Get object from remote worker end:[%s] --(%s)--> object:[%s]", requestId, address,
@@ -2976,21 +2955,15 @@ Status WorkerOcServiceGetImpl::GetObjectFromAnywhereWithLock(const ReadKey &read
         if (rc.IsOk()) {
             RETURN_IF_NOT_OK(UpdateRequestForSuccess(objectKV, request));
             return Status::OK();
-        } else if (rc.GetCode() != K_NOT_FOUND && !IsRemoteH2DEnabled()) {
+        } else if (rc.GetCode() != K_NOT_FOUND) {
             return rc;
         }
         // A metadata-only local entry is a cache miss, not a failure of the resolved remote copy.
-        // For RemoteH2D scenario, data never reaches shared memory, so need to re-do get entirely.
     }
     std::shared_ptr<SafeObjType> staged;
     RETURN_IF_NOT_OK(PrepareRemoteGetEntry(readKey, queryMeta, *entry, staged));
     auto &target = staged ? staged : entry;
-    // Assume the client work with only one device id.
-    std::shared_ptr<std::string> commId = nullptr;
-    if (IsRemoteH2DEnabled() && request != nullptr) {
-        commId = std::make_shared<std::string>(request->GetClientCommUuid());
-    }
-    ReadObjectKV objectKV(readKey, *target, commId);
+    ReadObjectKV objectKV(readKey, *target);
     const bool deferLocationUpdate = staged != nullptr;
     Status status = queryMeta.payload_indexs_size() == 0
                         ? GetObjectFromRemoteOnLock(meta, request, address, queryMeta.single_copy(), objectKV,

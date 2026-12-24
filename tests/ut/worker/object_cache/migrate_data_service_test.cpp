@@ -50,9 +50,6 @@
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/flags/eviction_heat.h"
 #include "datasystem/common/shared_memory/allocator.h"
-#ifdef USE_NPU
-#include "datasystem/common/rdma/npu/remote_h2d_manager.h"
-#endif
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/net_util.h"

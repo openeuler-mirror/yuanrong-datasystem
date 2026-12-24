@@ -71,7 +71,6 @@ file(GLOB_RECURSE DS_UT_OBJECT_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DI
 list(FILTER DS_UT_OBJECT_SRCS EXCLUDE REGEX .*/master/object_cache/oc_migrate_metadata_manager_test\.cpp$)
 
 list(FILTER DS_TEST_UT_SRCS EXCLUDE REGEX "hixl_plugin_loader_test")
-list(FILTER DS_TEST_UT_SRCS EXCLUDE REGEX "hixl_transport_plugin_test")
 list(FILTER DS_TEST_UT_SRCS EXCLUDE REGEX ".*/client/cuda_host_memory_test\\.cpp$")
 
 set(UT_COMMON_SRCS
@@ -193,21 +192,6 @@ target_link_libraries(hixl_plugin_loader_test PRIVATE
         ${CMAKE_DL_LIBS})
 add_dependencies(hixl_plugin_loader_test fake_hixl_plugin)
 gtest_discover_tests(hixl_plugin_loader_test DISCOVERY_MODE PRE_TEST)
-
-add_executable(hixl_transport_plugin_test
-        common/rdma/hixl_transport_plugin_test.cpp
-        ${PROJECT_DIR}/src/datasystem/common/rdma/npu/hixl_transport.cpp
-        ${PROJECT_DIR}/src/datasystem/common/rdma/npu/hixl_plugin_loader.cpp)
-target_include_directories(hixl_transport_plugin_test BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common/rdma)
-target_link_libraries(hixl_transport_plugin_test PRIVATE
-        ${DS_UT_HEAVY_LINK_START}
-        GTest::gtest_main
-        ${DS_UT_DEPEND_LIBS}
-        ${DS_UT_COMMON_UTIL_EXTRA_LIBS}
-        ${DS_UT_HEAVY_LINK_END}
-        ${CMAKE_DL_LIBS}
-        -Wl,--reduce-memory-overheads)
-gtest_discover_tests(hixl_transport_plugin_test DISCOVERY_MODE PRE_TEST)
 
 function(add_ds_ut_executable TARGET_NAME)
     add_executable(${TARGET_NAME} ${ARGN})
