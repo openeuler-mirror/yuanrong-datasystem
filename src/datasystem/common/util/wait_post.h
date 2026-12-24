@@ -23,6 +23,9 @@
 #include <condition_variable>
 #include <mutex>
 
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+
 #include "datasystem/utils/status.h"
 
 namespace datasystem {
@@ -103,9 +106,14 @@ public:
     Status WaitAndGetStatus();
 
 private:
+    // The caller holds mux_; returns false only when the steady-clock budget expires before val_ is set.
+    bool TimedWait(std::unique_lock<bthread::Mutex> &lock, uint64_t timeoutMs);
+
     int val_;
-    std::mutex mux_;
-    std::condition_variable cv_;
+    // bthread primitives: brpc handler bthreads wait on WaitPost directly; a std::condition_variable would
+    // park each waiter's worker pthread in futex, and enough concurrent waits exhaust the brpc worker pool.
+    bthread::Mutex mux_;
+    bthread::ConditionVariable cv_;
 
     Status status_ = Status::OK();
 };

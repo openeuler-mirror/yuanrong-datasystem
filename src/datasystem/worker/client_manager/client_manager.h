@@ -22,18 +22,20 @@
 
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <set>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include <bthread/mutex.h>
 #include <tbb/concurrent_hash_map.h>
 
 #include "datasystem/common/eventloop/event_loop.h"
 #include "datasystem/common/shared_memory/shm_unit.h"
 #include "datasystem/common/string_intern/string_ref.h"
+#include "datasystem/common/util/locks.h"
 #include "datasystem/common/util/status_helper.h"
 #include "datasystem/common/util/thread.h"
 #include "datasystem/common/util/timer.h"
@@ -189,7 +191,7 @@ public:
      */
     size_t GetClientCount() const
     {
-        std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+        std::shared_lock<SharedMutex> lck(mutex_);
         return tbbClientTable_.size() - removableCount_ - auxiliaryCount_;
     }
 
@@ -255,16 +257,20 @@ private:
      */
     void CheckClientHealth();
 
-    mutable std::shared_timed_mutex mutex_;  // Lock of 'tbbClientTable_'
+    // SharedMutex is not reentrant, has no timed interface, and prefers writers: a queued writer (the
+    // client-health scan) blocks new readers. Never re-acquire it, and never take it while holding
+    // lockMutex_: ReturnLockId already runs with mutex_ held (AddClient rollback, RemoveClient).
+    mutable SharedMutex mutex_;  // Lock of 'tbbClientTable_'
     TbbClientInfoTable tbbClientTable_;      // Key is client uuid.
 
-    mutable std::shared_timed_mutex clientId2WorkerFdsMapMutex_;
+    mutable SharedMutex clientId2WorkerFdsMapMutex_;
     std::unordered_map<std::string, std::set<int>> clientId2WorkerFdsMap_;
 
     const uint32_t primaryLockIdLimit_;
 
     // Protects 'freeLockIds_'.
-    mutable std::mutex lockMutex_;
+    // bthread::Mutex: GetLockId/ReturnLockId run on client register/disconnect handler paths.
+    mutable bthread::Mutex lockMutex_;
 
     // Free lock ID saved here to wait for assigning.
     // Data needs to be acquired in an orderly fashion to ensure that resources are reused as much as possible.
