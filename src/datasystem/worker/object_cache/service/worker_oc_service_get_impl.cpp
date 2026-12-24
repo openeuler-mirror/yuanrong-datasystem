@@ -150,7 +150,8 @@ Status ValidateRemoteGetResult(bool workerConnected, const Status &status, SafeO
 
 void CollectFailedRemoteGetVersions(const std::vector<QueryMetaInfoPb> &queryMetas,
                                     const std::unordered_set<std::string> &failedIds,
-                                    std::unordered_map<std::string, uint64_t> &failedKeyVersions)
+                                    std::unordered_map<std::string, uint64_t> &failedKeyVersions,
+                                    bool onlyUnacked = false)
 {
     if (failedIds.empty()) {
         return;
@@ -158,6 +159,9 @@ void CollectFailedRemoteGetVersions(const std::vector<QueryMetaInfoPb> &queryMet
     failedKeyVersions.reserve(failedKeyVersions.size() + std::min(queryMetas.size(), failedIds.size()));
     for (const auto &queryMeta : queryMetas) {
         const auto &meta = queryMeta.meta();
+        if (onlyUnacked && (queryMeta.requester_location_acked() || meta.is_append())) {
+            continue;
+        }
         if (failedIds.count(meta.object_key()) > 0) {
             failedKeyVersions.insert_or_assign(meta.object_key(), meta.version());
         }
@@ -177,34 +181,15 @@ void CollectRegisteredRemoteGetCleanupIds(
     }
 }
 
-void CollectFinalRemoteGetFailures(const std::unordered_set<std::string> &attemptFailedIds,
-                                   const std::set<ReadKey> &needRetryIds,
-                                   std::unordered_set<std::string> &failedIds,
-                                   std::unordered_set<std::string> &cleanupIds)
+void CollectFinalRemoteGetCleanupIds(const std::unordered_set<std::string> &attemptFailedIds,
+                                     const std::set<ReadKey> &needRetryIds,
+                                     std::unordered_set<std::string> &cleanupIds)
 {
     for (const auto &objectKey : attemptFailedIds) {
         if (needRetryIds.count(ReadKey(objectKey)) == 0) {
-            failedIds.emplace(objectKey);
             cleanupIds.emplace(objectKey);
         }
     }
-}
-
-void CollectPendingRemoteGetFailures(const std::set<ReadKey> &needRetryIds,
-                                     std::unordered_set<std::string> &failedIds,
-                                     std::unordered_set<std::string> &cleanupIds)
-{
-    for (const auto &readKey : needRetryIds) {
-        failedIds.emplace(readKey.objectKey);
-        cleanupIds.emplace(readKey.objectKey);
-    }
-}
-
-bool IsQueryMetaRpcFailure(const Status &status, const std::unordered_set<std::string> &attemptFailedIds,
-                           const std::set<ReadKey> &needRetryIds)
-{
-    return attemptFailedIds.empty() && needRetryIds.empty()
-           && (status.GetCode() == K_TRY_AGAIN || IsRetryableRpcError(status) || IsNonRetryableRpcError(status));
 }
 
 std::unordered_map<std::string, uint64_t> FilterFinalFailedRemoteGetVersions(
@@ -493,6 +478,19 @@ Status WorkerOcServiceGetImpl::GetObjectFromAnywhere(const ReadKey &readKey, con
     return lastError;
 }
 
+Status WorkerOcServiceGetImpl::ReplaceGetEntry(const ObjectMetaPb &meta, SafeObjType &entry)
+{
+    if (entry.Get() == nullptr || !entry->IsSpilled()) {
+        return SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), entry);
+    }
+    CHECK_FAIL_RETURN_STATUS(entry.IsWLockedByCurrentThread(), K_TRY_AGAIN, "Spill replacement requires the write lock");
+    SafeObjType replacement;
+    RETURN_IF_NOT_OK(SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), replacement));
+    RETURN_IF_NOT_OK(WorkerOcSpill::Instance()->RetireForReplacement(meta.object_key(), entry->GetCreateTime()));
+    entry.SetRealObject(replacement.Detach());
+    return Status::OK();
+}
+
 Status WorkerOcServiceGetImpl::FetchPublishedObject(const ReadKey &readKey, const master::QueryMetaInfoPb &queryMeta,
                                                     std::vector<RpcMessage> &payloads,
                                                     const std::shared_ptr<GetRequest> &request)
@@ -533,7 +531,7 @@ Status WorkerOcServiceGetImpl::FetchPublishedObject(const ReadKey &readKey, cons
         return UpdateRequestForSuccess(objectKV, request);
     }
 
-    Status status = SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *entry);
+    Status status = ReplaceGetEntry(meta, *entry);
     if (status.IsOk()) {
         ReadObjectKV objectKV(readKey, *entry);
         status = queryMeta.payload_indexs_size() == 0
@@ -567,7 +565,7 @@ Status WorkerOcServiceGetImpl::GetDataFromL2CacheForPrimaryCopy(const std::strin
         CHECK_FAIL_RETURN_STATUS(!meta.is_append(), K_NOT_SUPPORTED, "Append objects require an Append read");
         const auto &address = queryMeta.address();
         ObjectKV objectKV(objectKey, *safeEntry);
-        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), *safeEntry),
+        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(ReplaceGetEntry(meta, *safeEntry),
                                          FormatString("[ObjectKey %s] Set object entry failed", objectKey.c_str()));
         if (meta.primary_address() == localAddress_.ToString()) {
             VLOG(1) << FormatString("[ObjectKey %s] primary copy get data from L2 cache, meta is:%s", objectKey,
@@ -807,6 +805,12 @@ WorkerOcServiceGetImpl::LocalSpillReadResult WorkerOcServiceGetImpl::TryPrepareL
     return LocalSpillReadResult::READY;
 }
 
+static bool SkipLocalSpillRetry(const Status &rc, const std::string &key, uint64_t version)
+{
+    return rc.GetCode() == K_OUT_OF_MEMORY
+           || (rc.GetCode() == K_IO_ERROR && WorkerOcSpill::Instance()->IsCorrupt(key, version));
+}
+
 void WorkerOcServiceGetImpl::FinishLocalSpillRead(PendingLocalSpillRead &pending, Status rc,
                                                   std::set<ReadKey> &remoteObjectKeys)
 {
@@ -818,8 +822,8 @@ void WorkerOcServiceGetImpl::FinishLocalSpillRead(PendingLocalSpillRead &pending
     } else if (rc.GetCode() == K_RPC_DEADLINE_EXCEEDED) {
         pending.info.rc = rc;
     } else {
-        if (rc.GetCode() == K_OUT_OF_MEMORY) {
-            pending.key.spillOomVersion = (*pending.entry)->GetCreateTime();
+        if (SkipLocalSpillRetry(rc, pending.key.objectKey, (*pending.entry)->GetCreateTime())) {
+            pending.key.spillFailure = { (*pending.entry)->GetCreateTime(), rc.GetCode() };
         }
         remoteObjectKeys.emplace(pending.key);
     }
@@ -1218,13 +1222,27 @@ void WorkerOcServiceGetImpl::ApplyEvictionTouch(const EvictionTouch &touch, bool
     }
 }
 
+void WorkerOcServiceGetImpl::MarkRemoteGetFailure(GetRequest *request, const std::string &key, const Status &status)
+{
+    if (request == nullptr || status.GetCode() == K_OUT_OF_MEMORY) {
+        return;
+    }
+    // K_NOT_FOUND_IN_L2CACHE: metadata exists but the payload is absent from L2 storage.
+    // K_OUT_OF_RANGE: offset exceeds the object size.
+    static std::set<StatusCode> bypassCodeRemoteGet{ K_OUT_OF_RANGE, K_IO_ERROR, K_URMA_ERROR,
+                                                     K_URMA_DATA_WORKER_UNAVAILABLE, K_URMA_WORKER_UNAVAILABLE };
+    auto rc = status.GetCode() == K_NOT_FOUND_IN_L2CACHE
+                  ? Status(K_NOT_FOUND, "Cannot get object from worker and l2 cache")
+                  : CheckAndResetStatus(status, bypassCodeRemoteGet);
+    LOG_IF_ERROR(request->MarkFailed(key, rc), "MarkFailed failed");
+}
+
 Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::shared_ptr<GetRequest> &request,
                                                       std::set<ReadKey> remoteObjectKeys)
 {
     RETURN_OK_IF_TRUE(remoteObjectKeys.empty());
     auto needRemoteGetIds = std::move(remoteObjectKeys);
     PerfPoint pointRemote(PerfKey::WORKER_PROCESS_GET_OBJECT_REMOTE);
-    std::unordered_set<std::string> failedIds;
     std::unordered_set<std::string> cleanupIds;
     std::unordered_map<std::string, uint64_t> failedKeyVersions;
     static constexpr int64_t retryDelaysMs[] = { 0, 1, 2, 4, 5 };
@@ -1236,10 +1254,7 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
         std::unordered_set<std::string> tmpFailedIds;
         status = ProcessObjectsNotExistInLocal(needRemoteGetIds, subTimeout, tmpFailedIds, needRetryIds,
                                                failedKeyVersions, request);
-        CollectFinalRemoteGetFailures(tmpFailedIds, needRetryIds, failedIds, cleanupIds);
-        if (IsQueryMetaRpcFailure(status, tmpFailedIds, needRetryIds)) {
-            CollectRegisteredRemoteGetCleanupIds(needRemoteGetIds, failedKeyVersions, cleanupIds);
-        }
+        CollectFinalRemoteGetCleanupIds(tmpFailedIds, needRetryIds, cleanupIds);
         int64_t remainTimeMs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTime();
         INJECT_POINT_NO_RETURN("TryGetObjectFromRemote.NoRetry", [&remainTimeMs] { remainTimeMs = 0; });
         if (needRetryIds.size() < needRemoteGetIds.size()) {
@@ -1273,7 +1288,7 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
                     LOG_IF_ERROR(request->MarkFailed(key.objectKey, notFoundRc), "MarkFailed failed");
                 });
             }
-            CollectPendingRemoteGetFailures(needRetryIds, failedIds, cleanupIds);
+            CollectRegisteredRemoteGetCleanupIds(needRetryIds, failedKeyVersions, cleanupIds);
             break;
         }
         needRemoteGetIds.swap(needRetryIds);
@@ -1289,26 +1304,6 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
         return request->ReturnToClient(status);
     }
 
-    Status lastRc;
-    if (status.IsError()) {
-        // K_NOT_FOUND_IN_L2CACHE: metadata exists but the payload is absent from L2 storage.
-        // K_OUT_OF_RANGE: offset exceeds the object size.
-        static std::set<StatusCode> bypassCodeRemoteGet{ K_OUT_OF_RANGE, K_URMA_ERROR,
-                                                         K_URMA_DATA_WORKER_UNAVAILABLE,
-                                                         K_URMA_WORKER_UNAVAILABLE };
-        if (status.GetCode() == K_NOT_FOUND_IN_L2CACHE) {
-            LOG(ERROR) << "ProcessObjectsNotExistInLocal failed with status: " << status.ToString();
-            auto msg = "Cannot get object from worker and l2 cache";
-            lastRc = Status(K_NOT_FOUND, msg);
-        } else {
-            lastRc = CheckAndResetStatus(status, bypassCodeRemoteGet);
-        }
-        for (const auto &id : failedIds) {
-            if (subTimeout != 0 || request->NeedsObject(id)) {
-                LOG_IF_ERROR(request->MarkFailed(id, lastRc), "MarkFailed failed");
-            }
-        }
-    }
     return Status::OK();
 }
 
@@ -1431,8 +1426,9 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
             if (res.IsError()) {
                 // object not found from disk or l2 cache, try get from remote.
                 auto miss = readKey;
-                if ((*entry)->IsSpilled() && res.GetCode() == K_OUT_OF_MEMORY) {
-                    miss.spillOomVersion = (*entry)->GetCreateTime();
+                if ((*entry)->IsSpilled()
+                    && SkipLocalSpillRetry(res, readKey.objectKey, (*entry)->GetCreateTime())) {
+                    miss.spillFailure = { (*entry)->GetCreateTime(), res.GetCode() };
                 }
                 remoteObjectKeys.emplace(miss);
                 return Status::OK();
@@ -1549,7 +1545,7 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
     // manager), we need to lock here.
     point.RecordAndReset(PerfKey::WORKER_PROCESS_NOT_EXISTS_BATCH_LOCK);
     std::map<ReadKey, LockedEntity> lockedEntries;
-    Status lastRc = BatchLockForGet(objectsNeedGetRemote, lockedEntries, failedIds);
+    Status lastRc = BatchLockForGet(objectsNeedGetRemote, lockedEntries, failedIds, request.get());
     Raii unlockRaii([this, &failedIds, &lockedEntries]() {
         PerfPoint point(PerfKey::WORKER_PROCESS_NOT_EXISTS_BATCH_UNLOCK);
         BatchUnlockForGet(failedIds, lockedEntries);
@@ -1588,20 +1584,24 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
         // so their caller can complete each object with the original error.
         const bool isRpcError = result.GetCode() == K_TRY_AGAIN || IsRetryableRpcError(result)
                                 || IsNonRetryableRpcError(result);
-        if (isRpcError && request != nullptr) {
+        if (!isRpcError) {
+            lastRc = Status(K_RUNTIME_ERROR, FormatString("Query from master failed : %s", result.ToString()));
+        }
+        if (request != nullptr) {
             for (const auto &objectKey : needRemoteGetObjects) {
-                LOG_IF_ERROR(request->MarkFailed(objectKey, result), "MarkFailed failed");
+                LOG_IF_ERROR(request->MarkFailed(objectKey, lastRc), "MarkFailed failed");
             }
-        } else {
-            failedIds.insert(needRemoteGetObjects.begin(), needRemoteGetObjects.end());
         }
-        if (isRpcError) {
-            LOG(ERROR) << FormatString("Query from master failed : %s", result.ToString());
-            return result;
+        failedIds.insert(needRemoteGetObjects.begin(), needRemoteGetObjects.end());
+        // Other metadata owners may have registered UNACK locations before this batch failed.
+        if (!skipAddLocation) {
+            CollectFailedRemoteGetVersions(queryMetas, failedIds, failedKeyVersions, true);
         }
-        RETURN_STATUS_LOG_ERROR(K_RUNTIME_ERROR, FormatString("Query from master failed : %s", result.ToString()));
+        LOG(ERROR) << FormatString("Query from master failed : %s", result.ToString());
+        return lastRc;
     }
     for (const auto &[objectKey, status] : queryMetaResult.routeFailures) {
+        MarkRemoteGetFailure(request.get(), objectKey, status);
         failedIds.emplace(objectKey);
         if (lastRc.IsOk()) {
             lastRc = status;
@@ -2029,7 +2029,8 @@ Status WorkerOcServiceGetImpl::ConstructBatchGetRequest(BatchGetRemoteRequestCon
                 continue;
             }
         }
-        BatchGetObjectHandleIndividualStatus(rc, readKey, output.successIds, output.needRetryIds, output.failedIds);
+        BatchGetObjectHandleIndividualStatus(rc, readKey, output.successIds, output.needRetryIds, output.failedIds,
+                                             request.get());
         it = infos.erase(it);
         UpdateLastBatchError(rc, lastRc);
     }
@@ -2484,8 +2485,8 @@ bool CanRecheckLocalObject(const ReadKey &key, const ObjectInterface *object)
         || !object->IsGetDataEnablelFromLocal()) {
         return false;
     }
-    return !key.spillOomVersion || !object->IsSpilled() || object->IsShmUnitExistsAndComplete()
-           || *key.spillOomVersion != object->GetCreateTime();
+    return key.spillFailure.code == K_OK || !object->IsSpilled() || object->IsShmUnitExistsAndComplete()
+           || key.spillFailure.version != object->GetCreateTime();
 }
 
 void RejectUnroutedAppend(const std::string &key, const std::shared_ptr<GetRequest> &request,
@@ -2535,10 +2536,11 @@ void WorkerOcServiceGetImpl::AttemptGetObjectsLocally(const std::shared_ptr<GetR
         auto rc = localGet(readKey, entry);
         if (rc.IsOk()) {
             lockedEntries.erase(it++);
-        } else if (rc.GetCode() == K_OUT_OF_MEMORY && entry->Get() != nullptr && (*entry)->IsSpilled()) {
+        } else if ((rc.GetCode() == K_OUT_OF_MEMORY || rc.GetCode() == K_IO_ERROR) && entry->Get() != nullptr
+                   && (*entry)->IsSpilled()) {
             const auto version = (*entry)->GetCreateTime();
             auto node = lockedEntries.extract(it++);
-            node.key().spillOomVersion = version;
+            node.key().spillFailure = { version, rc.GetCode() };
             lockedEntries.insert(it, std::move(node));
         } else {
             it++;
@@ -2865,6 +2867,7 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereSerially(const std::vector<
         const auto &objectKey = meta.object_key();
         if (dataFormat != DataFormat::BINARY && dataFormat != DataFormat::HETERO) {
             lastRc = Status(K_INVALID, "object data format not match.");
+            MarkRemoteGetFailure(request.get(), objectKey, lastRc);
             failedIds.emplace(objectKey);
             LOG(ERROR) << lastRc;
             continue;
@@ -2890,7 +2893,6 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereSerially(const std::vector<
         if (status.GetCode() == K_WORKER_PULL_OBJECT_NOT_FOUND) {
             LOG(INFO) << FormatString("[ObjectKey %s] Object not found in remote worker, elapsed %.3f ms.", objectKey,
                                       remoteElapsed);
-            lastRc = Status::OK();
             (void)needRetryIds.emplace(readKey);
         } else if (status.GetCode() == K_OUT_OF_MEMORY) {
             LOG(INFO) << FormatString("[ObjectKey %s] Out of memory, get remote abort, elapsed %.3f ms.", objectKey,
@@ -2904,6 +2906,7 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereSerially(const std::vector<
         } else {
             LOG(ERROR) << FormatString("[ObjectKey %s] Get from remote failed: %s, elapsed %.3f ms.", objectKey,
                                        status.ToString(), remoteElapsed);
+            MarkRemoteGetFailure(request.get(), objectKey, status);
             lastRc = status;
         }
     }
@@ -2920,18 +2923,19 @@ Status WorkerOcServiceGetImpl::PrepareRemoteGetEntry(const ReadKey &key, const m
                                                      SafeObjType &entry, std::shared_ptr<SafeObjType> &staged)
 {
     const auto &meta = queryMeta.meta();
-    if (key.spillOomVersion && *key.spillOomVersion == meta.version() && entry.Get() != nullptr
+    if (key.spillFailure.Matches(meta.version()) && entry.Get() != nullptr
         && entry->GetCreateTime() == meta.version() && entry->IsBinary() && entry->IsPublished()
         && !entry->stateInfo.IsCacheInvalid() && entry->IsSpilled()) {
         const bool hasPeer = !queryMeta.address().empty() && queryMeta.address() != localAddress_.ToString();
         const bool hasL2 = FLAGS_enable_l2_cache_fallback && IsSupportL2Storage(supportL2Storage_)
                            && IsL2BackedWriteMode(static_cast<WriteMode>(meta.config().write_mode()));
-        CHECK_FAIL_RETURN_STATUS(hasPeer || queryMeta.payload_indexs_size() != 0 || hasL2, K_OUT_OF_MEMORY,
-                                 "Local spill refill ran out of memory and no alternate source is available");
+        const bool hasAlternateSource = hasPeer || queryMeta.payload_indexs_size() != 0 || hasL2;
+        CHECK_FAIL_RETURN_STATUS(hasAlternateSource, key.spillFailure.code,
+                                 "Local spill refill failed and no alternate source is available");
         // Remote preparation can replace the object more than once, including on a size retry.
         staged = std::make_shared<SafeObjType>();
     }
-    return SetObjectEntryAccordingToMeta(meta, GetMetadataSize(), staged ? *staged : entry);
+    return ReplaceGetEntry(meta, staged ? *staged : entry);
 }
 
 Status WorkerOcServiceGetImpl::CommitSpillRefill(const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry,
@@ -2952,6 +2956,9 @@ Status WorkerOcServiceGetImpl::CommitSpillRefill(const master::QueryMetaInfoPb &
     }
     entry->SetShmUnit(unit);
     entry->stateInfo.SetIncompleted(false);
+    if (WorkerOcSpill::Instance()->ClearCorruptLocation(queryMeta.meta().object_key(), entry->GetCreateTime())) {
+        entry->stateInfo.SetSpillState(false);
+    }
     return Status::OK();
 }
 
@@ -3096,7 +3103,9 @@ void WorkerOcServiceGetImpl::TryGetFromL2CacheWhenNotFoundInWorker(const ObjectM
                                                                    Status &status, bool traceEnabled)
 {
     if (!FLAGS_enable_l2_cache_fallback) {
-        status = Status(K_NOT_FOUND_IN_L2CACHE, status.GetMsg());
+        if (status.GetCode() != K_IO_ERROR) {
+            status = Status(K_NOT_FOUND_IN_L2CACHE, status.GetMsg());
+        }
         return;
     }
     const ConfigPb &configPb = meta.config();
@@ -3432,18 +3441,21 @@ void WorkerOcServiceGetImpl::RollbackLocationUpdates(const std::vector<UpdateLoc
         }
         if (param.refillShm) {
             auto unit = param.refillShm->lock();
-            if (unit && (*entry)->GetShmUnit() == unit && (*entry)->IsSpilled()) {
+            if (!unit || (*entry)->GetShmUnit() != unit) {
+                continue;
+            }
+            if ((*entry)->IsSpilled()) {
                 LOG_IF_ERROR((*entry)->FreeResources(), "Failed to release unregistered refill");
+                continue;
             }
+        }
+        ObjectKV objectKV(param.objectKey, *entry);
+        auto clearRc = ClearObject(objectKV);
+        if (clearRc.IsOk()) {
+            clearCount++;
         } else {
-            ObjectKV objectKV(param.objectKey, *entry);
-            auto clearRc = ClearObject(objectKV);
-            if (clearRc.IsOk()) {
-                clearCount++;
-            } else {
-                LOG(ERROR) << FormatString("Failed to erase object %s from object table, %s", param.objectKey,
-                                           clearRc.ToString());
-            }
+            LOG(ERROR) << FormatString("Failed to erase object %s from object table, %s", param.objectKey,
+                                       clearRc.ToString());
         }
     }
     if (failCount > 0) {
@@ -3503,7 +3515,7 @@ bool WorkerOcServiceGetImpl::IsGetFromL2Storage(bool canNotFindInWorker, bool wr
 
 Status WorkerOcServiceGetImpl::BatchLockForGet(const std::set<ReadKey> &readKeys,
                                                std::map<ReadKey, LockedEntity> &lockedEntries,
-                                               std::unordered_set<std::string> &failObjects)
+                                               std::unordered_set<std::string> &failObjects, GetRequest *request)
 {
     Status lastRc;
     lockedEntries.clear();
@@ -3519,6 +3531,7 @@ Status WorkerOcServiceGetImpl::BatchLockForGet(const std::set<ReadKey> &readKeys
             (void)lockedEntries.emplace(readKey, LockedEntity{ .safeObj = std::move(entry), .insert = isInsert });
         } else {
             LOG(ERROR) << FormatString("[ObjectKey %s] GetObjectFromRemote failed: %s.", objectKey, rc.ToString());
+            MarkRemoteGetFailure(request, objectKey, rc);
             failObjects.emplace(objectKey);
             lastRc = std::move(rc);
         }
@@ -4821,7 +4834,7 @@ Status WorkerOcServiceGetImpl::PrepareNotifyRemoteGetGroups(
         info.readKey = &(iter->first);
         info.queryMeta = &(queryMeta);
         RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-            SetObjectEntryAccordingToMeta(queryMeta.meta(), GetMetadataSize(), *iter->second.safeObj),
+            ReplaceGetEntry(queryMeta.meta(), *iter->second.safeObj),
             FormatString("[ObjectKey %s] Set object entry failed", obj.objectKey.c_str()));
         GroupQueryMeta(info, groups);
     }
@@ -4860,6 +4873,13 @@ Status WorkerOcServiceGetImpl::ProcessRemoteGetInNotification(const NotifyRemote
             auto prepareRc = PrepareNotifyRemoteGetGroups(req, objectsNeedGetRemote, lockedEntries, queryMetas,
                                                           groupedQueryMetas, reusedPayloadIds);
             if (prepareRc.IsError()) {
+                for (const auto &[key, entry] : lockedEntries) {
+                    // The source releases every key not reported as failed or skipped.
+                    rsp.add_failed_object_keys(key.objectKey);
+                    if (entry.insert) {
+                        lockfailedIds.emplace(key.objectKey);
+                    }
+                }
                 return prepareRc;
             }
             NotifyRemoteGetProcessContext processContext{

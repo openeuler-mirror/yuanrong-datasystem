@@ -620,6 +620,12 @@ public:
      */
     std::string GetObjectLocation(const std::string &objectKey);
 
+    bool IsCorrupt(const std::string &objectKey, uint64_t version);
+
+    bool HasSynchronousRecord(const std::string &objectKey);
+
+    bool ClearCorruptLocation(const std::string &objectKey, uint64_t version);
+
     /**
      * @brief Check the hole size ratio and compact the hole files that holes size ratio more than threshold.
      * @param[in] holeSizeRatioThreshold The holes size ratio threshold.
@@ -1129,6 +1135,13 @@ public:
      */
     std::string GetObjectLocation(const std::string &objectKey);
 
+    bool IsCorrupt(const std::string &objectKey, uint64_t version);
+
+    // Caller holds the current table entry's write lock through replacement.
+    Status RetireForReplacement(const std::string &objectKey, uint64_t version);
+
+    bool ClearCorruptLocation(const std::string &objectKey, uint64_t version);
+
     /**
      * @brief Parse spill directories from gflag string.
      * @return std::vector<std::string>.
@@ -1278,6 +1291,7 @@ private:
      * @return Index of fileMgr_.
      */
     size_t GetMgrIndex(const std::string &objectKey);
+    Status DeleteLocked(const std::string &objectKey, bool isEviction);
     void InvalidateFailedRead(const std::string &objectKey, size_t mgrIndex, const ObjectLocation &location);
 
     /**

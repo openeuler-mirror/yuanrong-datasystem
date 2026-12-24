@@ -183,14 +183,13 @@ Status GetRequest::MarkFailed(const ObjectKey &objectKey, const Status &rc, bool
     auto iter = objects_.find(objectKey);
     CHECK_FAIL_RETURN_STATUS(iter != objects_.cend(), K_RUNTIME_ERROR,
                              FormatString("Not found object key %s in GetRequest", objectKey));
-    readyCount_.fetch_add(1, std::memory_order_relaxed);
-    {
-        std::lock_guard<std::mutex> locker(mutex_);
-        if (updateLastRc) {
-            lastRc_ = rc;
-        }
-        iter->second.rc = rc;
+    std::lock_guard<std::mutex> locker(mutex_);
+    RETURN_OK_IF_TRUE(!iter->second.NotFound());
+    if (updateLastRc && (lastRc_.GetCode() != K_IO_ERROR || rc.GetCode() != K_NOT_FOUND)) {
+        lastRc_ = rc;
     }
+    iter->second.rc = rc;
+    readyCount_.fetch_add(1, std::memory_order_relaxed);
     return Status::OK();
 }
 
@@ -232,7 +231,7 @@ Status GetRequest::MarkSuccess(const ObjectKey &objectKey, std::unique_ptr<GetOb
     }
     {
         std::lock_guard<std::mutex> locker(mutex_);
-        RETURN_OK_IF_TRUE(iter->second.params != nullptr);
+        RETURN_OK_IF_TRUE(!iter->second.NotFound());
         iter->second.params = std::move(params);
     }
     readyCount_.fetch_add(1, std::memory_order_relaxed);

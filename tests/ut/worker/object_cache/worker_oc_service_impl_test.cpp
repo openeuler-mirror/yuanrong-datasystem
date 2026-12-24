@@ -1397,6 +1397,36 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, GetTimerReturnsPartialHitDespiteExp
     EXPECT_EQ(response.objects(0).data_size(), -1);
 }
 
+TEST_F(WorkerOcServiceImplTest, BatchGetNotFoundOnlyPreservesIoError)
+{
+    ScopedRequestContext context;
+    for (const auto first : { K_IO_ERROR, K_OUT_OF_RANGE }) {
+        SCOPED_TRACE(first);
+        GetRequestContext()->reqTimeoutDuration.Init(10'000);
+        GetReqPb req;
+        req.add_object_keys("first");
+        req.add_object_keys("missing");
+        std::promise<std::pair<GetRspPb, Status>> promise;
+        auto reply = promise.get_future();
+        auto rpc = std::make_shared<LocalServerUnaryWriterReader<GetRspPb, GetReqPb>>(req, std::move(promise));
+        DS_ASSERT_OK(rpc->Read(req));
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        DS_ASSERT_OK(request->Init("", req, impl_->memoryRefTable_, rpc, std::make_shared<ThreadPool>(1, 1, "get_test"),
+                                   ClientKey::Intern("reader")));
+        DS_ASSERT_OK(request->MarkFailed("first", Status(first, "first error")));
+        DS_ASSERT_OK(request->MarkFailed("missing", Status(K_NOT_FOUND, "retry exhausted")));
+        EXPECT_EQ(request->GetReadyCount(), 2u);
+        EXPECT_EQ(request->GetNotReadyCount(), 0u);
+        EXPECT_EQ(request->GetObjects().at("first").rc.GetCode(), first);
+        EXPECT_EQ(request->GetObjects().at("missing").rc.GetCode(), K_NOT_FOUND);
+        DS_ASSERT_OK(request->ReturnToClient());
+        ASSERT_EQ(reply.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+        const auto [response, status] = reply.get();
+        DS_ASSERT_OK(status);
+        EXPECT_EQ(response.last_rc().error_code(), first == K_IO_ERROR ? K_IO_ERROR : K_NOT_FOUND);
+    }
+}
+
 TEST_F(WorkerOcServiceImplTest, GetTimerDoesNotRestartExpiredRpcDeadline)
 {
     constexpr int64_t rpcTimeoutMs = 100;
@@ -4729,7 +4759,7 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, SpillOomInlineBatchRegistersOnlyNew
     const std::string value = "refill";
     AddObject(cold, 1, value.size());
     ReadKey refill(cold);
-    refill.spillOomVersion = 1;
+    refill.spillFailure = { 1, K_OUT_OF_MEMORY };
     std::map<ReadKey, WorkerOcServiceGetImpl::LockedEntity> locked;
     std::unordered_set<std::string> failed;
     std::set<ReadKey> retries;
@@ -4852,7 +4882,7 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchSpillOomSharesBudgetWithDeferr
             std::set<ReadKey> singleRemote;
             DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(single, singleRemote));
             ASSERT_EQ(singleRemote.count(ReadKey(iter->first)), 1u);
-            EXPECT_TRUE(singleRemote.begin()->spillOomVersion.has_value());
+            EXPECT_EQ(singleRemote.begin()->spillFailure.code, K_OUT_OF_MEMORY);
             DS_EXPECT_OK(single->GetObjects().at(iter->first).rc);
             for (; iter != objects.end(); ++iter) {
                 EXPECT_EQ(remote.count(ReadKey(iter->first)), 1u);

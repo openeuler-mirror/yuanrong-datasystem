@@ -255,11 +255,22 @@
     内存压力下先排空在途读，再按剩余时限共享 200 ms 等待预算。同步回退分配不重启 OOM 退避，
     分配失败仍允许远端查询。请求内的 ReadKey 记录发生 OOM 的版本，元数据查询前后仍检查已回填的
     SHM 和新版本，但不重复回填同版本的 spill。若没有其他数据来源则保留原条目并返回 OOM。
-    同版本远端拉取和内联数据通过 PrepareRemoteGetEntry 使用临时条目，只有成功且完整、版本和大小匹配的
+    同步和异步回读遇到 K_IO_ERROR 时，仍有效的磁盘记录允许一次本地复查。只有校验失败且记录身份匹配时，
+    InvalidateObjectLocation 才在原索引槽保留版本和 checksumFailed 标记，释放原记录并扣减一次活跃字节。
+    同版本重复读取仍报告 I/O 错误，删除标记不再扣减字节。新记录发布替换标记，旧读回调不能使新记录失效。
+    复查仍失败或已确认损坏时，PrepareRemoteGetEntry 核对版本和替代来源，无来源则返回 K_IO_ERROR。
+    同版本 I/O 错误和 OOM 的远端或内联回填都使用临时条目，只有成功且完整、版本和大小匹配的
     SHM 才由 CommitSpillRefill 接回原条目。单 key 分配重试耗尽和异步快照分配失败也记录 OOM 版本。
     同版本回填不进入普通新增副本清理。QueryMetaInfoPb.requester_location_acked 为真时跳过重复登记，
     否则登记任务携带本次 SHM 的弱引用。RollbackLocationUpdates 持对象写锁核对版本和 SHM 身份，
-    仅释放仍匹配的回填内存，保留原 SSD 副本。per-reader 和 RH2D pipeline 请求保留逐 key 处理。
+    有效磁盘副本只回滚匹配的回填内存。已损坏对象成功恢复完整 SHM 时清除对应版本的损坏标记和 spill 状态。
+    同步缓冲索引只按 key 存储。替换先准备候选条目，持原条目写锁及同 key 变更锁，根据实际记录类型
+    回收同步副本。迁移也可能在 direct_io_uring 模式下同步写入。异步记录只清除旧版本的损坏标记。
+    迁移准备失败时向源端报告本批全部失败项，只回收本批新插入的占位，避免源端误释放未拉取的副本。
+    关闭 L2 回退时保留远端 K_IO_ERROR，真实缺失仍报告 K_NOT_FOUND。
+    远端批读按 key 记录首次终态，待重试项耗尽时才标记未命中。位置回滚集合不再用于统一覆盖返回码。
+    汇总状态仅保护 K_IO_ERROR 不被后到的 K_NOT_FOUND 覆盖。QueryMeta 失败时通过逐键失败集合与
+    已登记版本取交集回滚，包含同批其他 Master 已返回的版本。per-reader 和 RH2D pipeline 请求保留逐 key 处理。
     批读快照池或引擎队列满时，提交返回 K_TRY_AGAIN。批次释放未提交对象、消费在途完成，
     再按剩余 RPC 时限让出 bthread 并重新检查对象。普通同步读取保留原容量等待语义。
   - `spill_file_max_size_mb`: 单个 spill 文件大小上限，默认 200 MB。

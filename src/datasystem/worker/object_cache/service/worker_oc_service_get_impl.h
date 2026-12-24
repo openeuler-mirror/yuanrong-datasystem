@@ -284,6 +284,7 @@ private:
         uint64_t commUs = 0;
     };
 
+    Status ReplaceGetEntry(const ObjectMetaPb &meta, SafeObjType &entry);
     Status PrepareRemoteGetEntry(const ReadKey &key, const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry,
                                  std::shared_ptr<SafeObjType> &staged);
     Status CommitSpillRefill(const master::QueryMetaInfoPb &queryMeta, SafeObjType &entry, SafeObjType &staged);
@@ -428,6 +429,8 @@ private:
      * @param[out] objectsNeedGetRemote These objects not exist in local.
      */
     Status TryGetObjectFromLocal(std::shared_ptr<GetRequest> &request, std::set<ReadKey> &remoteObjectKeys);
+
+    static void MarkRemoteGetFailure(GetRequest *request, const std::string &key, const Status &status);
 
     /**
      * @brief Get one object from remote.
@@ -834,7 +837,7 @@ private:
      */
     void BatchGetObjectHandleIndividualStatus(Status &status, const ReadKey &readKey,
                                               std::vector<std::string> &successIds, std::vector<ReadKey> &needRetryIds,
-                                              std::unordered_set<std::string> &failedIds);
+                                              std::unordered_set<std::string> &failedIds, GetRequest *request);
     static void UpdateLastBatchError(const Status &status, Status &lastError);
 
     struct BatchGetRemoteRequestContext {
@@ -1018,7 +1021,7 @@ private:
      * @return Status of the call.
      */
     Status BatchLockForGet(const std::set<ReadKey> &objectKeys, std::map<ReadKey, LockedEntity> &lockedEntries,
-                           std::unordered_set<std::string> &failObjects);
+                           std::unordered_set<std::string> &failObjects, GetRequest *request = nullptr);
 
     /**
      * @brief Batch unlock for remote get scenario.

@@ -595,6 +595,77 @@ TEST_F(KVClientSpillEngineTest, LEVEL1_DeleteAfterSpillChecksumMismatch)
     DS_EXPECT_OK(writer->Del(keys.front()));
 }
 
+TEST_F(KVClientSpillEngineTest, BoundGetReportsSpillChecksumFailure)
+{
+    std::shared_ptr<KVClient> client;
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, client, [](ConnectOptions &opts) {
+        opts.enableLocalCache = true;
+        opts.requestTimeoutMs = 1000;
+    }));
+    const std::string control = "checksum_control";
+    const std::string single = "checksum_single";
+    const std::vector<std::string> batch{ "checksum_a", "checksum_b" };
+    constexpr size_t recordSize = 128 * 1024;
+    for (const auto &key : { control, single, batch[0], batch[1] }) {
+        DS_ASSERT_OK(client->Set(key, SpillTestValue(key, recordSize),
+                                 SetParam{ .writeMode = WriteMode::NONE_L2_CACHE }));
+    }
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(client));
+    std::string value;
+    DS_ASSERT_OK(client->Get(control, value));
+    ASSERT_EQ(value, SpillTestValue(control, recordSize));
+
+    constexpr char checksum[] = "worker.Spill.ChecksumResult";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, checksum, "call(4294967295)"));
+    std::vector<std::string> values;
+    EXPECT_EQ(client->Get({ single }, values).GetCode(), K_IO_ERROR);
+    EXPECT_EQ(client->Get(batch, values).GetCode(), K_IO_ERROR);
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, checksum, count));
+    EXPECT_EQ(count, batch.size() + 1);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, checksum));
+
+    EXPECT_EQ(client->Get(single, value).GetCode(), K_IO_ERROR);
+    EXPECT_EQ(client->Get(batch, values).GetCode(), K_IO_ERROR);
+    EXPECT_EQ(client->Get("checksum_missing", value).GetCode(), K_NOT_FOUND);
+    DS_ASSERT_OK(client->Get(control, value));
+    EXPECT_EQ(value, SpillTestValue(control, recordSize));
+    const auto replacement = SpillTestValue("replacement", recordSize);
+    DS_ASSERT_OK(client->Set(single, replacement));
+    DS_ASSERT_OK(client->Get(single, value));
+    EXPECT_EQ(value, replacement);
+    DS_ASSERT_OK(client->Del(batch.front()));
+    EXPECT_EQ(client->Get(batch.front(), value).GetCode(), K_NOT_FOUND);
+}
+
+TEST_F(KVClientSpillEngineTest, BoundGetRetriesTransientSpillReadError)
+{
+    if (StrInWorkerLog(0, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {
+        GTEST_SKIP() << "Worker could not initialize io_uring";
+    }
+    std::shared_ptr<KVClient> client;
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, client, [](ConnectOptions &opts) {
+        opts.enableLocalCache = true;
+    }));
+    const std::string key = "transient_spill_read";
+    const auto expected = SpillTestValue(key, 128 * 1024);
+    DS_ASSERT_OK(client->Set(key, expected));
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(client));
+
+    constexpr char completion[] = "worker.Spill.IoUringReadCompletionResult";
+    constexpr char enqueue[] = "SpillIoEngine.EnqueueRead.afterAdmission";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, enqueue, "call()"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, completion, "1*call(-12)"));
+    std::string value;
+    DS_ASSERT_OK(client->Get(key, value));
+    EXPECT_EQ(value, expected);
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, completion, count));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, enqueue, count));
+    EXPECT_EQ(count, 2u);
+}
+
 TEST_F(KVClientSpillEngineTest, BatchSpillOomPreservesOnlyDiskCopies)
 {
     if (StrInWorkerLog(0, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {
@@ -754,7 +825,139 @@ public:
         KVClientSpillEngineTest::SetClusterSetupOptions(opts);
         opts.numWorkers = 2;
     }
+
+    Status WaitForSpillUsage(int worker, size_t bytes)
+    {
+        const auto path = FormatString("%s/worker%d/log/kv_resource.log", cluster_->GetRootDir(), worker);
+        const auto usage = R"("space_usage":)" + std::to_string(bytes) + ",";
+        constexpr int timeoutSecs = 5;
+        return cluster_->WaitForExpectedResult([&] {
+            std::ifstream input(path);
+            std::string line;
+            std::string latest;
+            while (std::getline(input, line)) {
+                if (!line.empty()) {
+                    latest = std::move(line);
+                }
+            }
+            return latest.find(usage) != std::string::npos ? Status::OK()
+                                                           : Status(K_TRY_AGAIN, "Waiting for spill usage");
+        }, timeoutSecs, K_OK);
+    }
 };
+
+TEST_F(KVClientSpillRemoteTest, SpillChecksumFailureStillFetchesHealthyReplica)
+{
+    std::shared_ptr<KVClient> owner, reader;
+    auto local = [](ConnectOptions &opts) { opts.enableLocalCache = true; };
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, owner, local));
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(1, reader, local));
+    const std::string key = "checksum_replica";
+    const auto expected = SpillTestValue(key, 128 * 1024);
+    DS_ASSERT_OK(owner->Set(key, expected));
+    std::string value;
+    DS_ASSERT_OK(reader->Get(key, value));
+    ASSERT_EQ(value, expected);
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, "evictAction.setSpill", "call()"));
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(reader));
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, "evictAction.setSpill"));
+
+    constexpr char checksum[] = "worker.Spill.ChecksumResult";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, checksum, "1*call(4294967295)"));
+    value.clear();
+    DS_ASSERT_OK(reader->Get(key, value));
+    EXPECT_EQ(value, expected);
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, checksum, count));
+    EXPECT_EQ(count, 1u);
+}
+
+class KVClientSpillNoL2Test : public KVClientSpillRemoteTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVClientSpillRemoteTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -enable_l2_cache_fallback=false";
+    }
+};
+
+TEST_F(KVClientSpillNoL2Test, LocalAndRemoteReadErrorsRemainIoError)
+{
+    std::shared_ptr<KVClient> peer, reader;
+    auto local = [](ConnectOptions &opts) { opts.enableLocalCache = true; };
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, peer, local));
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(1, reader, local));
+    const std::string key = "spill_both_failed";
+    const auto expected = SpillTestValue(key, 128 * 1024);
+    DS_ASSERT_OK(reader->Set(key, expected));
+    std::string value;
+    DS_ASSERT_OK(peer->Get(key, value));
+    ASSERT_EQ(value, expected);
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(reader));
+
+    constexpr char checksum[] = "worker.Spill.ChecksumResult";
+    constexpr char pull[] = "worker.remote_get_failed";
+    for (uint32_t worker : { 0u, 1u }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, "ocMetaManager.noNeedGetFromLocal", "return()"));
+    }
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, checksum, "1*call(4294967295)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, pull, "return(K_IO_ERROR)"));
+    const auto rc = reader->Get(key, value);
+    EXPECT_EQ(rc.GetCode(), K_IO_ERROR) << rc.ToString();
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, checksum, count));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
+    EXPECT_GT(count, 0u);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, pull));
+    EXPECT_EQ(reader->Get("missing_spill", value).GetCode(), K_NOT_FOUND);
+    DS_ASSERT_OK(reader->Get(key, value));
+    EXPECT_EQ(value, expected);
+}
+
+TEST_F(KVClientSpillRemoteTest, FailedRemoteRefillKeepsReadableSpillUntilDelete)
+{
+    if (StrInWorkerLog(1, "datasystem_worker.INFO.log", "io_uring unavailable").IsOk()) {
+        GTEST_SKIP() << "Worker could not initialize io_uring";
+    }
+    std::shared_ptr<KVClient> peer, reader;
+    auto local = [](ConnectOptions &opts) { opts.enableLocalCache = true; };
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(0, peer, local));
+    ASSERT_NO_FATAL_FAILURE(InitTestKVClient(1, reader, local));
+    const std::string key = "spill_after_failed_refill";
+    const auto expected = SpillTestValue(key, 128 * 1024);
+    DS_ASSERT_OK(reader->Set(key, expected));
+    std::string value;
+    DS_ASSERT_OK(peer->Get(key, value));
+    ASSERT_EQ(value, expected);
+    ASSERT_NO_FATAL_FAILURE(EvictColdKeys(reader));
+
+    constexpr char completion[] = "worker.Spill.IoUringReadCompletionResult";
+    constexpr char pull[] = "worker.remote_get_failed";
+    for (uint32_t worker : { 0u, 1u }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, "ocMetaManager.noNeedGetFromLocal", "return()"));
+    }
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, completion, "call(-12)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, pull, "return(K_RUNTIME_ERROR)"));
+    EXPECT_TRUE(reader->Get(key, value).IsError());
+    uint64_t count = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, completion, count));
+    EXPECT_GE(count, 2u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
+    ASSERT_GT(count, 0u);
+
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, completion));
+    constexpr char enqueue[] = "SpillIoEngine.EnqueueRead.afterAdmission";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, enqueue, "call()"));
+    value.clear();
+    DS_ASSERT_OK(reader->Get(key, value));
+    EXPECT_EQ(value, expected);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, enqueue, count));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(WaitForSpillUsage(1, expected.size()));
+    DS_ASSERT_OK(reader->Del(key));
+    DS_ASSERT_OK(WaitForSpillUsage(1, 0));
+}
 
 TEST_F(KVClientSpillRemoteTest, BatchSpillOomStillFetchesRemoteReplica)
 {
