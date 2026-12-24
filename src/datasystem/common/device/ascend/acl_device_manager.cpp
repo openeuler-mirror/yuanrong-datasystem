@@ -193,11 +193,6 @@ void AclDeviceManager::DlsymFuncObj()
     DLSYM_FUNC_OBJ(DSAclrtProcessReport, pluginHandle_);
     DLSYM_FUNC_OBJ(DSAclrtSubscribeReport, pluginHandle_);
     DLSYM_FUNC_OBJ(DSAclrtUnSubscribeReport, pluginHandle_);
-
-    DLSYM_FUNC_OBJ(DSP2PRegisterHostMem, pluginHandle_);
-    DLSYM_FUNC_OBJ(DSP2PImportHostSegment, pluginHandle_);
-    DLSYM_FUNC_OBJ(DSP2PScatterBatchFromRemoteHostMem, pluginHandle_);
-    DLSYM_FUNC_OBJ(DSP2PScatterBatchFromRemoteHostMemDone, pluginHandle_);
 }
 
 Status AclDeviceManager::CheckPluginOk()
@@ -748,44 +743,6 @@ Status AclDeviceManager::HandleHcclResult(int hcclResult)
     }
 }
 
-Status AclDeviceManager::DSP2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentInfo *segmentInfo,
-                                              P2pSegmentPermissions permissions)
-{
-    RETURN_IF_NOT_OK(CheckPluginOk());
-    RETURN_RUNTIME_ERROR_IF_NULL(DSP2PRegisterHostMemFunc_);
-    RETURN_ACL_RESULT(DSP2PRegisterHostMemFunc_(hostBuf, size, segmentInfo, permissions));
-}
-
-Status AclDeviceManager::DSP2PImportHostSegment(P2pSegmentInfo segmentInfo)
-{
-    RETURN_IF_NOT_OK(CheckPluginOk());
-    RETURN_RUNTIME_ERROR_IF_NULL(DSP2PImportHostSegmentFunc_);
-    RETURN_ACL_RESULT(DSP2PImportHostSegmentFunc_(segmentInfo));
-}
-
-Status AclDeviceManager::DSP2PScatterBatchFromRemoteHostMem(P2pScatterEntry *entries, uint32_t batchSize, P2PComm comm,
-                                                            aclrtStream stream)
-{
-    RETURN_IF_NOT_OK(CheckPluginOk());
-    RETURN_RUNTIME_ERROR_IF_NULL(DSP2PScatterBatchFromRemoteHostMemFunc_);
-    int ret = DSP2PScatterBatchFromRemoteHostMemFunc_(entries, batchSize, comm, stream);
-    if (ret != 0) {
-        return Status(StatusCode::K_HCCL_ERROR, __LINE__, __FILE__,
-                      FormatString("[RH2D][ScatterBatch][AclDeviceManager] DSP2PScatterBatchFromRemoteHostMem failed, "
-                                   "ret=%d, batchSize=%u, comm=%p, stream=%p. HCCL/P2P api failed with error code %d, "
-                                   "please refer to P2P-Transfer logs for detailed error information. ",
-                                   ret, batchSize, comm, stream, ret));
-    }
-    return Status::OK();
-}
-
-Status AclDeviceManager::DSP2PScatterBatchFromRemoteHostMemDone(P2PComm comm)
-{
-    RETURN_IF_NOT_OK(CheckPluginOk());
-    RETURN_RUNTIME_ERROR_IF_NULL(DSP2PScatterBatchFromRemoteHostMemDoneFunc_);
-    RETURN_HCCL_RESULT(DSP2PScatterBatchFromRemoteHostMemDoneFunc_(comm));
-}
-
 // ==================== DeviceManagerBase Interface Implementation ====================
 
 Status AclDeviceManager::Init(const char *configPath)
@@ -1038,37 +995,6 @@ Status AclDeviceManager::GeneralCtrl(uintptr_t *ctrl, uint32_t num, uint32_t typ
 Status AclDeviceManager::GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val)
 {
     return RtGetDeviceInfo(deviceId, moduleType, infoType, val);
-}
-
-Status AclDeviceManager::P2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentBase *segmentInfo,
-                                            P2pSegmentPermBase permissions)
-{
-    P2pSegmentInfo *p2pSegmentInfo = nullptr;
-    RETURN_IF_NOT_OK(ToP2pSegmentInfo(segmentInfo, p2pSegmentInfo));
-
-    P2pSegmentPermissions p2pPermissions = {};
-    RETURN_IF_NOT_OK(ToP2pSegmentPermissions(permissions, p2pPermissions));
-
-    return DSP2PRegisterHostMem(hostBuf, size, p2pSegmentInfo, p2pPermissions);
-}
-
-Status AclDeviceManager::P2PImportHostSegment(P2pSegmentBase segmentInfo)
-{
-    P2pSegmentInfo p2pSegmentInfo = {};
-    RETURN_IF_NOT_OK(ToP2pSegmentInfo(segmentInfo, p2pSegmentInfo));
-    return DSP2PImportHostSegment(p2pSegmentInfo);
-}
-
-Status AclDeviceManager::P2PScatterBatchFromRemoteHostMem(P2pScatterBase *entries, uint32_t batchSize, void *comm,
-                                                          void *stream)
-{
-    // Convert P2pScatterBase array to P2pScatterEntry array
-    std::vector<P2pScatterEntry> nativeEntries(batchSize);
-    for (uint32_t i = 0; i < batchSize; ++i) {
-        RETURN_IF_NOT_OK(ToP2pScatterEntry(entries[i], nativeEntries[i]));
-    }
-    return DSP2PScatterBatchFromRemoteHostMem(nativeEntries.data(), batchSize, static_cast<P2PComm>(comm),
-                                              static_cast<aclrtStream>(stream));
 }
 
 Status AclDeviceManager::MemcpyBatch(void **dsts, size_t *destMax, void **srcs, size_t *sizes, size_t numBatches,

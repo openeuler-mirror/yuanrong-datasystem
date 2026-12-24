@@ -9472,9 +9472,8 @@ TEST(HixlTenantTest, RejectsNamedTenantBeforeDeviceSelectionOrIo)
     for (auto mode : { transfer::AscendTransferType::ROCE, transfer::AscendTransferType::HCCS_BUFFER_POOL,
                        transfer::AscendTransferType::HCCS_FABRIC_MEM }) {
         client->workerApi_->ascendTransferType_.store(mode);
-        transfer::AscendTransferType active;
         GetRequestContext()->tenantId = "named";
-        auto status = client->PrepareDeviceTransfer(0, active);
+        auto status = client->PrepareDeviceTransfer(0);
         EXPECT_EQ(status.GetCode(), K_NOT_SUPPORTED);
         EXPECT_NE(status.GetMsg().find("default tenant"), std::string::npos);
     }

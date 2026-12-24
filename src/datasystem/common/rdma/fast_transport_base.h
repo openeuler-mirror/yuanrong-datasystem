@@ -63,24 +63,10 @@ static constexpr uint64_t URMA_WRITE_BALANCE_THRESHOLD_BYTES = 4ULL * 1024ULL * 
 Status RegisterFastTransportMemory(void *segAddress, const uint64_t &segSize);
 
 /**
- * @brief Register host side memory (shared memory) to NPU device as segment.
- * @param[in] data The memory address.
- * @param[in] dataSize The size of the memory segment.
- * @return Status of the call.
- */
-Status RegisterHostMemory(void *segAddress, const uint64_t &segSize);
-
-/**
  * @brief Check if fast transport is enabled.
  * @return True if fast transport logic is compiled and the flag is set, else false.
  */
 bool IsFastTransportEnabled();
-
-/**
- * @brief Whether the process uses the RoCE RemoteH2D backend.
- * @return true if remote H2D is enabled.
- */
-bool IsRemoteH2DEnabled();
 
 /**
  * @brief Check if URMA is enabled.

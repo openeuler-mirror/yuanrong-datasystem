@@ -77,13 +77,6 @@ void LogInflightRemoteGetRequestIfNeeded(const metrics::Gauge &inflightGauge)
     }
 }
 
-constexpr size_t MAX_REMOTE_H2D_BATCH_GET_OBJECTS = 1024;
-
-size_t RemoteH2DBatchGetChunkSize()
-{
-    return MAX_REMOTE_H2D_BATCH_GET_OBJECTS;
-}
-
 }  // namespace
 
 namespace {
@@ -542,10 +535,7 @@ void WorkerOcServiceGetImpl::GroupQueryMeta(
     if (splitList.empty()) {
         splitList.emplace_back(std::make_pair(std::list<GetObjectInfo>{}, 0));
     }
-    if (IsRemoteH2DEnabled() && splitList.back().first.size() >= RemoteH2DBatchGetChunkSize()) {
-        splitList.emplace_back(std::make_pair(std::list<GetObjectInfo>{}, 0));
-    }
-    if (!IsFastTransportEnabled() && !IsRemoteH2DEnabled() && (FLAGS_batch_get_threshold_mb != 0)) {
+    if (!IsFastTransportEnabled() && (FLAGS_batch_get_threshold_mb != 0)) {
         auto payloadSize = meta.data_size() < UINT64_MAX - splitList.back().second
                                ? splitList.back().second + meta.data_size()
                                : UINT64_MAX;
@@ -631,16 +621,6 @@ Status WorkerOcServiceGetImpl::HandleBatchSubResponse(const GetObjectRemoteRspPb
             // the payload in the worker's private memory
             subRc = BatchGetRetrieveRemotePayload(subResp.data_size(), objectKV, payloads, payloadIndex);
         }
-
-        if (IsRemoteH2DEnabled() && (subResp.data_source() == DataTransferSource::DATA_DELAY_TRANSFER)
-            && subResp.has_host_info()) {
-            auto hostInfo = std::make_shared<RemoteH2DHostInfoPb>();
-            *hostInfo = std::move(subResp.host_info());
-            *(hostInfo->mutable_root_info()) = batch.root_info();
-#ifdef BUILD_HETERO
-            objectKV.GetObjEntry()->SetRemoteHostInfo(*objectKV.commId_, hostInfo);
-#endif
-        }
         if (subResp.data_source() == DataTransferSource::DATA_ALREADY_TRANSFERRED_MEMSET_META) {
             PerfPoint pMemSet(PerfKey::URMA_GATHER_MEMSET);
             auto metaSize = objectKV.GetObjEntry()->GetMetadataSize();
@@ -711,10 +691,6 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
     auto iter = infos.begin();
     std::vector<EvictionTouch> needEvictObjs;
     needEvictObjs.reserve(infos.size());
-    std::shared_ptr<std::string> commId = nullptr;
-    if (IsRemoteH2DEnabled() && request != nullptr) {
-        commId = std::make_shared<std::string>(request->GetClientCommUuid());
-    }
     auto config = GetServerLatencyTraceConfig();
     const bool traceEnabled = ShouldCollectLatencyTrace(config);
     for (int i = 0; iter != infos.end(); i++) {
@@ -728,7 +704,7 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
         }
         auto entry = lockEntry->safeObj;
         const auto &readKey = iter->readKey;
-        ReadObjectKV objectKV(*readKey, *entry, commId);
+        ReadObjectKV objectKV(*readKey, *entry);
         ForwardedHixlRead read(request ? request->HixlReader() : nullptr);
         Status subRc = status;
         bool tryGetFromElsewhere = true;

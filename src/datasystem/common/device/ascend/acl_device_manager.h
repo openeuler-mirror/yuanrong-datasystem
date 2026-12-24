@@ -409,12 +409,6 @@ public:
     virtual Status AclrtSubscribeReport(uint64_t threadId, aclrtStream stream);
     virtual Status AclrtUnSubscribeReport(uint64_t threadId, aclrtStream stream);
 
-    virtual Status DSP2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentInfo *segmentInfo,
-                                        P2pSegmentPermissions permissions);
-    virtual Status DSP2PImportHostSegment(P2pSegmentInfo segmentInfo);
-    virtual Status DSP2PScatterBatchFromRemoteHostMem(P2pScatterEntry *entries, uint32_t batchSize, P2PComm comm,
-                                                      aclrtStream stream);
-    virtual Status DSP2PScatterBatchFromRemoteHostMemDone(P2PComm comm);
     virtual Status MemcpyBatch(void **dsts, size_t *destMax, void **srcs, size_t *sizes, size_t numBatches,
                                MemcpyKind kind, uint32_t deviceIdx, size_t *failIndex) override;
 
@@ -481,11 +475,6 @@ public:
     Status UnSubscribeReport(uint64_t threadId, void *stream) override;
     Status GeneralCtrl(uintptr_t *ctrl, uint32_t num, uint32_t type) override;
     Status GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val) override;
-    Status P2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentBase *segmentInfo,
-                              P2pSegmentPermBase permissions) override;
-    Status P2PImportHostSegment(P2pSegmentBase segmentInfo) override;
-    Status P2PScatterBatchFromRemoteHostMem(P2pScatterBase *entries, uint32_t batchSize, void *comm,
-                                            void *stream) override;
 
 private:
     /**
@@ -578,11 +567,6 @@ private:
     REG_METHOD(DSAclrtProcessReport, int, int32_t timeout);
     REG_METHOD(DSAclrtSubscribeReport, int, uint64_t threadId, aclrtStream stream);
     REG_METHOD(DSAclrtUnSubscribeReport, int, uint64_t threadId, aclrtStream stream);
-
-    REG_METHOD(DSP2PRegisterHostMem, int, void *, uint64_t, P2pSegmentInfo *, P2pSegmentPermissions);
-    REG_METHOD(DSP2PImportHostSegment, int, P2pSegmentInfo);
-    REG_METHOD(DSP2PScatterBatchFromRemoteHostMem, int, P2pScatterEntry *, uint32_t, P2PComm, aclrtStream);
-    REG_METHOD(DSP2PScatterBatchFromRemoteHostMemDone, int, P2PComm);
 
     static std::once_flag init_;
     static std::once_flag hasLoadPlugin_;

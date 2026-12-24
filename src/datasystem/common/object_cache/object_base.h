@@ -26,7 +26,6 @@
 #include <optional>
 #include <vector>
 
-#include <tbb/concurrent_hash_map.h>
 
 #include "datasystem/client/mmap_manager/immap_table_entry.h"
 #include "datasystem/common/constants.h"
@@ -46,7 +45,6 @@
 
 namespace datasystem {
 
-using RemoteH2DHostInfoMap = tbb::concurrent_hash_map<std::string, std::shared_ptr<RemoteH2DHostInfoPb>>;
 struct ObjectInterface {
     // The state and config of the object.
     datasystem::StateInfo stateInfo;
@@ -321,20 +319,6 @@ struct ObjectInterface {
     {
         return stateInfo.IsMigrationUnconfirmed() && HasCompleteMigrationPayload();
     }
-
-    #ifdef BUILD_HETERO
-    virtual void SetRemoteHostInfo(const std::string &clientCommId,
-                                   const std::shared_ptr<RemoteH2DHostInfoPb> &remoteH2DHostInfo)
-    {
-        (void)clientCommId;
-        (void)remoteH2DHostInfo;
-    }
-
-    virtual std::shared_ptr<RemoteH2DHostInfoMap> GetRemoteHostInfo() const
-    {
-        return nullptr;
-    }
-    #endif
 };
 
 struct ObjectBufferInfo {

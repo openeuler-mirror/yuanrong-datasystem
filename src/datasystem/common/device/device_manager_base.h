@@ -103,35 +103,6 @@ enum class P2pLinkBase {
 };
 
 /**
- * @brief P2P segment permissions enumeration
- */
-enum class P2pSegmentPermBase {
-    READ_WRITE = 0,       // Read and write
-    READ_ONLY = 1,        // Read only
-    WRITE_ONLY = 2,       // Write only
-};
-
-const uint32_t P2P_SEGMENT_INFO_SIZE = 48;
-
-/**
- * @brief P2P segment info structure (device-agnostic)
- */
-struct P2pSegmentBase {
-    char data[P2P_SEGMENT_INFO_SIZE];
-};
-
-/**
- * @brief P2P scatter entry structure (device-agnostic)
- */
-struct P2pScatterBase {
-    void *srcBuf;           // Source buffer (DDR)
-    void **dstBufs;         // Destination buffers array
-    uint64_t *counts;       // Counts per destination
-    CommDataType dataType;  // Data type
-    uint32_t numEntries;    // Number of entries
-};
-
-/**
  * @brief Callback function type for stream callbacks
  */
 using StreamCallback = void (*)(void *userData);
@@ -600,36 +571,6 @@ public:
      */
     virtual Status GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val) = 0;
 
-    // ==================== P2P Host Memory Registration (NPU P2P-Transfer specific) ====================
-
-    /**
-     * @brief Register host memory for P2P transfer
-     * @param[in] hostBuf Host buffer
-     * @param[in] size Size in bytes
-     * @param[out] segmentInfo Segment info output (P2pSegmentBase*)
-     * @param[in] permissions Access permissions (P2pSegmentPermBase)
-     * @return Status of the operation
-     */
-    virtual Status P2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentBase *segmentInfo,
-                                      P2pSegmentPermBase permissions) = 0;
-
-    /**
-     * @brief Import a host segment for P2P transfer
-     * @param[in] segmentInfo Segment info (P2pSegmentBase)
-     * @return Status of the operation
-     */
-    virtual Status P2PImportHostSegment(P2pSegmentBase segmentInfo) = 0;
-
-    /**
-     * @brief Batch scatter from remote host memory
-     * @param[in] entries Scatter entries (P2pScatterBase*)
-     * @param[in] batchSize Number of entries
-     * @param[in] comm P2P communicator (void*)
-     * @param[in] stream Stream (void*)
-     * @return Status of the operation
-     */
-    virtual Status P2PScatterBatchFromRemoteHostMem(P2pScatterBase *entries, uint32_t batchSize,
-                                                    void *comm, void *stream) = 0;
     virtual Status MemcpyBatch(void **dsts, size_t *destMax, void **srcs, size_t *sizes, size_t numBatches,
                                MemcpyKind kind, uint32_t deviceIdx, size_t *failIndex) = 0;
 };

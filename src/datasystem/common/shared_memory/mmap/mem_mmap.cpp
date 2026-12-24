@@ -105,8 +105,6 @@ Status MemMmap::Initialize(uint64_t size, bool populate, bool hugepage)
     }
     // If urma or rdma is enabled, register the memory.
     RETURN_IF_NOT_OK(RegisterFastTransportMemory(pointer_, mmapSize_));
-    // If Remote H2D is enabled, pin and register the npu memory
-    RETURN_IF_NOT_OK(RegisterHostMemory(pointer_, mmapSize_));
     return Status::OK();
 }
 
@@ -152,9 +150,8 @@ bool MemMmap::Commit(void *addr, size_t offset, size_t length)
 
 bool MemMmap::Decommit(void *addr, size_t offset, size_t length)
 {
-    if (IsFastTransportEnabled() || IsRemoteH2DEnabled()) {
-        // if urma/rdma/RH2D is enabled memory is pinned
-        // Decommit is a noop
+    if (IsFastTransportEnabled()) {
+        // URMA and RDMA keep the registered mapping pinned.
         return false;
     }
     if (!FLAGS_enable_fallocate) {

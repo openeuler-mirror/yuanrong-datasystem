@@ -47,9 +47,6 @@
 #include "datasystem/common/object_cache/shm_guard.h"
 #include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
-#ifdef USE_NPU
-#include "datasystem/common/rdma/npu/remote_h2d_manager.h"
-#endif
 #include "datasystem/common/util/deadlock_util.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/raii.h"
@@ -258,7 +255,6 @@ WorkerWorkerOCServiceImpl::WorkerWorkerOCServiceImpl(
 
 WorkerWorkerOCServiceImpl::~WorkerWorkerOCServiceImpl()
 {
-    communicatorThreadPool_.reset();
     LOG(INFO) << "WorkerWorkerOCServiceImpl exit";
 }
 
@@ -266,7 +262,6 @@ Status WorkerWorkerOCServiceImpl::Init()
 {
     CHECK_FAIL_RETURN_STATUS(ocClientWorkerSvc_ != nullptr, StatusCode::K_NOT_READY,
                              "ClientWorkerService must be initialized before WorkerWorkerService construction");
-    RETURN_IF_EXCEPTION_OCCURS(communicatorThreadPool_ = std::make_shared<ThreadPool>(0, 4, "CommInit"));
     return WorkerWorkerOCService::Init();
 }
 
@@ -307,7 +302,7 @@ Status WorkerWorkerOCServiceImpl::ProcessGetObjectRemoteRpc(
     }
     pointImpl.RecordAndReset(PerfKey::WORKER_SERVER_GET_REMOTE_IMPL);
     INJECT_POINT("worker.GetObjectRemote.afterRead");
-    BatchRh2dContext transportContext;
+    BatchTransportContext transportContext;
     HitSource stagedHit = HitSource::kNone;
     auto getRc = ProcessSingleGetObjectRemote(req, rsp, payload, &transportContext, true, stagedHit);
     const bool providerUbFailureEncoded = TryEncodeProviderUbFailureResponse(getRc, rsp);
@@ -349,7 +344,7 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemote(GetObjectRemoteReqPb &req, Get
 Status WorkerWorkerOCServiceImpl::ProcessSingleGetObjectRemote(GetObjectRemoteReqPb &req,
                                                                GetObjectRemoteRspPb &rsp,
                                                                std::vector<RpcMessage> &payload,
-                                                               BatchRh2dContext *transportContext,
+                                                               BatchTransportContext *transportContext,
                                                                bool fromClientRead, HitSource &pendingHit)
 {
     // Inherit the SDK traceID from the worker thread's thread_local Trace (set by
@@ -367,7 +362,7 @@ Status WorkerWorkerOCServiceImpl::ProcessSingleGetObjectRemote(GetObjectRemoteRe
     }
     std::vector<uint64_t> eventKeys;
     RETURN_IF_NOT_OK(GetObjectRemoteHandler(req, rsp, payload, true, eventKeys, fromClientRead, pendingHit, nullptr,
-                                            nullptr, nullptr, transportContext));
+                                            nullptr, transportContext));
     auto config = GetServerLatencyTraceConfig();
     uint64_t elapsedUs = static_cast<uint64_t>(slowLogTimer.ElapsedMicroSecond());
     SLOW_LOG_IF_OR_VLOG(
@@ -382,7 +377,7 @@ Status WorkerWorkerOCServiceImpl::ProcessSingleGetObjectRemote(GetObjectRemoteRe
     return Status::OK();
 }
 
-Status WorkerWorkerOCServiceImpl::PrepareUrmaWrite(const GetObjectRemoteReqPb &req, BatchRh2dContext &context)
+Status WorkerWorkerOCServiceImpl::PrepareUrmaWrite(const GetObjectRemoteReqPb &req, BatchTransportContext &context)
 {
     CHECK_FAIL_RETURN_STATUS(IsUrmaEnabled(), K_URMA_NEED_CONNECT, "Worker URMA is unavailable");
     const auto &remote = req.urma_info().request_address();
@@ -391,14 +386,14 @@ Status WorkerWorkerOCServiceImpl::PrepareUrmaWrite(const GetObjectRemoteReqPb &r
     if (rc.IsOk() || !FLAGS_enable_transport_fallback) {
         return rc;
     }
-    context.urmaTransportMode = BatchRh2dContext::UrmaTransportMode::TCP_FALLBACK;
+    context.urmaTransportMode = BatchTransportContext::UrmaTransportMode::TCP_FALLBACK;
     context.urmaFallbackStatus = rc;
     context.urmaFallbackName = "UrmaWriteAdmission";
     return Status::OK();
 }
 
 Status WorkerWorkerOCServiceImpl::PrepareSingleGetObjectRemoteReq(const GetObjectRemoteReqPb &req,
-                                                                  BatchRh2dContext &transportContext)
+                                                                  BatchTransportContext &transportContext)
 {
     if (req.has_urma_info()) {
         RETURN_IF_NOT_OK(PrepareUrmaWrite(req, transportContext));
@@ -430,10 +425,9 @@ Status WorkerWorkerOCServiceImpl::SendGetObjectRemotePayload(
 }
 
 Status WorkerWorkerOCServiceImpl::GetObjectRemoteBatchWrite(uint32_t paraIndex, const GetObjectRemoteReqPb &subReq,
-                                                            BatchGetObjectRemoteRspPb &rsp,
                                                             std::vector<ParallelRes> &parallelRes,
                                                             std::shared_ptr<AggregateMemory> batchPtr,
-                                                            BatchRh2dContext *batchRh2dContext)
+                                                            BatchTransportContext *transportCtx)
 {
     PerfPoint point(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE_BATCH_WRITE);
     GetObjectRemoteRspPb &subRsp = parallelRes[paraIndex].respPbs.emplace_back();
@@ -449,8 +443,7 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteBatchWrite(uint32_t paraIndex, 
     Status fallbackStatus;
     HitSource pendingHit = HitSource::kNone;
     auto status = GetObjectRemoteHandler(subReq, subRsp, subPayload, false, eventKeys, true, pendingHit, batchPtr,
-                                         rsp.mutable_root_info(), isGatherWrite ? nullptr : &fallbackStatus,
-                                         batchRh2dContext);
+                                         isGatherWrite ? nullptr : &fallbackStatus, transportCtx);
     if (status.IsError()) {
         subPayload.clear();
         subRsp.mutable_error()->set_error_code(status.GetCode());
@@ -581,31 +574,13 @@ Status WorkerWorkerOCServiceImpl::GatherWrite(uint64_t subIndex, AggregateInfo &
     return Status::OK();
 }
 
-Status WorkerWorkerOCServiceImpl::PrepareBatchRh2dContext(const GetObjectRemoteReqPb &req,
-                                                          BatchRh2dContext &batchRh2dContext)
-{
-#ifdef USE_NPU
-    if (!IsRemoteH2DEnabled() || req.comm_id().empty()) {
-        return Status::OK();
-    }
-
-    RETURN_IF_NOT_OK(RemoteH2DManager::Instance().GetDevIdForComm(req.comm_id(), batchRh2dContext.devId));
-    RETURN_IF_NOT_OK(RemoteH2DManager::Instance().SetDeviceIdx(batchRh2dContext.devId));
-    batchRh2dContext.prepared = true;
-#else
-    (void)req;
-    (void)batchRh2dContext;
-#endif
-    return Status::OK();
-}
-
 Status WorkerWorkerOCServiceImpl::GetObjectRemoteHandler(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
                                                          std::vector<RpcMessage> &payload, bool blocking,
                                                          std::vector<uint64_t> &eventKeys,
                                                          bool fromClientRead, HitSource &pendingHit,
                                                          std::shared_ptr<AggregateMemory> batchPtr,
-                                                         RemoteH2DRootInfoPb *batchRootInfo, Status *fallbackStatus,
-                                                         BatchRh2dContext *batchRh2dContext)
+                                                         Status *fallbackStatus,
+                                                         BatchTransportContext *transportCtx)
 {
     PerfPoint point(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE_HANDLER);
     const std::string &objectKey = req.object_key();
@@ -614,7 +589,7 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteHandler(const GetObjectRemoteRe
     INJECT_POINT("worker.worker_worker_remote_get_sleep");
     INJECT_POINT("worker.worker_worker_remote_get_failure");
     Status status = GetObjectRemoteImpl(req, rsp, payload, blocking, eventKeys, fromClientRead, pendingHit, batchPtr,
-                                        batchRootInfo, fallbackStatus, batchRh2dContext);
+                                        fallbackStatus, transportCtx);
     if (status.GetCode() == K_INVALID || status.GetCode() == K_NOT_FOUND) {
         status = Status(K_WORKER_PULL_OBJECT_NOT_FOUND, status.GetMsg());
     }
@@ -651,60 +626,11 @@ Status WorkerWorkerOCServiceImpl::GetSafeObjectEntry(const std::string &objectKe
     return Status::OK();
 }
 
-Status WorkerWorkerOCServiceImpl::EstablishConnAndFillSeg(const std::string &commId, const uint64_t &localSegAddress,
-                                                          const uint64_t &localSegSize,
-                                                          std::shared_ptr<ShmUnit> shmUnit, uint64_t metadataSize,
-                                                          GetObjectRemoteRspPb &rsp, RemoteH2DRootInfoPb *batchRootInfo,
-                                                          BatchRh2dContext *batchRh2dContext)
-{
-    (void)commId;
-    (void)localSegAddress;
-    (void)localSegSize;
-    (void)shmUnit;
-    (void)metadataSize;
-    (void)rsp;
-    (void)batchRootInfo;
-    (void)batchRh2dContext;
-#ifdef USE_NPU
-    PerfPoint point(PerfKey::WORKER_REMOTE_GET_PREPARE_RH2D_HOST_INFO);
-
-    int32_t devId = -1;
-    if (batchRh2dContext != nullptr && batchRh2dContext->prepared) {
-        devId = batchRh2dContext->devId;
-    } else {
-        RETURN_IF_NOT_OK(RemoteH2DManager::Instance().GetDevIdForComm(commId, devId));
-        RETURN_IF_NOT_OK(RemoteH2DManager::Instance().SetDeviceIdx(devId));
-    }
-
-    // Send root info to client
-    auto *rootInfo = batchRootInfo ? batchRootInfo : rsp.mutable_host_info()->mutable_root_info();
-    if (rootInfo->internal().empty()) {
-        RETURN_IF_NOT_OK(RemoteH2DManager::Instance().P2PGetRootInfo(commId, rootInfo));
-    }
-
-    // Initialize communicator connection (accept client).
-    std::shared_ptr<RemoteH2DContext> p2pComm;
-    RETURN_IF_NOT_OK(RemoteH2DManager::Instance().P2PCommInitRootInfo(commId, *rootInfo, P2P_SENDER, p2pComm, devId,
-                                                                      communicatorThreadPool_));
-    // Send segment info to client
-    auto *segmentPb = rsp.mutable_host_info()->mutable_remote_host_segment();
-    RETURN_IF_NOT_OK(RemoteH2DManager::Instance().FillSegmentInfo(localSegSize, shmUnit->GetOffset() + metadataSize,
-                                                                  localSegAddress, *segmentPb, devId));
-
-    // Send offset info to client
-    uint64_t *dataPtr = reinterpret_cast<uint64_t *>(static_cast<uint8_t *>(shmUnit->GetPointer()) + metadataSize);
-    auto *dataInfoPb = rsp.mutable_host_info()->mutable_data_info();
-    RETURN_IF_NOT_OK(RemoteH2DManager::Instance().FillDataInfo(dataPtr, *dataInfoPb));
-    point.Record();
-#endif
-    return Status::OK();
-}
-
 Status WorkerWorkerOCServiceImpl::LoadPayloadAndFillResponse(
     const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp, SafeObjType &entry, std::vector<RpcMessage> &outPayload,
     const std::string &objectKey, uint64_t offset, uint64_t size, bool blocking, std::vector<uint64_t> &eventKeys,
-    const std::shared_ptr<AggregateMemory> &batchPtr, RemoteH2DRootInfoPb *batchRootInfo,
-    BatchRh2dContext *batchRh2dContext, Status *fallbackStatus, bool isFastTransportEnabled, bool isUrmaFastTransport,
+    const std::shared_ptr<AggregateMemory> &batchPtr,
+    BatchTransportContext *transportCtx, Status *fallbackStatus, bool isFastTransportEnabled, bool isUrmaFastTransport,
     bool isPipelineH2DRequest, PerfPoint &batchImplPoint)
 {
     PerfPoint loadDataPoint(PerfKey::WORKER_LOAD_OBJECT_DATA);
@@ -738,14 +664,13 @@ Status WorkerWorkerOCServiceImpl::LoadPayloadAndFillResponse(
             Timer writeTimer;
             RETURN_IF_NOT_OK(WriteViaFastTransport(req, rsp, entry, shmUnit, localSegAddress, localSegSize, offset,
                                                    size, blocking, eventKeys, batchPtr, isFastTransportEnabled,
-                                                   isPipelineH2DRequest, batchRh2dContext, fastTransportStatus,
+                                                   isPipelineH2DRequest, transportCtx, fastTransportStatus,
                                                    fastTransportName));
             GetWorkerTimeCost().Append("RemoteWriteFastTransport", writeTimer.ElapsedMilliSecond());
         }
         RETURN_IF_NOT_OK(HandlePayloadFallback(
-            req, rsp, entry, outPayload, shmGuard, shmUnit, fastTransportStatus, fastTransportName, objectKey,
-            isFastTransportEnabled, isUrmaFastTransport, isPipelineH2DRequest, blocking, batchPtr, fallbackStatus,
-            batchRootInfo, batchRh2dContext, objKv, localSegAddress, localSegSize));
+            rsp, outPayload, shmGuard, fastTransportStatus, fastTransportName, objectKey, isFastTransportEnabled,
+            isUrmaFastTransport, isPipelineH2DRequest, blocking, batchPtr, fallbackStatus, objKv));
         pointImpl.RecordAndReset(PerfKey::WORKER_REMOTE_GET_RESP);
     }
 
@@ -822,7 +747,7 @@ Status WorkerWorkerOCServiceImpl::WriteViaFastTransport(
     const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp, SafeObjType &entry, std::shared_ptr<ShmUnit> shmUnit,
     uint64_t localSegAddress, uint64_t localSegSize, uint64_t offset, uint64_t size, bool blocking,
     std::vector<uint64_t> &eventKeys, const std::shared_ptr<AggregateMemory> &batchPtr, bool isFastTransportEnabled,
-    bool isPipelineH2DRequest, BatchRh2dContext *batchRh2dContext, Status &fastTransportStatus,
+    bool isPipelineH2DRequest, BatchTransportContext *transportCtx, Status &fastTransportStatus,
     std::string &fastTransportName)
 {
     auto markFastTransferResult = [&rsp, isPipelineH2DRequest](const Status &status) {
@@ -838,9 +763,9 @@ Status WorkerWorkerOCServiceImpl::WriteViaFastTransport(
     };
 
     if (isFastTransportEnabled) {
-        if (batchRh2dContext != nullptr && batchRh2dContext->IsUrmaTcpFallback()) {
-            fastTransportStatus = batchRh2dContext->urmaFallbackStatus;
-            fastTransportName = batchRh2dContext->urmaFallbackName;
+        if (transportCtx != nullptr && transportCtx->IsUrmaTcpFallback()) {
+            fastTransportStatus = transportCtx->urmaFallbackStatus;
+            fastTransportName = transportCtx->urmaFallbackName;
             RETURN_IF_NOT_OK(markFastTransferResult(fastTransportStatus));
         } else if (batchPtr) {
             batchPtr->localSgeInfos.emplace_back(
@@ -872,11 +797,11 @@ Status WorkerWorkerOCServiceImpl::WriteViaFastTransport(
                     ? std::nullopt
                     : ubAdmission->BuildLateCompletionContext(UbOperationKind::WORKER_REMOTE_GET_WRITEBACK,
                                                               remotePeer);
-            if (batchRh2dContext != nullptr && batchRh2dContext->sendLaneLease != nullptr) {
+            if (transportCtx != nullptr && transportCtx->sendLaneLease != nullptr) {
                 rc = UrmaWritePayloadWithLane(
                     req.urma_info(), localSegAddress, localSegSize,
                     reinterpret_cast<uint64_t>(shmUnit->GetPointer()), offset, size, entry->GetMetadataSize(),
-                    srcChipId, dstChipId, blocking, eventKeys, batchRh2dContext->sendLaneLease, nullptr, &failure,
+                    srcChipId, dstChipId, blocking, eventKeys, transportCtx->sendLaneLease, nullptr, &failure,
                     lateCompletionContext);
             } else {
                 rc = UrmaWritePayload(req.urma_info(), localSegAddress, localSegSize,
@@ -971,27 +896,15 @@ Status WorkerWorkerOCServiceImpl::ProcessFallbackTrackError(const Status &rc, co
 }
 
 Status WorkerWorkerOCServiceImpl::HandlePayloadFallback(
-    const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp, SafeObjType &entry, std::vector<RpcMessage> &outPayload,
-    ShmGuard &shmGuard, std::shared_ptr<ShmUnit> shmUnit, Status &fastTransportStatus,
-    const std::string &fastTransportName,
-    const std::string &objectKey, bool isFastTransportEnabled, bool isUrmaFastTransport,
-    bool isPipelineH2DRequest, bool blocking, const std::shared_ptr<AggregateMemory> &batchPtr, Status *fallbackStatus,
-    RemoteH2DRootInfoPb *batchRootInfo, BatchRh2dContext *batchRh2dContext, const ReadObjectKV &objKv,
-    uint64_t localSegAddress, uint64_t localSegSize)
+    GetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &outPayload, ShmGuard &shmGuard, Status &fastTransportStatus,
+    const std::string &fastTransportName, const std::string &objectKey, bool isFastTransportEnabled,
+    bool isUrmaFastTransport, bool isPipelineH2DRequest, bool blocking,
+    const std::shared_ptr<AggregateMemory> &batchPtr, Status *fallbackStatus, const ReadObjectKV &objKv)
 {
-    if (!isPipelineH2DRequest && IsRemoteH2DEnabled() && !req.comm_id().empty()) {
-        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(
-            EstablishConnAndFillSeg(req.comm_id(), localSegAddress, localSegSize, shmUnit, entry->GetMetadataSize(),
-                                    rsp, batchRootInfo, batchRh2dContext),
-            "");
-        rsp.set_data_source(datasystem::DataTransferSource::DATA_DELAY_TRANSFER);
-    }
-
-    const bool skipTcpPayload = isPipelineH2DRequest || (IsRemoteH2DEnabled() && !req.comm_id().empty());
     // Use request-level isFastTransportEnabled, not worker-level IsFastTransportEnabled(). When URMA is globally
     // enabled but this request carries no urma_info, the global flag would skip TCP payload preparation while
     // data_size is nonzero, producing an empty payload.
-    if ((!isFastTransportEnabled || !blocking || fastTransportStatus.IsError()) && !skipTcpPayload) {
+    if ((!isFastTransportEnabled || !blocking || fastTransportStatus.IsError()) && !isPipelineH2DRequest) {
         bool canPrepareFallbackPayload = true;
         if (FLAGS_enable_transport_fallback && (fastTransportStatus.IsError() || (!blocking && batchPtr == nullptr))
             && isUrmaFastTransport) {
@@ -1064,7 +977,7 @@ Status BuildAppendFallbackPayload(const GetObjEntryParams &snapshot, const Statu
 }  // namespace
 
 Status WorkerWorkerOCServiceImpl::ReadAppendObject(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
-                                                   std::vector<RpcMessage> &payload, BatchRh2dContext *batch,
+                                                   std::vector<RpcMessage> &payload, BatchTransportContext *batch,
                                                    SafeObjType &lockedEntry, bool standardRead)
 {
     if (!standardRead) {
@@ -1090,7 +1003,7 @@ Status WorkerWorkerOCServiceImpl::ReadAppendObject(const GetObjectRemoteReqPb &r
 
 Status WorkerWorkerOCServiceImpl::WriteAppendObjectToUb(const GetObjectRemoteReqPb &req,
                                                        const GetObjEntryParams &params, GetObjectRemoteRspPb &rsp,
-                                                       BatchRh2dContext *batch)
+                                                       BatchTransportContext *batch)
 {
     const auto &address = req.urma_info().request_address();
     const HostPort peer(address.host(), address.port());
@@ -1134,8 +1047,8 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
                                                       std::vector<RpcMessage> &outPayload, bool blocking,
                                                       std::vector<uint64_t> &eventKeys, bool fromClientRead,
                                                       HitSource &pendingHit, std::shared_ptr<AggregateMemory> batchPtr,
-                                                      RemoteH2DRootInfoPb *batchRootInfo, Status *fallbackStatus,
-                                                      BatchRh2dContext *batchRh2dContext)
+                                                      Status *fallbackStatus,
+                                                      BatchTransportContext *transportCtx)
 {
     // Outer scope (BatchGetObjectRemote/GetObjectRemote) already created ScopedRequestContext.
     // No nested scope here: workerTimeCost is a value member not inherited by inner scopes.
@@ -1149,10 +1062,10 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
     RETURN_IF_NOT_OK(rc);
 
     RETURN_IF_NOT_OK(LockEntryForRemoteGetWithTiming(objectKey, req.try_lock(), version, safeEntry));
-    const auto *batchReader = batchRh2dContext ? batchRh2dContext->hixlReader : nullptr;
+    const auto *batchReader = transportCtx ? transportCtx->hixlReader : nullptr;
     const auto *reader = req.has_hixl_reader() ? &req.hixl_reader() : batchReader;
     if ((*safeEntry)->IsAppend()) {
-        RETURN_IF_NOT_OK(ReadAppendObject(req, rsp, outPayload, batchRh2dContext, *safeEntry,
+        RETURN_IF_NOT_OK(ReadAppendObject(req, rsp, outPayload, transportCtx, *safeEntry,
                                           reader == nullptr && batchPtr == nullptr));
         if (req.try_lock() && fromClientRead) {
             pendingHit = HitSource::kMemory;
@@ -1183,12 +1096,12 @@ Status WorkerWorkerOCServiceImpl::GetObjectRemoteImpl(const GetObjectRemoteReqPb
     const bool countHit = req.try_lock() && fromClientRead;
     const bool fromSpill = countHit && entry->IsSpilled() && entry->GetShmUnit() == nullptr;
     if (reader) {
-        return FillHixlReadLocation(objectKey, *reader, batchRh2dContext ? batchRh2dContext->hixlSources : nullptr,
+        return FillHixlReadLocation(objectKey, *reader, transportCtx ? transportCtx->hixlSources : nullptr,
                                     writeLocked, entry, rsp);
     }
     Status loadRc = LoadPayloadAndFillResponse(req, rsp, entry, outPayload, objectKey, req.read_offset(),
-                                               req.read_size(), blocking, eventKeys, batchPtr, batchRootInfo,
-                                               batchRh2dContext, fallbackStatus, isFastTransportEnabled,
+                                               req.read_size(), blocking, eventKeys, batchPtr,
+                                               transportCtx, fallbackStatus, isFastTransportEnabled,
                                                isUrmaFastTransport, isPipelineH2DRequest, batchImplPoint);
     if (loadRc.IsOk() && countHit) {
         // Staged here and committed by the RPC layer only after the response is delivered: a local
@@ -1380,7 +1293,7 @@ Status WorkerWorkerOCServiceImpl::ProcessBatchGetObjectRemoteRpc(
     VLOG(1) << AppendSrcDstForLog(
         FormatString("[Get/RemotePull] Receive, count: %d, remainingTime: %zu", req.requests_size(), realRemainingTime),
         callerAddress, FLAGS_worker_address);
-    BatchRh2dContext batchTransportContext;
+    BatchTransportContext batchTransportContext;
     std::vector<HitSource> stagedHits;
     auto prepareRc = PrepareBatchGetObjectRemoteReq(req, batchTransportContext);
     if (prepareRc.IsError()) {
@@ -1407,7 +1320,7 @@ Status WorkerWorkerOCServiceImpl::ProcessBatchGetObjectRemoteRpc(
 }
 
 Status WorkerWorkerOCServiceImpl::PrepareBatchGetObjectRemoteReq(BatchGetObjectRemoteReqPb &req,
-                                                                 BatchRh2dContext &batchTransportContext)
+                                                                 BatchTransportContext &batchTransportContext)
 {
     CHECK_FAIL_RETURN_STATUS(req.requests_size() > 0, K_INVALID, "BatchGetObjectRemote request is empty");
     const auto firstUb = std::find_if(req.requests().begin(), req.requests().end(),
@@ -1424,7 +1337,7 @@ Status WorkerWorkerOCServiceImpl::BatchGetObjectRemoteImpl(BatchGetObjectRemoteR
                                                            BatchGetObjectRemoteRspPb &rsp,
                                                            std::vector<RpcMessage> &payload,
                                                            std::vector<HitSource> &stagedHits,
-                                                           BatchRh2dContext &batchTransportContext)
+                                                           BatchTransportContext &batchTransportContext)
 {
     PerfPoint point(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE);
     batchTransportContext.hixlReader = req.has_hixl_reader() ? &req.hixl_reader() : nullptr;
@@ -1435,13 +1348,13 @@ Status WorkerWorkerOCServiceImpl::BatchGetObjectRemoteImpl(BatchGetObjectRemoteR
                 // pool acquisition for the whole worker-to-worker Batch Get RPC.
                 auto acquireRc = AcquireUrmaSendLane(subReq.urma_info(), batchTransportContext.sendLaneLease);
                 if (acquireRc.IsOk()) {
-                    batchTransportContext.urmaTransportMode = BatchRh2dContext::UrmaTransportMode::SHARED_LANE;
+                    batchTransportContext.urmaTransportMode = BatchTransportContext::UrmaTransportMode::SHARED_LANE;
                     // Test synchronization point after the RPC owns its lane and before any sub-request can post a WR.
                     INJECT_POINT("WorkerWorkerOCServiceImpl.BatchGetAfterAcquireSendLane");
                 } else if (FLAGS_enable_transport_fallback) {
                     // Pin the whole RPC to TCP before object processing begins. Propagate the original acquire status
                     // through HandlePayloadFallback so existing fallback accounting and admission control still apply.
-                    batchTransportContext.urmaTransportMode = BatchRh2dContext::UrmaTransportMode::TCP_FALLBACK;
+                    batchTransportContext.urmaTransportMode = BatchTransportContext::UrmaTransportMode::TCP_FALLBACK;
                     batchTransportContext.urmaFallbackStatus = acquireRc;
                 } else {
                     return acquireRc;
@@ -1467,23 +1380,17 @@ Status WorkerWorkerOCServiceImpl::BatchGetObjectRemoteImpl(BatchGetObjectRemoteR
     const bool useParallelBatchGet = object_cache::ShouldUseParallelWorkerBatchGet(
         req.requests_size(), isPipelineH2DRequest, IsFastTransportEnabled());
     if (useParallelBatchGet) {
-        RETURN_IF_NOT_OK(ParallelBatchGetObject(req, rsp, parallelRes, batchTransportContext));
+        RETURN_IF_NOT_OK(ParallelBatchGetObject(req, parallelRes, batchTransportContext));
     } else {
         uint32_t parallelSize = 1;
         parallelRes.resize(parallelSize);
         PerfPoint loopPoint(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE_IMPL_LOOP_SERIAL);
-        BatchRh2dContext batchRh2dContext = batchTransportContext;
+        BatchTransportContext transportCtx = batchTransportContext;
         LocalHixlSources sources(localAddress_, parallelRes.front().hixlSources);
-        batchRh2dContext.hixlSources = &sources;
-        if (req.requests_size() > 0) {
-            auto *firstReq = req.mutable_requests(0);
-            *(firstReq->mutable_comm_id()) = req.comm_id();
-            RETURN_IF_NOT_OK(PrepareBatchRh2dContext(*firstReq, batchRh2dContext));
-        }
+        transportCtx.hixlSources = &sources;
         for (int i = 0; i < req.requests_size(); i++) {
-            auto *subReq = req.mutable_requests(i);
-            *(subReq->mutable_comm_id()) = req.comm_id();
-            (void)GetObjectRemoteBatchWrite(parallelSize - 1, *subReq, rsp, parallelRes, nullptr, &batchRh2dContext);
+            (void)GetObjectRemoteBatchWrite(parallelSize - 1, req.requests(i), parallelRes, nullptr,
+                                            &transportCtx);
         }
         loopPoint.Record();
     }
@@ -1676,8 +1583,8 @@ Status WorkerWorkerOCServiceImpl::WaitFastTransportAndFallback(BatchWaitContext 
 }
 
 Status WorkerWorkerOCServiceImpl::ParallelBatchGetObject(
-    BatchGetObjectRemoteReqPb &req, BatchGetObjectRemoteRspPb &rsp, std::vector<ParallelRes> &parallelRes,
-    const BatchRh2dContext &batchTransportContext)
+    BatchGetObjectRemoteReqPb &req, std::vector<ParallelRes> &parallelRes,
+    const BatchTransportContext &batchTransportContext)
 {
     LOG(INFO) << PIPLN_LOG_PREFIX "Enter ParallelBatchGetObject: requestCount=" << req.requests_size()
               << ", parallelNums=" << object_cache::WORKER_BATCH_GET_PARALLELISM;
@@ -1705,17 +1612,12 @@ Status WorkerWorkerOCServiceImpl::ParallelBatchGetObject(
                     batchPtr = std::make_shared<AggregateMemory>();
                     batchPtr->localSgeInfos.reserve(endPos - startPos);
                 }
-                BatchRh2dContext batchRh2dContext = batchTransportContext;
+                BatchTransportContext transportCtx = batchTransportContext;
                 LocalHixlSources sources(localAddress_, parallelRes[i].hixlSources);
-                batchRh2dContext.hixlSources = &sources;
-                auto *firstReq = req.mutable_requests(startPos);
-                *(firstReq->mutable_comm_id()) = req.comm_id();
-                LOG_IF_ERROR(PrepareBatchRh2dContext(*firstReq, batchRh2dContext), "PrepareBatchRh2dContext failed");
+                transportCtx.hixlSources = &sources;
                 PerfPoint loopPoint(PerfKey::WORKER_SERVER_BATCH_GET_REMOTE_IMPL_LOOP_PARALLEL);
                 for (uint64_t j = startPos; j < endPos; ++j) {
-                    auto *subReq = req.mutable_requests(j);
-                    *(subReq->mutable_comm_id()) = req.comm_id();
-                    GetObjectRemoteBatchWrite(i, *subReq, rsp, parallelRes, batchPtr, &batchRh2dContext);
+                    GetObjectRemoteBatchWrite(i, req.requests(j), parallelRes, batchPtr, &transportCtx);
                 }
                 loopPoint.Record();
                 PerfPoint pDo(PerfKey::URMA_GATHER_WRITE_DO);

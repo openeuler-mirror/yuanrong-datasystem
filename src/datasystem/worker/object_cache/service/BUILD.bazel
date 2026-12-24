@@ -115,7 +115,6 @@ ds_cc_library(
         "//src/datasystem/common/perf:common_perf",
         "//src/datasystem/common/rdma:fast_transport_manager_wrapper",
         "//src/datasystem/common/rdma:rdma_util",
-        "//src/datasystem/common/rdma/npu:remote_h2d_manager_header",
         "//src/datasystem/common/scheduling:worker_read_bandwidth_tracker",
         "//src/datasystem/common/rpc:brpc_status_util",
         "//src/datasystem/common/string_intern:string_ref",

@@ -35,7 +35,7 @@ inline bool WorkerHixlRequested() { return UsesHixl(WorkerAscendType()); }
 Status BuildClientHixlOptions(const AscendTransferConfig &config, std::optional<HixlOptions> &options);
 bool MatchesWorkerHixlMode(const std::optional<HixlOptions> &options, AscendTransferType workerType);
 Status ReadWorkerHixlConfig(AscendTransferType type, const std::string &ip, uint64_t capacityMiB, HixlOptions &out);
-Status ResolveDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device, AscendTransferType &active);
+Status ValidateDeviceTransfer(AscendTransferType workerType, bool usesNpu, int32_t device);
 Status ClientPhysicalDevice(int32_t logicalDevice, int32_t &physicalDevice);
 Status AcquireClientHixl(HixlOptions options, int32_t device, std::shared_ptr<HixlSession> &session);
 void ReleaseClientHixl(std::shared_ptr<HixlSession> session);

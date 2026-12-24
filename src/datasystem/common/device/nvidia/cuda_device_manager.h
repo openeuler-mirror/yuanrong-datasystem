@@ -388,13 +388,6 @@ public:
     Status GeneralCtrl(uintptr_t *ctrl, uint32_t num, uint32_t type) override;
     Status GetDeviceInfo(uint32_t deviceId, int32_t moduleType, int32_t infoType, int64_t *val) override;
 
-    // ==================== P2P Host Memory Registration (Not Supported on CUDA) ====================
-    Status P2PRegisterHostMem(void *hostBuf, uint64_t size, P2pSegmentBase *segmentInfo,
-                              P2pSegmentPermBase permissions) override;
-    Status P2PImportHostSegment(P2pSegmentBase segmentInfo) override;
-    Status P2PScatterBatchFromRemoteHostMem(P2pScatterBase *entries, uint32_t batchSize,
-                                            void *comm, void *stream) override;
-
 private:
     /**
      * @brief Initialize the CUDA device manager.

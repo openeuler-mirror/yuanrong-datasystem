@@ -501,7 +501,7 @@ Status ArenaManager::ComputeArenaParams(CacheType type, uint64_t maxSize, ArenaP
         K_RUNTIME_ERROR, "mmapSize overflow.");
     const bool external = type == CacheType::MEMORY && backing_.has_value();
     const bool useExactMmapSize = (type == CacheType::MEMORY && exactHostSize_) || external
-                                  || populate_ || IsFastTransportEnabled() || IsRemoteH2DEnabled()
+                                  || populate_ || IsFastTransportEnabled()
                                   || FLAGS_enable_huge_tlb || type == CacheType::UB_TRANSPORT;
     uint64_t mmapSize = useExactMmapSize ? maxSize : static_cast<uint64_t>(maxSize / rate);
     if (!external && FLAGS_enable_huge_tlb) {

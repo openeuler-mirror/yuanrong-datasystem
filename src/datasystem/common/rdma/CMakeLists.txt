@@ -54,10 +54,6 @@ if (BUILD_HETERO AND BUILD_HETERO_NPU)
     if (BUILD_HETERO_GPU)
         list(APPEND URMA_DEPEND_LIBS common_cuda_device)
     endif()
-    list(APPEND URMA_SRCS
-        npu/remote_h2d_manager.cpp
-        npu/roce_transport.cpp
-    )
     # HCCS transport requires cann_hixl with GlobalResourceConfig support.
     if (ASCEND_HIXL_HCCS_SUPPORTED)
         list(APPEND URMA_DEPEND_LIBS common_ak_sk dl)

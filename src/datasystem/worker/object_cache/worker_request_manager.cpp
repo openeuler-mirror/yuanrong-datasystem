@@ -82,13 +82,12 @@ Status GetRequest::Init(const std::string &tenantId, const GetReqPb &req,
     serverApi_ = std::move(api);
     noQueryL2Cache_ = req.no_query_l2cache();
     enableReturnObjectIndex_ = req.return_object_index();
-    clientCommId_ = req.comm_id();
+    hasLegacyCommId_ = !req.comm_id().empty();
     routedHixlRead_ = req.routed_hixl_read();
     if (req.has_physical_device_id()) {
         RETURN_IF_NOT_OK(transfer::CheckHixlTenant(tenantId));
         CHECK_FAIL_RETURN_STATUS(transfer::WorkerHixlRequested(), K_NOT_SUPPORTED, "Worker is not configured for HIXL");
-        const bool hasOtherTransport = !req.comm_id().empty() || req.has_urma_info()
-                                       || !req.pipeline_rh2d_reqids().empty();
+        const bool hasOtherTransport = hasLegacyCommId_ || req.has_urma_info() || !req.pipeline_rh2d_reqids().empty();
         CHECK_FAIL_RETURN_STATUS(req.physical_device_id() >= 0 && !req.client_id().empty() && readOffsetCount == 0
                                  && !hasOtherTransport,
                                  K_INVALID, "Invalid device Get request");
@@ -207,16 +206,6 @@ Status GetRequest::MarkSuccess(const ObjectKey &objectKey, std::unique_ptr<GetOb
     auto iter = objects_.find(objectKey);
     CHECK_FAIL_RETURN_STATUS(iter != objects_.cend(), K_RUNTIME_ERROR,
                              FormatString("Not found object key %s in GetRequest", objectKey));
-    // In RH2D scenario, check that the client communicator id corresponds before returning the get response.
-    // When data is found local, either shm unit will exist, or the comm id mapping is empty.
-    if (IsRemoteH2DEnabled() && params->shmUnit == nullptr && params->remoteH2DHostInfo
-        && !params->remoteH2DHostInfo->empty() && !GetClientCommUuid().empty()) {
-        RemoteH2DHostInfoMap::const_accessor constAccessor;
-        bool found = params->remoteH2DHostInfo->find(constAccessor, GetClientCommUuid());
-        CHECK_FAIL_RETURN_STATUS(
-            found, K_TRY_AGAIN,
-            FormatString("Response is not ready yet for object %s, comm id %s", objectKey, GetClientCommUuid()));
-    }
 
     if (OsXprtPipln::IsPiplnH2DRequest(GetH2DChunkManager())) {
         // trigger local pipeline h2d if data is fetched from other point
@@ -276,7 +265,7 @@ bool GetRequest::IsRoutedShmGet(const ObjectKey &key) const
 {
     const auto item = objects_.find(key);
     if (item == objects_.end() || !(item->second.offsetInfo == OffsetInfo{}) || hasUbGetInfo_ ||
-        RequiresPerReaderFetch() || !clientCommId_.empty() || OsXprtPipln::IsPiplnH2DRequest(chunkManager_)) {
+        RequiresPerReaderFetch() || hasLegacyCommId_ || OsXprtPipln::IsPiplnH2DRequest(chunkManager_)) {
         return false;
     }
     const auto client = worker::ClientManager::Instance().GetClientInfo(clientId_);
@@ -286,11 +275,6 @@ bool GetRequest::IsRoutedShmGet(const ObjectKey &key) const
 bool GetRequest::NoQueryL2Cache() const
 {
     return noQueryL2Cache_;
-}
-
-const std::string &GetRequest::GetClientCommUuid() const
-{
-    return clientCommId_;
 }
 
 H2DChunkManager &GetRequest::GetH2DChunkManager()
@@ -609,9 +593,7 @@ Status GetRequest::ConstructResponse(uint64_t &totalSize, GetRspPb &resp, std::v
         rc = useHixl ? AddHixlObjectToResponse(objectIndex, *params, localSources, sources, resp)
                      : AddObjectToResponse(objectKeyUri, *objectInfo, objectIndex, shmEnabled, useUbGet, ubWriteOffset,
                                            resp, payloads, shmBytes);
-        if (rc.IsOk() && !useHixl && shmEnabled
-            && !(IsRemoteH2DEnabled() && params->shmUnit == nullptr && params->remoteH2DHostInfo
-                 && !params->remoteH2DHostInfo->empty())) {
+        if (rc.IsOk() && !useHixl && shmEnabled) {
             // If object is shm, we increase the refCnt for client.
             // The client will be using this object and be responsible for releasing this object.
             shmRefTable_->AddShmUnit(clientId_, params->shmUnit, requestTimeoutMs_);
@@ -743,15 +725,11 @@ Status GetRequest::AddObjectToResponse(const ObjectKey &objectKeyUri, GetObjInfo
                                      && !params->objectState.IsCacheInvalid() && !params->objectState.IsIncomplete(),
                                  K_NOT_FOUND, "Device Get has no complete resident allocation");
     }
-    if (shmEnabled
-        || (IsRemoteH2DEnabled() && objectInfo.params->remoteH2DHostInfo
-            && !objectInfo.params->remoteH2DHostInfo->empty())) {
+    if (shmEnabled) {
         GetRspPb::ObjectInfoPb *object = resp.add_objects();
         SetShmObjectInfoPb(objectKeyUri, objectIndex, *params, *object);
-        if (!object->has_host_info()) {
-            objectInfo.offsetInfo.AdjustReadSize(params->dataSize);
-            shmBytes += objectInfo.offsetInfo.readSize;
-        }
+        objectInfo.offsetInfo.AdjustReadSize(params->dataSize);
+        shmBytes += objectInfo.offsetInfo.readSize;
         return Status::OK();
     }
 
@@ -808,23 +786,11 @@ void GetRequest::SetShmObjectInfoPb(const ObjectKey &, size_t objectIndex, GetOb
         info.set_object_key(objectKey);
         OsXprtPipln::StopPipelineRH2D(chunkManager_, info, objectKey, true /* isOk */);
     }
-    // The existence should have been checked at MarkSuccessImpl.
-    RemoteH2DHostInfoMap::const_accessor constAccessor;
-    if (IsRemoteH2DEnabled() && safeEntry.remoteH2DHostInfo
-        && safeEntry.remoteH2DHostInfo->find(constAccessor, clientCommId_)) {
-        *(info.mutable_host_info()) = *(constAccessor->second);
-        // Leave the shm unit stuff empty to be clearer.
-        info.set_store_fd(0);
-        info.set_offset(0);
-        info.set_mmap_size(0);
-        info.set_shm_id(std::string{});
-    } else {
-        auto &shmUnit = safeEntry.shmUnit;
-        info.set_store_fd(shmUnit->GetFd());
-        info.set_offset(static_cast<int64_t>(shmUnit->GetOffset()));
-        info.set_mmap_size(static_cast<int64_t>(shmUnit->GetMmapSize()));
-        info.set_shm_id(shmUnit->id);
-    }
+    auto &shmUnit = safeEntry.shmUnit;
+    info.set_store_fd(shmUnit->GetFd());
+    info.set_offset(static_cast<int64_t>(shmUnit->GetOffset()));
+    info.set_mmap_size(static_cast<int64_t>(shmUnit->GetMmapSize()));
+    info.set_shm_id(shmUnit->id);
     if (safeEntry.isAppend) {
         info.mutable_append_record()->Add(safeEntry.appendRecords.begin(), safeEntry.appendRecords.end());
     }

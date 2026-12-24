@@ -903,7 +903,7 @@ private:
     /**
      * @brief Helper function to process the sub response from batched response.
      * @param[in] subResp The sub response of batched response.
-     * @param[in] batchRootInfo The common root info in batched requests.
+     * @param[in] batch The batch response containing the HiXL source table.
      * @param[in] meta The object meta info contains remote address and data size.
      * @param[in] objectKV The reserved and locked safe object and its corresponding objectKey.
      * @param[in] payloads The payloads that comes together with response.

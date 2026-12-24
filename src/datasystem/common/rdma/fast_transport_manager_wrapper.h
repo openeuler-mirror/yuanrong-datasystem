@@ -42,20 +42,6 @@ namespace datasystem {
 bool NeedDelayReleaseShmUnit(const Status &status);
 
 /**
- * @brief Get an unique identifier for connection between device and the remote host.
- * @param[out] commId The uuid in string.
- * @return Status of the call.
- */
-Status GetClientCommUuid(std::string &commId);
-
-Status InitClientRoce(int32_t device);
-
-/**
- * @brief Initialize the configured RoCE worker devices.
- */
-Status InitializeRemoteH2DManager();
-
-/**
  * @brief Set the fast transport mode for the client.
  * @param[in] fastTransportMode The fast transport mode, e.g. UB.
  * @param[in] transportSize The size of the client transport.

@@ -66,9 +66,6 @@ struct GetObjEntryParams {
         params->isAppend = safeObj->IsAppend();
         params->version = safeObj->GetCreateTime();
         params->hixlLocation = objShmUnit->GetHixlLocationInfo();
-#ifdef BUILD_HETERO
-        params->remoteH2DHostInfo = safeObj->GetRemoteHostInfo();
-#endif
         VLOG(1) << "Create GetObjEntryParams for objectKey " << objectKey << ", dataSize: " << params->dataSize
                 << ", metaSize: " << params->metaSize;
         return params;
@@ -88,7 +85,6 @@ struct GetObjEntryParams {
         params->isAppend = isAppend;
         params->appendRecords = appendRecords;
         params->version = version;
-        params->remoteH2DHostInfo = remoteH2DHostInfo;
         return params;
     }
 
@@ -103,7 +99,6 @@ struct GetObjEntryParams {
     bool isAppend = false;
     std::vector<AppendRecordPb> appendRecords;
     uint64_t version;
-    std::shared_ptr<RemoteH2DHostInfoMap> remoteH2DHostInfo;
     std::shared_ptr<HixlReadLocationPb> hixlLocation;
 };
 
@@ -215,7 +210,6 @@ public:
     bool NeedsObject(const ObjectKey &key);
     const std::string &GetClientId() const;
     bool NoQueryL2Cache() const;
-    const std::string &GetClientCommUuid() const;
     const HixlReaderPb *HixlReader() const { return hixlReader_.get(); }
     bool RequiresPerReaderFetch() const { return hixlReader_ != nullptr; }
     // Recognize a whole-object read on an existing routed SHM session.
@@ -285,9 +279,9 @@ private:
     bool noQueryL2Cache_ = false;
     bool enableReturnObjectIndex_ = false;
     std::shared_ptr<ThreadPool> threadPool_;
-    std::string clientCommId_;
     std::unique_ptr<HixlReaderPb> hixlReader_;
     bool routedHixlRead_ = false;
+    bool hasLegacyCommId_ = false;
     bool hasUbGetInfo_ = false;
     UrmaRemoteAddrPb ubUrmaInfo_;
     uint64_t ubBufferSize_ = 0;

@@ -154,9 +154,6 @@ public:
         opts.workerSpecifyGflagParams[0] += DevIdsFlag({ 7 });
         opts.workerSpecifyGflagParams[1] += DevIdsFlag({ 5 });
         opts.numCoordinators = 1;
-        opts.injectActions =
-            "RH2D.ManageHeartbeats.heartbeat_interval_s:call(5);"
-            "RH2D.ManageHeartbeats.heartbeat_timeout_s:call(10)";
         FLAGS_v = 0;
     }
 
@@ -253,22 +250,11 @@ class DevObjectHeteroRH2DMismatchTest : public DevObjectHeteroRH2DTest {
             "-client_dead_timeout_s=15";
         opts.workerSpecifyGflagParams[0] += Rh2dWorkerFlags() + DevIdsFlag({ 7 });
         opts.numCoordinators = 1;
-        opts.injectActions =
-            "RH2D.ManageHeartbeats.heartbeat_interval_s:call(5);"
-            "RH2D.ManageHeartbeats.heartbeat_timeout_s:call(10)";
         FLAGS_v = 0;
     }
 };
 
-class DevObjectHeteroRH2DDistributedTest : public DevObjectHeteroRH2DTest {
-    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
-    {
-        DevObjectHeteroRH2DTest::SetClusterSetupOptions(opts);
-        opts.injectActions =
-            "RH2D.ManageHeartbeats.heartbeat_interval_s:call(5);"
-            "RH2D.ManageHeartbeats.heartbeat_timeout_s:call(10)";
-    }
-};
+class DevObjectHeteroRH2DDistributedTest : public DevObjectHeteroRH2DTest {};
 
 class DevObjectHeteroRH2DNoNpuTest : public DevObjectHeteroRH2DTest {
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override
@@ -278,9 +264,6 @@ class DevObjectHeteroRH2DNoNpuTest : public DevObjectHeteroRH2DTest {
             " -v=1 -authorization_enable=true -shared_memory_size_mb=4096 -enable_fallocate=false -arena_per_tenant=1 "
             "-client_dead_timeout_s=15";
         opts.numCoordinators = 1;
-        opts.injectActions =
-            "RH2D.ManageHeartbeats.heartbeat_interval_s:call(5);"
-            "RH2D.ManageHeartbeats.heartbeat_timeout_s:call(10)";
         FLAGS_v = 0;
     }
 };
@@ -367,7 +350,6 @@ void DevObjectHeteroRH2DTest::InitTestHeteroClientForRemoteH2D(uint32_t workerIn
     InitConnectOpt(workerIndex, connectOptions, timeoutMs);
     client = std::make_shared<HeteroClient>(connectOptions);
     DS_ASSERT_OK(client->Init());
-    datasystem::inject::Set("RH2D.ManageHeartbeats.heartbeat_interval_s", "call(5)");
 }
 
 void DevObjectHeteroRH2DTest::InitTestKVClientForRemoteH2D(uint32_t workerIndex, std::shared_ptr<KVClient> &client)
@@ -1285,7 +1267,6 @@ TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DPreRegisterDeviceMemory)
 
 TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTestFFTSContextLimit)
 {
-    // Test that it splits ScatterBatch to avoid FFTS context limit issue.
     InitAcl(deviceId_);
 
     std::vector<size_t> numObjChoices = { 64 };
@@ -1679,7 +1660,6 @@ TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTestMultiThread1)
 
 TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTestReliability1)
 {
-    // Test that P2PComm data is cleared by creating over 100 connections
     std::vector<size_t> clientBatches = { 33, 33, 34 };
     std::vector<size_t> numObjChoices = { 5 };
     std::vector<size_t> blkSzChoices = { 5 * 1024 };
@@ -1789,69 +1769,6 @@ TEST_F(DevObjectHeteroRH2DSixSetWorkersTest, DISABLED_RemoteH2DTestMultiSetWorke
     const size_t blksPerObj = 31;
 
     RunDistributedMGetH2DTest(numSetWorkers, numObjChoices, blkSzChoices, blksPerObj);
-}
-
-TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTestClientInitDelay)
-{
-    // Test Remote H2D when there is a delay in client's initiation.
-    InitAcl(deviceId_);
-    inject::Set("RemoteH2DManager.P2PCommInitRootInfo.delay", "1*sleep(45000)");
-
-    std::shared_ptr<HeteroClient> client1;
-    std::shared_ptr<HeteroClient> client2;
-    InitTestHeteroClientForRemoteH2D(0, client1);
-    InitTestHeteroClientForRemoteH2D(1, client2);
-
-    const size_t blkSz = 73 * 1024;
-    const size_t numOfObjs = 1;
-    const size_t blksPerObj = 31;
-
-    std::vector<DeviceBlobList> setBlobListUseless;
-    std::vector<DeviceBlobList> getBlobList;
-    PrePareDevData(numOfObjs, blksPerObj, blkSz, setBlobListUseless, getBlobList, deviceId_);
-    std::vector<std::string> inObjectIds;
-
-    for (auto i = 0ul; i < numOfObjs; i++) {
-        inObjectIds.emplace_back(GetStringUuid());
-    }
-
-    std::vector<DeviceBlobList> setBlobList;
-    std::vector<std::vector<std::string>> verifyList;
-    std::vector<std::string> failedList;
-    PrePareRandomData(numOfObjs, blksPerObj, blkSz, deviceId_, setBlobList, verifyList);
-    DS_ASSERT_OK(client1->MSetD2H(inObjectIds, setBlobList));
-    DS_ASSERT_NOT_OK(client2->MGetH2D(inObjectIds, getBlobList, failedList, DEFAULT_GET_TIMEOUT));
-}
-
-TEST_F(DevObjectHeteroRH2DTest, DISABLED_RemoteH2DTestWorkerInitDelay)
-{
-    // Test Remote H2D when there is a delay in worker's initiation.
-    InitAcl(deviceId_);
-    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, "RemoteH2DManager.P2PCommInitRootInfo.delay", "1*sleep(45000)"));
-    std::shared_ptr<HeteroClient> client1;
-    std::shared_ptr<HeteroClient> client2;
-    InitTestHeteroClientForRemoteH2D(0, client1);
-    InitTestHeteroClientForRemoteH2D(1, client2);
-
-    const size_t blkSz = 73 * 1024;
-    const size_t numOfObjs = 1;
-    const size_t blksPerObj = 31;
-
-    std::vector<DeviceBlobList> setBlobListUseless;
-    std::vector<DeviceBlobList> getBlobList;
-    PrePareDevData(numOfObjs, blksPerObj, blkSz, setBlobListUseless, getBlobList, deviceId_);
-    std::vector<std::string> inObjectIds;
-
-    for (auto i = 0ul; i < numOfObjs; i++) {
-        inObjectIds.emplace_back(GetStringUuid());
-    }
-
-    std::vector<DeviceBlobList> setBlobList;
-    std::vector<std::vector<std::string>> verifyList;
-    std::vector<std::string> failedList;
-    PrePareRandomData(numOfObjs, blksPerObj, blkSz, deviceId_, setBlobList, verifyList);
-    DS_ASSERT_OK(client1->MSetD2H(inObjectIds, setBlobList));
-    DS_ASSERT_OK(client2->MGetH2D(inObjectIds, getBlobList, failedList, DEFAULT_GET_TIMEOUT));
 }
 
 }  // namespace st

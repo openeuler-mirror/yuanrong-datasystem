@@ -24,9 +24,6 @@
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/rpc/brpc_status_util.h"
 #include "datasystem/common/util/rpc_util.h"
-#ifdef USE_NPU
-#include "datasystem/common/rdma/npu/remote_h2d_manager.h"
-#endif
 
 namespace datasystem {
 bool NeedDelayReleaseShmUnit(const Status &status)
@@ -37,36 +34,6 @@ bool NeedDelayReleaseShmUnit(const Status &status)
     // RPC retryability does not prove whether a request reached the peer; only definitely-not-sent is safe to release.
     return IsRetryableRpcError(status) || IsNonRetryableRpcError(status) || status.GetCode() == K_URMA_ERROR
            || status.GetCode() == K_URMA_WAIT_TIMEOUT;
-}
-
-Status GetClientCommUuid(std::string &commId)
-{
-    (void)commId;
-#ifdef USE_NPU
-    if (IsRemoteH2DEnabled()) {
-        RETURN_IF_NOT_OK(RemoteH2DManager::Instance().GetClientCommUuid(commId));
-    }
-#endif
-    return Status::OK();
-}
-
-Status InitClientRoce(int32_t device)
-{
-#ifdef USE_NPU
-    return RemoteH2DManager::InitClientRoce(device);
-#else
-    (void)device;
-    RETURN_STATUS(K_NOT_SUPPORTED, "RoCE Ascend transfer requires an NPU build");
-#endif
-}
-
-Status InitializeRemoteH2DManager()
-{
-#ifdef USE_NPU
-    return RemoteH2DManager::Instance().GetInitStatus();
-#else
-    RETURN_STATUS(K_NOT_SUPPORTED, "RoCE worker devices require an NPU build");
-#endif
 }
 
 uint64_t GenerateReqId()

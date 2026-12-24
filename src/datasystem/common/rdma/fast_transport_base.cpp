@@ -30,9 +30,6 @@
 #ifdef USE_RDMA
 #include "datasystem/common/rdma/ucp_manager.h"
 #endif
-#ifdef USE_NPU
-#include "datasystem/common/rdma/npu/remote_h2d_manager.h"
-#endif
 
 namespace datasystem {
 constexpr int FAILURE_LOG_RATE = 100;
@@ -56,18 +53,6 @@ Status RegisterFastTransportMemory(void *segAddress, const uint64_t &segSize)
     return Status::OK();
 }
 
-Status RegisterHostMemory(void *segAddress, const uint64_t &segSize)
-{
-    (void)segAddress;
-    (void)segSize;
-#ifdef USE_NPU
-    if (IsRemoteH2DEnabled() && FLAGS_urma_register_whole_arena && segAddress != nullptr) {
-        RETURN_IF_NOT_OK(RemoteH2DManager::Instance().RegisterHostMemory(segAddress, segSize));
-    }
-#endif
-    return Status::OK();
-}
-
 bool IsFastTransportEnabled()
 {
     if (IsUrmaEnabled()) {
@@ -79,15 +64,6 @@ bool IsFastTransportEnabled()
     }
 
     return false;
-}
-
-bool IsRemoteH2DEnabled()
-{
-#ifdef USE_NPU
-    return RemoteH2DManager::IsRemoteH2DEnabled();
-#else
-    return false;
-#endif
 }
 
 namespace {

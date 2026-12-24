@@ -189,15 +189,13 @@ private:
         const Status &fallbackStatus;
     };
 
-    struct BatchRh2dContext {
+    struct BatchTransportContext {
         enum class UrmaTransportMode {
             DEFAULT,
             SHARED_LANE,
             TCP_FALLBACK,
         };
 
-        bool prepared = false;
-        int32_t devId = -1;
         const HixlReaderPb *hixlReader = nullptr;
         LocalHixlSources *hixlSources = nullptr;
         // A remote Get RPC may be pinned to TCP before object processing. Batch Get may instead own one shared lane.
@@ -214,7 +212,7 @@ private:
     };
 
     Status ProcessSingleGetObjectRemote(GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
-                                        std::vector<RpcMessage> &payload, BatchRh2dContext *transportContext,
+                                        std::vector<RpcMessage> &payload, BatchTransportContext *transportContext,
                                         bool fromClientRead, HitSource &pendingHit);
 
     struct RemoteGetRpcExecutionContext {
@@ -235,10 +233,10 @@ private:
         BatchGetObjectRemoteReqPb &req, BatchGetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &payload,
         RemoteGetRpcExecutionContext &executionContext);
 
-    Status PrepareUrmaWrite(const GetObjectRemoteReqPb &req, BatchRh2dContext &context);
+    Status PrepareUrmaWrite(const GetObjectRemoteReqPb &req, BatchTransportContext &context);
 
     Status PrepareSingleGetObjectRemoteReq(const GetObjectRemoteReqPb &req,
-                                           BatchRh2dContext &transportContext);
+                                           BatchTransportContext &transportContext);
 
     /**
      * @brief Commit one staged hit source into the hit_info counters.
@@ -258,22 +256,21 @@ private:
      * @param[out] pendingHit Receives the staged hit source when the read counts; the RPC layer commits
      * it only after the response is delivered, so delivery failures leave hit_info unchanged.
      * @param[in] batchPtr Batch ptr, default is nullptr means not in aggregate path.
-     * @param[in] batchRootInfo The common root info for batched requests.
      * @return Status of the call.
      */
     Status GetObjectRemoteImpl(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
                                std::vector<RpcMessage> &outPayload, bool blocking, std::vector<uint64_t> &eventKeys,
                                bool fromClientRead, HitSource &pendingHit, std::shared_ptr<AggregateMemory> batchPtr,
-                               RemoteH2DRootInfoPb *batchRootInfo = nullptr, Status *fallbackStatus = nullptr,
-                               BatchRh2dContext *batchRh2dContext = nullptr);
+                               Status *fallbackStatus = nullptr,
+                               BatchTransportContext *transportCtx = nullptr);
 
     // Capture the local Append snapshot and release the entry read lock before transferring its data.
     Status ReadAppendObject(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
-                            std::vector<RpcMessage> &payload, BatchRh2dContext *batch, SafeObjType &lockedEntry,
+                            std::vector<RpcMessage> &payload, BatchTransportContext *batch, SafeObjType &lockedEntry,
                             bool standardRead);
     // Write from the pinned snapshot under the existing batch lane and UB admission.
     Status WriteAppendObjectToUb(const GetObjectRemoteReqPb &req, const GetObjEntryParams &params,
-                                 GetObjectRemoteRspPb &rsp, BatchRh2dContext *batch);
+                                 GetObjectRemoteRspPb &rsp, BatchTransportContext *batch);
 
     Status FillHixlReadLocation(const std::string &objectKey, const HixlReaderPb &reader,
                                 LocalHixlSources *batchSources, bool writeLocked, SafeObjType &entry,
@@ -283,7 +280,7 @@ private:
                                       std::vector<RpcMessage> &outPayload, const std::string &objectKey,
                                       uint64_t offset, uint64_t size, bool blocking, std::vector<uint64_t> &eventKeys,
                                       const std::shared_ptr<AggregateMemory> &batchPtr,
-                                      RemoteH2DRootInfoPb *batchRootInfo, BatchRh2dContext *batchRh2dContext,
+                                      BatchTransportContext *transportCtx,
                                       Status *fallbackStatus, bool isFastTransportEnabled, bool isUrmaFastTransport,
                                       bool isPipelineH2DRequest, PerfPoint &batchImplPoint);
 
@@ -329,19 +326,15 @@ private:
                                  std::shared_ptr<ShmUnit> shmUnit, uint64_t localSegAddress, uint64_t localSegSize,
                                  uint64_t offset, uint64_t size, bool blocking, std::vector<uint64_t> &eventKeys,
                                  const std::shared_ptr<AggregateMemory> &batchPtr, bool isFastTransportEnabled,
-                                 bool isPipelineH2DRequest, BatchRh2dContext *batchRh2dContext,
+                                 bool isPipelineH2DRequest, BatchTransportContext *transportCtx,
                                  Status &fastTransportStatus, std::string &fastTransportName);
 
-    Status HandlePayloadFallback(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp, SafeObjType &entry,
-                                 std::vector<RpcMessage> &outPayload, ShmGuard &shmGuard,
-                                 std::shared_ptr<ShmUnit> shmUnit, Status &fastTransportStatus,
-                                 const std::string &fastTransportName,
-                                 const std::string &objectKey, bool isFastTransportEnabled,
-                                 bool isUrmaFastTransport,
+    Status HandlePayloadFallback(GetObjectRemoteRspPb &rsp, std::vector<RpcMessage> &outPayload,
+                                 ShmGuard &shmGuard, Status &fastTransportStatus, const std::string &fastTransportName,
+                                 const std::string &objectKey, bool isFastTransportEnabled, bool isUrmaFastTransport,
                                  bool isPipelineH2DRequest, bool blocking,
                                  const std::shared_ptr<AggregateMemory> &batchPtr, Status *fallbackStatus,
-                                 RemoteH2DRootInfoPb *batchRootInfo, BatchRh2dContext *batchRh2dContext,
-                                 const ReadObjectKV &objKv, uint64_t localSegAddress, uint64_t localSegSize);
+                                 const ReadObjectKV &objKv);
 
     Status ProcessFallbackTrackError(const Status &rc, const Status &fastTransportStatus, bool blocking,
                                      Status *fallbackStatus, bool &canPrepareFallbackPayload,
@@ -351,17 +344,14 @@ private:
      * @brief Helper function to GetObjectRemote, but specialized for the batch get path.
      * @param[in] subIndex Sub slot index of the parallel list.
      * @param[in] req Remote get sub request.
-     * @param[out] rsp Remote get response.
-     * @param[out] payload Out payloads.
-     * @param[out] keys The request id to wait for if not blocking.
      * @param[out] parallelRes Parallel result.
      * @param[in] batchPtr Batch ptr, default is nullptr means not in aggregate path.
      * @return Status of the call.
      */
-    Status GetObjectRemoteBatchWrite(uint32_t subIndex, const GetObjectRemoteReqPb &req, BatchGetObjectRemoteRspPb &rsp,
+    Status GetObjectRemoteBatchWrite(uint32_t subIndex, const GetObjectRemoteReqPb &req,
                                      std::vector<ParallelRes> &parallelRes,
                                      std::shared_ptr<AggregateMemory> batchPtr = nullptr,
-                                     BatchRh2dContext *batchRh2dContext = nullptr);
+                                     BatchTransportContext *transportCtx = nullptr);
 
     /**
      * @brief Helper function to BatchGetObjectRemote to process batched requests and wait fast transport events.
@@ -374,7 +364,7 @@ private:
      */
     Status BatchGetObjectRemoteImpl(BatchGetObjectRemoteReqPb &req, BatchGetObjectRemoteRspPb &rsp,
                                     std::vector<RpcMessage> &payload, std::vector<HitSource> &stagedHits,
-                                    BatchRh2dContext &batchTransportContext);
+                                    BatchTransportContext &batchTransportContext);
 
     /**
      * @brief Prepare and validate a batch remote get request before execution.
@@ -383,7 +373,7 @@ private:
      * @return Status of the call.
      */
     Status PrepareBatchGetObjectRemoteReq(BatchGetObjectRemoteReqPb &req,
-                                          BatchRh2dContext &batchTransportContext);
+                                          BatchTransportContext &batchTransportContext);
 
     /**
      * @brief Merge parallel batch get results to final response and payload.
@@ -426,14 +416,10 @@ private:
     /**
      * @brief Helper function to BatchGetObjectRemote to process requests in parallel.
      * @param[in] req Remote get batch request.
-     * @param[out] rsp Remote get batch response.
-     * @param[out] payload Out payloads.
-     * @param[out] keys The request id to wait for if not blocking.
-     * @param[out] lastRc The last try-again status seen during parallel processing.
      * @return Status of the call.
      */
-    Status ParallelBatchGetObject(BatchGetObjectRemoteReqPb &req, BatchGetObjectRemoteRspPb &rsp,
-                                  std::vector<ParallelRes> &parallelRes, const BatchRh2dContext &batchTransportContext);
+    Status ParallelBatchGetObject(BatchGetObjectRemoteReqPb &req, std::vector<ParallelRes> &parallelRes,
+                                  const BatchTransportContext &batchTransportContext);
 
     /**
      * @brief Helper function to BatchGetObjectRemote to prepare the aggregate info.
@@ -468,15 +454,14 @@ private:
      * @param[in] fromClientRead Whether the read is a client data-plane read; in-process callers (e.g. the
      * master QueryMeta inline pull, which also sets try_lock) must pass false to keep hit_info unchanged.
      * @param[in] batchPtr Batch ptr, default is nullptr means not in aggregate path.
-     * @param[in] batchRootInfo The common root info for batched requests.
      * @return Status of the call.
      */
     Status GetObjectRemoteHandler(const GetObjectRemoteReqPb &req, GetObjectRemoteRspPb &rsp,
                                   std::vector<RpcMessage> &payload, bool blocking, std::vector<uint64_t> &eventKeys,
                                   bool fromClientRead, HitSource &pendingHit,
                                   std::shared_ptr<AggregateMemory> batchPtr,
-                                  RemoteH2DRootInfoPb *batchRootInfo = nullptr, Status *fallbackStatus = nullptr,
-                                  BatchRh2dContext *batchRh2dContext = nullptr);
+                                  Status *fallbackStatus = nullptr,
+                                  BatchTransportContext *transportCtx = nullptr);
 
     /**
      * @brief Get the safe object entry.
@@ -487,24 +472,6 @@ private:
      */
     Status GetSafeObjectEntry(const std::string &objectKey, bool tryLock, uint64_t version,
                               std::shared_ptr<SafeObjType> &safeEntry);
-
-    /**
-     * @brief Establish P2P Communicator connection and also fill in the segment info.
-     * @param[in] commId The client communicator uuid for unique connection.
-     * @param[in] localSegAddress The local segment address.
-     * @param[in] localSegSize The local segment size.
-     * @param[in] shmUnit The object shared memory unit.
-     * @param[in] metadataSize The metadata size of the object.
-     * @param[out] rsp The remote get response.
-     * @param[in] batchRootInfo The common root info for batched requests.
-     */
-    Status EstablishConnAndFillSeg(const std::string &commId, const uint64_t &localSegAddress,
-                                   const uint64_t &localSegSize, std::shared_ptr<ShmUnit> shmUnit,
-                                   uint64_t metadataSize, GetObjectRemoteRspPb &rsp,
-                                   RemoteH2DRootInfoPb *batchRootInfo = nullptr,
-                                   BatchRh2dContext *batchRh2dContext = nullptr);
-
-    Status PrepareBatchRh2dContext(const GetObjectRemoteReqPb &req, BatchRh2dContext &batchRh2dContext);
 
     /**
      * @brief Check if the fast transport connection is stable.
@@ -528,7 +495,6 @@ private:
     const cluster::MembershipEndpointView &membership_;
     CoordinationAvailabilityProvider coordinationAvailable_;
     BackendObservationProvider backendObservationProvider_;
-    std::shared_ptr<ThreadPool> communicatorThreadPool_{ nullptr };
 };
 }  // namespace object_cache
 }  // namespace datasystem
