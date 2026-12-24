@@ -33,6 +33,7 @@ namespace client {
 inline constexpr char STALE_TRANSPORT_SNAPSHOT_MESSAGE[] =
     "Worker endpoint is absent from latest transport snapshot";
 inline constexpr char WORKER_DRAINING_FOR_SCALE_IN_MESSAGE[] = "Worker is draining for ScaleIn";
+inline constexpr char WORKER_NOT_READY_MESSAGE[] = "Worker not ready";
 inline constexpr char METADATA_INGRESS_NOT_SENT[] = "metadata_ingress_request_not_sent";
 
 inline bool IsTransportSnapshotStaleLocation(const Status &status)
@@ -45,6 +46,11 @@ inline bool IsWorkerDrainingForScaleIn(const Status &status)
 {
     return status.GetCode() == K_NOT_READY
            && status.GetMsg().find(WORKER_DRAINING_FOR_SCALE_IN_MESSAGE) != std::string::npos;
+}
+
+inline bool IsWorkerNotReady(const Status &status)
+{
+    return status.GetCode() == K_NOT_READY && status.GetMsg().find(WORKER_NOT_READY_MESSAGE) != std::string::npos;
 }
 
 inline bool IsMetadataIngressUnavailable(const Status &status)
