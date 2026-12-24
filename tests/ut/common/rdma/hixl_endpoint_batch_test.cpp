@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <cstring>
 #include <cstdlib>
+#include <new>
 #include <sstream>
 #include "datasystem/client/object_cache/hixl_device_batch.h"
 #include "datasystem/common/device/ascend/acl_device_manager.h"
@@ -422,6 +423,181 @@ TEST_F(HixlEndpointBatchTest, UnregisterBindFailureQuarantinesSharedSession)
     EXPECT_NE(transport.Shutdown().GetMsg().find(session), std::string::npos);
     EXPECT_EQ(registrations, 1);
     EXPECT_EQ(releases, 0);
+    delete engine;  // The quarantined fake engine has no outstanding DMA.
+}
+
+TEST_F(HixlEndpointBatchTest, BufferPoolDisconnectsBothPeersAndReconnectsWithRetainedMemory)
+{
+    static std::map<std::string, int> disconnects;
+    disconnects.clear();
+    api.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView endpoint, int32_t, uint32_t *) {
+        ++disconnects[std::string(endpoint.data, endpoint.size)];
+        return DS_HIXL_OK;
+    };
+    api.deregister_memory = [](DsHixlEngineHandle, DsHixlMemHandle, uint32_t *) {
+        EXPECT_EQ(disconnects, engine->connects);
+        ++releases;
+        return DS_HIXL_OK;
+    };
+    auto client = Make(HixlMode::BufferPool, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    auto *buffer = reinterpret_cast<void *>(16);
+    auto *retained = reinterpret_cast<void *>(64);
+    std::vector<void *> first, second, remaining;
+    ASSERT_TRUE(client->RegisterDeviceMemories({ buffer }, { 8 }, first).IsOk());
+    ASSERT_TRUE(client->RegisterDeviceMemories({ buffer }, { 8 }, second).IsOk());
+    ASSERT_TRUE(client->RegisterDeviceMemories({ retained }, { 8 }, remaining).IsOk());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    HixlTransferTask write{ HixlOp::Write, "127.0.0.1:30001", {{16, 100, 8}}, deadline, 1 };
+    HixlTransferTask read{ HixlOp::Read, "127.0.0.1:30002", {{64, 200, 8}}, deadline, 1 };
+    ASSERT_TRUE(client->Submit(write).get().status.IsOk());
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    ASSERT_TRUE(client->UnregisterMemories(first).IsOk());
+    EXPECT_TRUE(disconnects.empty());
+    EXPECT_EQ(releases, 0);
+    ASSERT_TRUE(client->UnregisterMemories(second).IsOk());
+    EXPECT_EQ(disconnects.size(), 2u);
+    EXPECT_EQ(releases, 1);
+    EXPECT_FALSE(client->IsQuarantined());
+    ASSERT_TRUE(client->Submit(read).get().status.IsOk());
+    EXPECT_EQ(engine->connects[read.endpoint], 2);
+    EXPECT_EQ(engine->connects[write.endpoint], 1);
+    EXPECT_EQ(registrations, 2);
+    EXPECT_TRUE(client->RegisterMemory(buffer, 8).IsOk());
+}
+
+TEST_F(HixlEndpointBatchTest, RegistrationRollbackPreservesEarlierBatchAndOriginalError)
+{
+    for (auto mode : { HixlMode::BufferPool, HixlMode::RoceDirect }) {
+        SCOPED_TRACE(HixlModeName(mode));
+        auto client = Make(mode, true);
+        ASSERT_TRUE(client->Init().IsOk());
+        auto *keep = reinterpret_cast<void *>(16);
+        auto *added = reinterpret_cast<void *>(64);
+        auto *overlap = reinterpret_cast<void *>(68);
+        std::vector<void *> outstanding;
+        ASSERT_TRUE(client->RegisterDeviceMemories({ keep }, { 8 }, outstanding).IsOk());
+        const int before = releases;
+        auto rc = client->RegisterDeviceMemories({ keep, added, overlap }, { 8, 8, 8 }, outstanding);
+        EXPECT_EQ(rc.GetCode(), K_INVALID);
+        EXPECT_NE(rc.GetMsg().find("Overlapping HIXL registrations"), std::string::npos);
+        EXPECT_EQ(outstanding, (std::vector<void *>{ keep }));
+        EXPECT_EQ(releases, before + 1);
+        EXPECT_FALSE(client->IsQuarantined());
+        ASSERT_TRUE(client->RegisterDeviceMemories({ added }, { 8 }, outstanding).IsOk());
+        ASSERT_TRUE(client->UnregisterMemories(outstanding).IsOk());
+        EXPECT_EQ(releases, before + 3);
+    }
+}
+
+TEST_F(HixlEndpointBatchTest, RegistrationAllocationFailureRollsBackBatchAndRetriesThroughPlugin)
+{
+    HixlOptions options{ HixlMode::BufferPool, true, { 3 }, "127.0.0.1", "4:8" };
+    bool failOnce = true;
+    HixlTransport client(std::move(options), api, [&](int32_t) {
+        if (registrations == 2 && failOnce) {
+            failOnce = false;
+            throw std::bad_alloc();
+        }
+        return Status::OK();
+    });
+    ASSERT_TRUE(client.Init().IsOk());
+    auto *keep = reinterpret_cast<void *>(16);
+    auto *first = reinterpret_cast<void *>(64);
+    auto *second = reinterpret_cast<void *>(128);
+    std::vector<void *> outstanding;
+    ASSERT_TRUE(client.RegisterDeviceMemories({ keep }, { 8 }, outstanding).IsOk());
+    auto rc = client.RegisterDeviceMemories({ first, second }, { 8, 8 }, outstanding);
+    EXPECT_EQ(rc.GetCode(), K_OUT_OF_MEMORY);
+    EXPECT_EQ(outstanding, (std::vector<void *>{ keep }));
+    EXPECT_EQ(releases, 1);
+    EXPECT_EQ(registrations, 2);
+    EXPECT_FALSE(client.IsQuarantined());
+    ASSERT_TRUE(client.RegisterDeviceMemories({ keep }, { 8 }, outstanding).IsOk());
+    EXPECT_EQ(registrations, 2);
+    ASSERT_TRUE(client.RegisterDeviceMemories({ first, second }, { 8, 8 }, outstanding).IsOk());
+    EXPECT_EQ(registrations, 4);
+    ASSERT_TRUE(client.UnregisterMemories(outstanding).IsOk());
+    EXPECT_EQ(releases, 4);
+}
+
+TEST_F(HixlEndpointBatchTest, BufferPoolRollbackReportsSecondDisconnectFailureAndRetainsRegistrations)
+{
+    static int disconnects;
+    disconnects = 0;
+    api.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *vendor) {
+        if (++disconnects == 2) {
+            *vendor = 103901;
+            return DS_HIXL_RUNTIME_ERROR;
+        }
+        return DS_HIXL_OK;
+    };
+    auto client = Make(HixlMode::BufferPool, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    auto *keep = reinterpret_cast<void *>(16);
+    auto *added = reinterpret_cast<void *>(64);
+    std::vector<void *> outstanding;
+    ASSERT_TRUE(client->RegisterDeviceMemories({ keep }, { 8 }, outstanding).IsOk());
+    for (auto endpoint : { "127.0.0.1:30001", "127.0.0.1:30002" }) {
+        HixlTransferTask task{ HixlOp::Read, endpoint, {{16, 100, 8}},
+                               std::chrono::steady_clock::now() + std::chrono::seconds(2), 1 };
+        ASSERT_TRUE(client->Submit(task).get().status.IsOk());
+    }
+    auto rc = client->RegisterDeviceMemories({ added, reinterpret_cast<void *>(68) }, { 8, 8 }, outstanding);
+    EXPECT_EQ(rc.GetCode(), K_NOT_READY);
+    EXPECT_NE(rc.GetMsg().find("Overlapping HIXL registrations"), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("disconnect_engine"), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("vendor=103901"), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("session_id=" + std::to_string(client->SessionId())), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("region_id=2"), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("requires process restart"), std::string::npos);
+    EXPECT_EQ(outstanding, (std::vector<void *>{ keep, added }));
+    EXPECT_EQ(releases, 0);
+    ASSERT_TRUE(client->IsQuarantined());
+    delete engine;
+}
+
+TEST_F(HixlEndpointBatchTest, PartialRollbackRemovesOnlySuccessfullyDeregisteredAddresses)
+{
+    api.deregister_memory = [](DsHixlEngineHandle, DsHixlMemHandle, uint32_t *) {
+        return ++releases == 2 ? DS_HIXL_RUNTIME_ERROR : DS_HIXL_OK;
+    };
+    auto client = Make(HixlMode::BufferPool, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    auto *first = reinterpret_cast<void *>(16);
+    auto *second = reinterpret_cast<void *>(64);
+    auto *third = reinterpret_cast<void *>(128);
+    std::vector<void *> outstanding;
+    failAt = 4;
+    auto rc = client->RegisterDeviceMemories({ first, second, third, reinterpret_cast<void *>(256) },
+                                             { 8, 8, 8, 8 }, outstanding);
+    EXPECT_EQ(rc.GetCode(), K_NOT_READY);
+    EXPECT_NE(rc.GetMsg().find("HIXL register_memory failed"), std::string::npos);
+    EXPECT_NE(rc.GetMsg().find("HIXL deregister_memory failed"), std::string::npos);
+    EXPECT_EQ(outstanding, (std::vector<void *>{ first, second }));
+    EXPECT_EQ(releases, 2);
+    ASSERT_TRUE(client->IsQuarantined());
+    delete engine;
+}
+
+TEST_F(HixlEndpointBatchTest, BufferPoolDisconnectFailureRetainsMemoryAndQuarantinesSession)
+{
+    api.disconnect_engine = [](DsHixlEngineHandle, DsHixlStringView, int32_t, uint32_t *) {
+        return DS_HIXL_RUNTIME_ERROR;
+    };
+    auto client = Make(HixlMode::BufferPool, true);
+    ASSERT_TRUE(client->Init().IsOk());
+    auto *buffer = reinterpret_cast<void *>(16);
+    ASSERT_TRUE(client->RegisterMemory(buffer, 8).IsOk());
+    HixlTransferTask task{ HixlOp::Read, "127.0.0.1:30001", {{16, 100, 8}},
+                           std::chrono::steady_clock::now() + std::chrono::seconds(2), 1 };
+    ASSERT_TRUE(client->Submit(task).get().status.IsOk());
+    std::vector<void *> outstanding{ buffer };
+    EXPECT_TRUE(client->UnregisterMemories(outstanding).IsError());
+    EXPECT_EQ(outstanding, (std::vector<void *>{ buffer }));
+    EXPECT_EQ(releases, 0);
+    ASSERT_TRUE(client->IsQuarantined());
+    EXPECT_EQ(client->RegisterMemory(buffer, 8).GetCode(), K_NOT_READY);
     delete engine;  // The quarantined fake engine has no outstanding DMA.
 }
 

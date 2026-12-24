@@ -33,6 +33,9 @@ public:
     Status Init();
     Status AllocateHostArena(int32_t arenaDevice, size_t bytes, void *&address);
     Status RegisterMemory(void *address, size_t bytes);
+    // The caller owns and serializes its registration list, including entries left by a failed rollback.
+    Status RegisterDeviceMemories(const std::vector<void *> &addresses, const std::vector<uint64_t> &sizes,
+                                  std::vector<void *> &clientRegistrations);
     Status UnregisterMemory(void *address);
     // Removes completed entries; failed and unprocessed registrations remain with the caller.
     Status UnregisterMemories(std::vector<void *> &addresses);
@@ -52,6 +55,7 @@ public:
     Status Shutdown();
 
 private:
+    Status UnregisterMemoriesFrom(std::vector<void *> &addresses, size_t first);
     std::future<HixlTransferResult> Submit(HixlTransferTask task, std::function<void()> &beforeWait);
     std::unique_ptr<HixlTransferExecutor> transferExecutor_;
     std::unique_ptr<ThreadPool> pool_;

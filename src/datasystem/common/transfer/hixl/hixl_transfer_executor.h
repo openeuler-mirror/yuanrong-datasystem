@@ -78,7 +78,7 @@ public:
     Status Init();
     Status AllocateHostArena(int32_t arenaDevice, size_t bytes, void *&address);
     Status RegisterMemory(void *address, size_t bytes);
-    Status UnregisterMemories(std::vector<void *> &addresses);
+    Status UnregisterMemories(std::vector<void *> &addresses, size_t first);
     Status GetLocalEndpoint(int32_t physicalDevice, int32_t arenaDevice, std::string &endpoint) const;
     HixlTransferResult Execute(const HixlTransferTask &task);
     Status Shutdown();

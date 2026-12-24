@@ -404,7 +404,10 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     an ambiguous transfer waits for active vendor calls to exit and attempts to finalize the quarantined client
     engine before returning; finalization does not lift quarantine or authorize releasing Worker references.
     Client shutdown pauses new transfer admissions, drains admitted tasks, and unregisters its batch of HBM ranges.
-    A failed RoCE disconnect or device bind during unregistration quarantines the session; shutdown reports the error.
+    RoCE and BufferPool clients disconnect active peers once per batch before the first final deregistration.
+    Pre-registration rolls back only the current batch, even if allocating registration metadata fails.
+    A failed disconnect, device bind or deregistration during cleanup quarantines the shared session.
+    The client retains outstanding addresses and reports both errors on rollback.
     Allocations and reads use the ordinary shared-memory reference table and DecreaseReference on the owning worker.
     Unknown device completion quarantines the transport and its memory. The tail of the plugin
     ABI exposes optional ADXL host allocation/free; BufferPool does not require those functions. The engine grouping
