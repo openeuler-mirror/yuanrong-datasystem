@@ -276,6 +276,10 @@ public:
 
     Status MultiCreate(const MultiCreateReqPb &req, MultiCreateRspPb &rsp) override
     {
+        ++multiCreateCount_;
+        if (rejectMultiCreate_) {
+            return Status(K_NO_SPACE, "Batch exceeds memory limit");
+        }
         if (req.has_physical_device_id()) {
             return Status(K_INVALID, "Expected ordinary shared-memory MultiCreate");
         }
@@ -406,6 +410,8 @@ public:
         return Status::OK();
     }
 
+    std::atomic<uint32_t> multiCreateCount_{ 0 };
+    std::atomic<bool> rejectMultiCreate_{ false };
     std::atomic<uint32_t> publishCount_{ 0 };
     std::atomic<bool> invalidCreateRange_{ false };
     std::atomic<uint32_t> releasedAllocations_{ 0 };
@@ -614,6 +620,23 @@ TEST_F(ClientWorkerRemoteApiReconnectTest, PublishFailsFastWhenWorkerDown)
 
     ASSERT_EQ(rc.GetCode(), StatusCode::K_RPC_PEER_DEAD) << rc.ToString();
     ASSERT_LT(elapsedMs, kRequestTimeoutMs + 500) << rc.ToString();
+}
+
+TEST_F(ClientWorkerRemoteApiReconnectTest, MultiCreateDoesNotRetryNoSpace)
+{
+    ScopedRequestContext ctx;
+    ApiDeadlineGuard deadline(kRequestTimeoutMs);
+    GetRequestContext()->reqTimeoutDuration.Init(kRequestTimeoutMs);
+    api_->shmEnableType_ = ShmEnableType::UDS;
+    ocService_->rejectMultiCreate_ = true;
+    const std::string key = "oversized";
+    constexpr size_t size = 64;
+    std::vector<object_cache::MultiCreateParam> params{ { 0, key, size } };
+    uint32_t version = 0;
+    std::vector<bool> exists;
+    bool usesShm = false;
+    EXPECT_EQ(api_->MultiCreate(false, params, size, version, exists, usesShm).GetCode(), K_NO_SPACE);
+    EXPECT_EQ(ocService_->multiCreateCount_.load(), 1u);
 }
 
 TEST_F(ClientWorkerRemoteApiReconnectTest, MultiCreateUsesOrdinaryShmAndReleasesInvalidRanges)

@@ -2318,6 +2318,102 @@ TEST_F(KVCacheClientWriteModeTest, TestSetWriteModeButNoneL2CacheType)
     DS_ASSERT_NOT_OK(client->Set(key2, value2, param2));
 }
 
+TEST_F(KVCacheClientWriteModeTest, LEVEL1_MCreateRejectsOversizedBatchBeforeAllocation)
+{
+    constexpr uint64_t mib = 1024 * 1024;
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, allocate, "return(K_RUNTIME_ERROR)"));
+    SetParam param;
+    param.writeMode = WriteMode::NONE_L2_CACHE_EVICT;
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    const std::vector<std::string> keys{ "oversized_a", "oversized_b" };
+    EXPECT_EQ(client_->MCreate(keys, { 13 * mib, 13 * mib }, param, buffers).GetCode(), K_NO_SPACE);
+    // The payload alone fits the 25 MiB pool, but each buffer also needs metadata.
+    EXPECT_EQ(client_->MCreate(keys, { 12 * mib, 13 * mib }, param, buffers).GetCode(), K_NO_SPACE);
+    EXPECT_EQ(client_->MCreate({ "overflow" }, { UINT64_MAX }, param, buffers).GetCode(), K_NO_SPACE);
+    std::vector<std::string> smallKeys;
+    constexpr size_t smallCount = 52;
+    for (size_t i = 0; i < smallCount; ++i) {
+        smallKeys.emplace_back("small_" + std::to_string(i));
+    }
+    const std::vector<uint64_t> smallSizes(smallCount, SHM_SIZE);
+    EXPECT_EQ(client_->MCreate(smallKeys, smallSizes, param, buffers).GetCode(), K_NO_SPACE);
+    uint64_t attempts = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, allocate, attempts));
+    EXPECT_EQ(attempts, 0u);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, allocate));
+}
+
+class MCreatePoolLimitTest : public KVCacheClientWriteModeTest {
+public:
+    void SetClusterSetupOptions(ExternalClusterOptions &opts) override
+    {
+        KVCacheClientWriteModeTest::SetClusterSetupOptions(opts);
+        opts.workerGflagParams += " -shared_memory_populate=true -arena_per_tenant=1 -enable_fallocate=false"
+                                  " -max_client_num=200";
+    }
+};
+
+TEST_F(MCreatePoolLimitTest, LEVEL1_MCreateRejectsSizeClassAndPaddingOverflow)
+{
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, allocate, "return(K_RUNTIME_ERROR)"));
+    constexpr uint64_t mib = 1024 * 1024;
+    constexpr uint64_t metadata = 64;
+    constexpr size_t largeCount = 21;
+    constexpr size_t smallCount = 50;
+    std::vector<std::string> keys;
+    for (size_t i = 0; i < smallCount; ++i) {
+        keys.emplace_back("pool_limit_" + std::to_string(i));
+    }
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    const std::vector<std::string> largeKeys(keys.begin(), keys.begin() + largeCount);
+    const std::vector<uint64_t> largeSizes(largeCount, mib);
+    EXPECT_EQ(client_->MCreate(largeKeys, largeSizes, SetParam{}, buffers).GetCode(), K_NO_SPACE);
+
+    // The unpadded total stays at 25 MiB. Four-byte alignment adds three bytes and one byte.
+    std::vector<uint64_t> sizes(smallCount, mib / 2 - metadata);
+    ++sizes[0];
+    --sizes[1];
+    EXPECT_EQ(client_->MCreate(keys, sizes, SetParam{}, buffers).GetCode(), K_NO_SPACE);
+    uint64_t attempts = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, allocate, attempts));
+    EXPECT_EQ(attempts, 0u);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, allocate));
+}
+
+TEST_F(KVCacheClientWriteModeTest, LEVEL1_MCreateCapacityExcludesExistingNXKeys)
+{
+    const std::string key = "existing_nx";
+    DS_ASSERT_OK(client_->Set(key, "original"));
+    SetParam param;
+    param.existence = ExistenceOpt::NX;
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    constexpr uint64_t poolSize = 25 * 1024 * 1024;
+    DS_ASSERT_OK(client_->MCreate({ key, "new_nx" }, { poolSize, SHM_SIZE }, param, buffers));
+    ASSERT_EQ(buffers.size(), 2u);
+    ASSERT_NE(buffers[0], nullptr);
+    ASSERT_NE(buffers[1], nullptr);
+    EXPECT_EQ(buffers[0]->GetSize(), 0u);
+    EXPECT_EQ(buffers[1]->GetSize(), SHM_SIZE);
+}
+
+TEST_F(KVCacheClientWriteModeTest, LEVEL1_MCreateRetriesTransientAllocationFailure)
+{
+    constexpr char allocate[] = "worker.Allocator.AllocateMemory";
+    constexpr char retry[] = "worker.AllocateMemory.sleepTime";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, retry, "call(0)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, allocate, "1*return(K_OUT_OF_MEMORY)->off"));
+    std::vector<std::shared_ptr<Buffer>> buffers;
+    DS_ASSERT_OK(client_->MCreate({ "retry_a", "retry_b" }, { SHM_SIZE, SHM_SIZE }, SetParam{}, buffers));
+    uint64_t retries = 0;
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, retry, retries));
+    EXPECT_EQ(retries, 1u);
+    ASSERT_EQ(buffers.size(), 2u);
+    EXPECT_NE(buffers[0], nullptr);
+    EXPECT_NE(buffers[1], nullptr);
+}
+
 class KVClientShutdownTest : public OCClientCommon {
 public:
     void SetClusterSetupOptions(ExternalClusterOptions &opts) override

@@ -308,8 +308,7 @@ Status AggregateAllocate(
     // Slot migration can opt in to include large objects as well.
     bool needAggregate = false;
     std::vector<uint64_t> aggreatedSizes;
-    uint64_t currentBatchSize = 0;
-    uint64_t currentKeyCount = 0;
+    AggregateGroup group(maxKeysPerGroup);
 
     std::function<void(uint64_t, uint64_t, uint32_t)> aggregateCollector = [&](uint64_t dataSz, uint64_t shmSize,
                                                                                uint32_t objectIndex) {
@@ -318,26 +317,18 @@ Status AggregateAllocate(
             return;
         }
 
-        // Seal the last batch and start the new batch.
-        uint64_t ceilingSize = Align4BitsCeiling(shmSize);
-        if (currentKeyCount >= maxKeysPerGroup
-            || ((currentBatchSize + ceilingSize) > WORKER_BATCH_GET_AGGREGATE_GROUP_MAX_SIZE
-                && currentBatchSize > 0)) {
-            aggreatedSizes.emplace_back(currentBatchSize);
-            currentBatchSize = 0;
-            currentKeyCount = 0;
+        const auto completed = group.Add(Align4BitsCeiling(shmSize));
+        if (completed > 0) {
+            aggreatedSizes.emplace_back(completed);
         }
-        // Record the size and num, and also map from object key to ShmOwners index.
-        currentBatchSize += ceilingSize;
-        currentKeyCount++;
         shmIndexMapping[objectIndex] = aggreatedSizes.size();
     };
 
     traversalHelper(aggregateCollector, needAggregate);
 
-    if (needAggregate && currentBatchSize > 0) {
+    if (needAggregate && group.Size() > 0) {
         // Deal with the last batch.
-        aggreatedSizes.emplace_back(currentBatchSize);
+        aggreatedSizes.emplace_back(group.Size());
         // Allocate memory for each batch.
         for (const auto &aggregateSize : aggreatedSizes) {
             std::shared_ptr<ShmOwner> shmOwner = std::make_shared<ShmOwner>();

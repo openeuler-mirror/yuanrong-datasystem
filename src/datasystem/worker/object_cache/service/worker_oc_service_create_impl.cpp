@@ -30,6 +30,9 @@
 #include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
+#include "datasystem/common/shared_memory/allocator.h"
+#include "datasystem/common/shared_memory/jemalloc.h"
+#include "datasystem/common/shared_memory/shm_unit.h"
 #include "datasystem/common/string_intern/string_ref.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/log/access_recorder.h"
@@ -40,6 +43,7 @@
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/authenticate.h"
+#include "datasystem/worker/object_cache/worker_oc_constants.h"
 
 namespace datasystem {
 namespace object_cache {
@@ -208,22 +212,13 @@ Status WorkerOcServiceCreateImpl::CreateImpl(const std::string &tenantId, const 
     return Status::OK();
 }
 
-Status WorkerOcServiceCreateImpl::AggregateAllocateHelper(const MultiCreateReqPb &req, const MultiCreateRspPb &resp,
-                                                          const std::string &firstObjectKey,
-                                                          std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
-                                                          std::vector<uint32_t> &shmIndexMapping)
+static size_t MultiCreateAllocationCount(const MultiCreateReqPb &req, const MultiCreateRspPb &resp)
 {
-    const size_t metaSz = GetMetadataSize();
-    const auto count = req.object_key_size() - std::count(resp.exists().begin(), resp.exists().end(), true);
-    std::function<void(std::function<void(uint64_t, uint64_t, uint32_t)>, bool &)> traversalHelper =
-        [&](const std::function<void(uint64_t, uint64_t, uint32_t)> &collector, bool &needAggregate) {
-            needAggregate = count > 1;
-            for (int i = 0; i < req.object_key_size(); i++) {
-                if (resp.exists().empty() || !resp.exists(i)) {
-                    collector(req.data_size(i), req.data_size(i) + metaSz, i);
-                }
-            }
-        };
+    return req.object_key_size() - std::count(resp.exists().begin(), resp.exists().end(), true);
+}
+
+static uint64_t MultiCreateGroupKeyLimit(const MultiCreateReqPb &req, size_t count)
+{
     uint64_t maxKeys = WORKER_BATCH_GET_AGGREGATE_KEY_MAX_COUNT;
     if (req.has_physical_device_id()) {
         auto worker = transfer::WorkerHixl();
@@ -233,8 +228,113 @@ Status WorkerOcServiceCreateImpl::AggregateAllocateHelper(const MultiCreateReqPb
             maxKeys = std::clamp<uint64_t>(keysPerDevice, 1, maxKeys);
         }
     }
+    return maxKeys;
+}
+
+static bool ChargeAllocation(uint64_t bytes, uint64_t &remaining)
+{
+    const auto physicalSize = memory::Jemalloc::GetAllocationSize(bytes);
+    if (physicalSize == 0 || physicalSize > remaining) {
+        return false;
+    }
+    remaining -= physicalSize;
+    return true;
+}
+
+static bool MultiCreateFits(const MultiCreateReqPb &req, const MultiCreateRspPb &resp, uint64_t metadataSize,
+                            uint64_t remaining, uint64_t physical)
+{
+    const auto count = MultiCreateAllocationCount(req, resp);
+    AggregateGroup group(MultiCreateGroupKeyLimit(req, count));
+    for (int i = 0; i < req.object_key_size(); ++i) {
+        if (!resp.exists().empty() && resp.exists(i)) {
+            continue;
+        }
+        const auto dataSize = req.data_size(i);
+        if (metadataSize > remaining || dataSize > remaining - metadataSize) {
+            return false;
+        }
+        auto bytes = dataSize + metadataSize;
+        if (count > 1 && dataSize < WORKER_BATCH_GET_REQUESTER_AGGREGATE_OBJECT_SIZE_THRESHOLD) {
+            bytes = Align4BitsCeiling(bytes);
+            const auto completed = group.Add(bytes);
+            if (bytes > remaining || (completed > 0 && !ChargeAllocation(completed, physical))) {
+                return false;
+            }
+        } else if (!ChargeAllocation(bytes, physical)) {
+            return false;
+        }
+        remaining -= bytes;
+    }
+    return group.Size() == 0 || ChargeAllocation(group.Size(), physical);
+}
+
+Status WorkerOcServiceCreateImpl::AggregateAllocateHelper(const MultiCreateReqPb &req, const MultiCreateRspPb &resp,
+                                                          const std::string &firstObjectKey,
+                                                          std::vector<std::shared_ptr<ShmOwner>> &shmOwners,
+                                                          std::vector<uint32_t> &shmIndexMapping)
+{
+    const size_t metaSz = GetMetadataSize();
+    const auto count = MultiCreateAllocationCount(req, resp);
+    std::function<void(std::function<void(uint64_t, uint64_t, uint32_t)>, bool &)> traversalHelper =
+        [&](const std::function<void(uint64_t, uint64_t, uint32_t)> &collector, bool &needAggregate) {
+            needAggregate = count > 1;
+            for (int i = 0; i < req.object_key_size(); i++) {
+                if (resp.exists().empty() || !resp.exists(i)) {
+                    collector(req.data_size(i), req.data_size(i) + metaSz, i);
+                }
+            }
+        };
     return AggregateAllocate(firstObjectKey, traversalHelper, evictionManager_, shmOwners, shmIndexMapping, true,
-                             false, maxKeys);
+                             false, MultiCreateGroupKeyLimit(req, count));
+}
+
+Status WorkerOcServiceCreateImpl::RecheckNXKey(const std::string &objectKey, int index, MultiCreateRspPb &resp)
+{
+    RETURN_OK_IF_TRUE(resp.exists(index));
+    std::shared_ptr<SafeObjType> entry;
+    auto rc = objectTable_->Get(objectKey, entry);
+    RETURN_OK_IF_TRUE(rc.GetCode() == K_NOT_FOUND);
+    RETURN_IF_NOT_OK(rc);
+    rc = entry->RLock(false, GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs());
+    RETURN_OK_IF_TRUE(rc.GetCode() == K_NOT_FOUND);
+    RETURN_IF_NOT_OK(rc);
+    Raii unlock([&entry]() { entry->RUnlock(); });
+    resp.set_exists(index, (*entry)->IsBinary() && !(*entry)->IsInvalid());
+    return Status::OK();
+}
+
+Status WorkerOcServiceCreateImpl::CheckMultiCreateCapacity(const MultiCreateReqPb &req,
+                                                           const std::vector<std::string> &objectKeys,
+                                                           MultiCreateRspPb &resp)
+{
+    const auto limit = memory::Allocator::Instance()->GetMaxMemorySize(ServiceType::OBJECT);
+    const auto physical = memory::Allocator::Instance()->GetMaxMemoryLimit();
+    const auto metadata = GetMetadataSize();
+    RETURN_OK_IF_TRUE(MultiCreateFits(req, resp, metadata, limit, physical));
+    if (!req.skip_check_existence()) {
+        // A key may have been published since the first lookup. Stop once confirmed misses alone exceed the pool.
+        auto remaining = limit;
+        auto available = physical;
+        for (int i = 0; i < req.object_key_size(); ++i) {
+            RETURN_IF_NOT_OK(RecheckNXKey(objectKeys[i], i, resp));
+            if (resp.exists(i)) {
+                continue;
+            }
+            const auto dataSize = req.data_size(i);
+            CHECK_FAIL_RETURN_STATUS(metadata <= remaining && dataSize <= remaining - metadata, K_NO_SPACE,
+                                     "MultiCreate exceeds the object memory pool");
+            remaining -= dataSize + metadata;
+            if (dataSize >= WORKER_BATCH_GET_REQUESTER_AGGREGATE_OBJECT_SIZE_THRESHOLD) {
+                CHECK_FAIL_RETURN_STATUS(ChargeAllocation(dataSize + metadata, available), K_NO_SPACE,
+                                         "MultiCreate exceeds the physical memory pool");
+            }
+        }
+        // The final NX mask determines whether and how the remaining small objects are grouped.
+        RETURN_OK_IF_TRUE(MultiCreateFits(req, resp, metadata, limit, physical));
+    }
+    RETURN_STATUS(K_NO_SPACE, FormatString("MultiCreate exceeds memory limits (object: %lu, physical: %lu)",
+                                          limit, physical));
 }
 
 bool WorkerOcServiceCreateImpl::IsMultiCreateObjectExisting(const MultiCreateReqPb &req, int index,
@@ -353,6 +453,7 @@ Status WorkerOcServiceCreateImpl::MultiCreateImpl(const MultiCreateReqPb &req, c
     std::vector<ShmKey> reservations;
     Raii releaseReservations([this, &reservations]() { ReleaseReservations(reservations); });
     RETURN_IF_NOT_OK(ReserveMultiAllocationIds(req, requestShmIds, reservations));
+    RETURN_IF_NOT_OK(CheckMultiCreateCapacity(req, objectKeys, resp));
     std::vector<uint32_t> shmIndexMapping(req.object_key_size(), std::numeric_limits<uint32_t>::max());
     std::vector<std::shared_ptr<ShmOwner>> shmOwners;
     RETURN_IF_NOT_OK(AggregateAllocateHelper(req, resp, objectKeys.front(), shmOwners, shmIndexMapping));
