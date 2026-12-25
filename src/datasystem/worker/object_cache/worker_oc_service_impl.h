@@ -256,6 +256,11 @@ public:
         shutdownRequested_.store(true, std::memory_order_release);
     }
 
+    void RequestScaleInMigrationStop()
+    {
+        scaleInMigrationStopRequested_.store(true, std::memory_order_release);
+    }
+
     /**
      * @brief Create a new object, allocate memory and return the pointer. for shm use only.
      * @param[in] req The rpc request protobuf
@@ -1482,6 +1487,7 @@ private:
     ObjectEndpointPolicy endpointPolicy_;
     const std::atomic<bool> *exitRequested_{ nullptr };
     std::atomic<bool> shutdownRequested_{ false };
+    std::atomic<bool> scaleInMigrationStopRequested_{ false };
 
     static constexpr uint64_t CLIENT_WRITE_ADMISSION_CLOSED = 1ULL << 63;
     static constexpr uint64_t CLIENT_WRITE_ADMISSION_COUNT_MASK = CLIENT_WRITE_ADMISSION_CLOSED - 1;

@@ -468,6 +468,33 @@ TEST_F(MigrateDataHandlerTest, AppendProbesOnZeroRateAndStopsBeforeNextBatchOnOo
     EXPECT_EQ(result.failedIds.size(), 2U);
 }
 
+TEST_F(MigrateDataHandlerTest, CancellationDuringProbePreventsRetry)
+{
+    std::atomic<bool> stopping{ false };
+    BINEXPECT_CALL(&WorkerRemoteWorkerOCApi::MigrateData, (_, _, _))
+        .Times(1)
+        .WillOnce(Invoke([&stopping](MigrateDataReqPb &, const std::vector<MemView> &, MigrateDataRspPb &) {
+            stopping.store(true);
+            return Status(K_RPC_DEADLINE_EXCEEDED, "probe timeout");
+        }));
+    MigrateDataHandler handler(type_, "127.0.0.1:18888", {}, objectTable_, remoteApi_, strategy_, &stopping);
+    MigrateDataReqPb req;
+    MigrateDataRspPb rsp;
+    EXPECT_EQ(handler.MigrateDataToRemoteRetry(remoteApi_, req, {}, rsp).GetCode(), K_NOT_READY);
+}
+
+TEST_F(MigrateDataHandlerTest, CancellationBeforeFilteringLeavesMissingKeyUnprocessed)
+{
+    std::atomic<bool> stopping{ true };
+    const std::string missingKey = "missing-key";
+    MigrateDataHandler handler(type_, "127.0.0.1:18888", { missingKey }, objectTable_, remoteApi_, strategy_,
+                                &stopping);
+    auto result = handler.MigrateDataToRemote();
+    EXPECT_EQ(result.status.GetCode(), K_NOT_READY);
+    EXPECT_TRUE(result.skipIds.empty());
+    EXPECT_EQ(result.failedIds.count(missingKey), 1U);
+}
+
 TEST_F(MigrateDataHandlerTest, TestMigrateDataMeetsNoSpaceError)
 {
     LOG(INFO) << "Test migrate data meets no space error";
@@ -1381,22 +1408,21 @@ TEST_F(MigrateDataHandlerTest, TestBusyGuardSelfHealCancelledByShutdown)
     std::vector<ImmutableString> objectKeys;
     CreateObjects("BusyGuardCancel", objectSize, objectCount, objectKeys);
 
-    std::thread canceler([&stopping]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        stopping.store(true, std::memory_order_relaxed);
-    });
-
+    constexpr char probe[] = "MigrateDataHandler.SelfHealBusyRate.probe";
+    DS_ASSERT_OK(inject::Set(probe, "1*call()"));
     MigrateDataHandler handler(type_, "127.0.0.1:18888", objectKeys, objectTable_, remoteApi_, strategy_,
                                &stopping);
-    auto t0 = std::chrono::steady_clock::now();
-    auto result = handler.MigrateDataToRemote();
-    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - t0).count();
+    auto migrate = std::async(std::launch::async, [&handler]() { return handler.MigrateDataToRemote(); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (inject::GetExecuteCount(probe) == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    stopping.store(true, std::memory_order_relaxed);
+    ASSERT_GT(inject::GetExecuteCount(probe), 0u);
+    ASSERT_EQ(migrate.wait_for(std::chrono::milliseconds(500)), std::future_status::ready);
 
-    canceler.join();
-
+    auto result = migrate.get();
     ASSERT_EQ(result.status.GetCode(), StatusCode::K_RUNTIME_ERROR);
-    ASSERT_LT(elapsedMs, 500);
     ASSERT_LE(healProbeCalls, 1u);
 }
 

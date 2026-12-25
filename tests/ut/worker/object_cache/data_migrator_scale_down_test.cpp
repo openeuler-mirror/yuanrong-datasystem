@@ -186,11 +186,13 @@ public:
         CommonTest::TearDown();
     }
 
-    void CreateMigrator(std::chrono::steady_clock::time_point deadline)
+    void CreateMigrator(std::chrono::steady_clock::time_point deadline,
+                        const std::atomic<bool> *stopSignal = nullptr)
     {
         migrator_ = std::make_unique<DataMigrator>(MigrateType::SCALE_DOWN, *resolver_, *membership_, *policy_,
                                                    nullptr, local_, objectTable_, "ut-scale-down-task",
                                                    DataMigrator::UNLIMITED_RETRY_COUNT, deadline);
+        migrator_->SetScaleInStopSignal(stopSignal);
         migrator_->Init();
     }
 
@@ -239,6 +241,7 @@ protected:
     std::unique_ptr<cluster::PlacementFacade> facade_;
     std::unique_ptr<MetadataRouteResolver> resolver_;
     std::unique_ptr<ObjectEndpointPolicy> policy_;
+    std::atomic<bool> exitGraceExpired_{ false };
     std::unique_ptr<DataMigrator> migrator_;
     HostPort local_;
 };
@@ -252,7 +255,7 @@ TEST_F(DataMigratorScaleDownTest, GroupedRedirectRetryEscalatesStageAndCompletes
         algorithm_.RouteKey(key, 2, TARGET_ADDR);
         DS_ASSERT_OK(CreateObject(key, 1024));
     }
-    CreateMigrator(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+    CreateMigrator(std::chrono::steady_clock::now() + std::chrono::seconds(5), &exitGraceExpired_);
 
     Status rc = migrator_->Migrate(keys, {});
 
@@ -261,6 +264,35 @@ TEST_F(DataMigratorScaleDownTest, GroupedRedirectRetryEscalatesStageAndCompletes
     migrator_->GetFailedKeys(failedKeys);
     EXPECT_TRUE(failedKeys.empty()) << VectorToString(failedKeys);
     EXPECT_GE(state.probeCalls.load(), 3);
+}
+
+TEST_F(DataMigratorScaleDownTest, ExitTimeoutStopsBusyTargetBeforeAnotherProbe)
+{
+    const std::string key = "busy-target";
+    algorithm_.RouteKey(key, 2, TARGET_ADDR);
+    DS_ASSERT_OK(CreateObject(key, 1024));
+    std::atomic<int> probes{ 0 };
+    BINEXPECT_CALL(&WorkerRemoteWorkerOCApi::MigrateData, (_, _, _))
+        .WillRepeatedly(Invoke([](MigrateDataReqPb &, const std::vector<MemView> &payloads, MigrateDataRspPb &rsp) {
+            EXPECT_TRUE(payloads.empty());
+            rsp.set_remain_bytes(1UL << 30);
+            rsp.set_available_ratio(85.0);
+            rsp.set_limit_rate(0);
+            return Status::OK();
+        }));
+    BINEXPECT_CALL(&WorkerRemoteWorkerOCApi::MigrateDataProbe, (_, _, _))
+        .WillRepeatedly(Invoke([this, &probes](MigrateDataReqPb &, MigrateDataRspPb &rsp, int) {
+            ++probes;
+            rsp.set_limit_rate(0);
+            exitGraceExpired_.store(true);
+            return Status::OK();
+        }));
+    CreateMigrator(std::chrono::steady_clock::now() + std::chrono::seconds(3), &exitGraceExpired_);
+
+    auto rc = migrator_->Migrate({ key }, {});
+    migrator_.reset();
+    EXPECT_EQ(rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(probes.load(), 1);
 }
 
 TEST_F(DataMigratorScaleDownTest, RouteFailureKeysFallBackToStandbyInsteadOfEmptyAddress)

@@ -7473,6 +7473,25 @@ TEST_F(WorkerOcServiceImplTest, IncomingMigrationGateClosureDoesNotImpersonateTo
     impl_->ReleaseClientWriteAdmission();
 }
 
+TEST_F(WorkerOcServiceImplTest, ScaleInMigrationStopsOnlyAfterExitGraceExpires)
+{
+    cluster::CancellationToken cancellation;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    impl_->RequestShutdown();
+    DS_ASSERT_OK(impl_->MigrateData({}, "scale-in", deadline, cancellation));
+
+    impl_->RequestScaleInMigrationStop();
+    cluster::TopologyPhaseAction action;
+    action.taskId = "scale-in";
+    EXPECT_EQ(impl_->DrainTopologyScaleInData(action, "retry", deadline, cancellation).GetCode(),
+              K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_FALSE(impl_->MigrateDataStarted());
+    EXPECT_EQ(impl_->MigrateData({}, "scale-in", deadline, cancellation).GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(impl_->MigrateAppendData({ "append" }, "scale-in", deadline, cancellation).GetCode(),
+              K_RPC_DEADLINE_EXCEEDED);
+    DS_ASSERT_OK(impl_->MigrateData({}, ""));
+}
+
 TEST_F(WorkerOcServiceImplTest, ScaleInGraceStartsOnceAndOnlyDelaysAppend)
 {
     cluster::CancellationToken cancellation;

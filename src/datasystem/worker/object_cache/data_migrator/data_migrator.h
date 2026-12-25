@@ -84,6 +84,12 @@ public:
      */
     void Init();
 
+    // Bound before Init. The Worker service owns the signal until all migration threads have joined.
+    void SetScaleInStopSignal(const std::atomic<bool> *signal)
+    {
+        scaleInStopSignal_ = signal;
+    }
+
     /**
      * @brief Bind the Worker-owned UB admission state for migration fail-fast and failure learning.
      * @param[in] admission Non-owning pointer that outlives this migrator.
@@ -302,7 +308,8 @@ private:
                             const std::vector<std::string> &fallbackKeys,
                             std::vector<std::future<MigrateDataHandler::MigrateResult>> &newFutures);
 
-    Status CheckSourceAdmission() const;
+    Status CheckScaleInStop();
+    Status CheckSourceAdmission();
     Status CheckTargetAdmission(const HostPort &target, DataPlaneAdmissionRole role) const;
     Status CheckUbAdmission(const HostPort &worker, UbOperationKind operation) const;
     Status SelectRedirectTarget(const std::string &originAddr, uint64_t totalSize,
@@ -334,6 +341,7 @@ private:
     int maxRetryCount_ = -1;
     std::chrono::steady_clock::time_point deadline_;
     const cluster::CancellationToken *cancellation_{ nullptr };
+    const std::atomic<bool> *scaleInStopSignal_{ nullptr };
     PeerUbAdmission *ubAdmission_{ nullptr };
     UbHealthSummaryApplyHook ubHealthSummaryObserver_;
     MigrateDataHandler::AppendHandoff appendHandoff_;
