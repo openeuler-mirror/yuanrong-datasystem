@@ -21,6 +21,8 @@
 
 #include "datasystem/worker/client_manager/client_info.h"
 
+#include <mutex>
+
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/inject/inject_point.h"
 #include "datasystem/common/shared_memory/allocator.h"
@@ -75,7 +77,7 @@ const std::string &ClientInfo::GetClientId() const
 
 void ClientInfo::UpdateLastHeartbeat()
 {
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     lastHeartbeat_.Reset();
 }
 
@@ -83,7 +85,7 @@ void ClientInfo::LostHandler()
 {
     std::function<void()> lostHandler;
     {
-        std::lock_guard<std::mutex> lck(mutex_);
+        std::lock_guard<bthread::Mutex> lck(mutex_);
         lostHandler = lostHandler_;
     }
     if (lostHandler) {
@@ -93,7 +95,7 @@ void ClientInfo::LostHandler()
 
 void ClientInfo::SetLostHandler(std::function<void()> lostHandler, HeartbeatType heartbeatType)
 {
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     lostHandler_ = std::move(lostHandler);
     heartbeatType_ = heartbeatType;
 }
@@ -118,7 +120,7 @@ bool ClientInfo::IsClientLost()
     // lastHeartbeat_ (Timer, 16-byte non-atomic) is guarded by mutex_ — both UpdateLastHeartbeat
     // (RPC/register threads) and this read (health thread) take it, so the steady_clock time_point
     // cannot tear.
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     if (type == HeartbeatType::SOCKET_HEARTBEAT) {
         return lastHeartbeat_.ElapsedSecond() > heartbeatThreshold * socketHeartbeatFallbackMultiplier;
     }
@@ -136,7 +138,7 @@ bool ClientInfo::AddShmUnit(const std::shared_ptr<ShmUnit> &shmUnit)
         LOG(ERROR) << "Add shmunit failed, shmunit is null";
         return false;
     }
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     fds_.emplace(shmUnit->fd);
     auto itr = shmUnitIds_.find(shmUnit->id);
     if (itr == shmUnitIds_.end()) {
@@ -166,7 +168,7 @@ bool ClientInfo::RemoveShmUnit(const std::shared_ptr<ShmUnit> &shmUnit)
         LOG(ERROR) << "remove shmunit failed, shmunit is null";
         return false;
     }
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     if (uniqueCount_) {
         if (shmUnitIds_.erase(shmUnit->id) <= 0) {
             return false;
@@ -232,19 +234,19 @@ void ClientInfo::GetWriterSessionIds(std::unordered_set<std::string> &sessionIds
 
 bool ClientInfo::AddReaderSessionId(const std::string &sessionId)
 {
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     return readerSessionTable_.emplace(sessionId).second;
 }
 
 bool ClientInfo::AddWriterSessionId(const std::string &sessionId)
 {
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     return writerSessionTable_.emplace(sessionId).second;
 }
 
 Status ClientInfo::RemoveReaderSessionId(const std::string &sessionId)
 {
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     CHECK_FAIL_RETURN_STATUS(readerSessionTable_.erase(sessionId), StatusCode::K_RUNTIME_ERROR,
                              "ClientInfo remove reader session failed. sessionId: " + BytesUuidToString(sessionId));
     return Status::OK();
@@ -252,7 +254,7 @@ Status ClientInfo::RemoveReaderSessionId(const std::string &sessionId)
 
 Status ClientInfo::RemoveWriterSessionId(const std::string &sessionId)
 {
-    std::lock_guard<std::mutex> lck(mutex_);
+    std::lock_guard<bthread::Mutex> lck(mutex_);
     CHECK_FAIL_RETURN_STATUS(writerSessionTable_.erase(sessionId), StatusCode::K_RUNTIME_ERROR,
                              "ClientInfo remove writer session failed. sessionId: " + BytesUuidToString(sessionId));
     return Status::OK();

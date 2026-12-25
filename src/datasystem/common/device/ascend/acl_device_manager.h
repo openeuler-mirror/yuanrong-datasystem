@@ -35,6 +35,9 @@
 #include "datasystem/common/util/thread.h"
 #include "datasystem/common/util/wait_post.h"
 #include "datasystem/utils/status.h"
+// wait_post.h above pulls in <bthread/...> headers, which override LOG/VLOG/DLOG via butil/logging.h.
+// Re-include log.h to restore datasystem's spdlog-based macros.
+#include "datasystem/common/log/log.h"
 
 #define RETURN_CANN_RESULT(aclRet, interType)                                                                          \
     do {                                                                                                               \

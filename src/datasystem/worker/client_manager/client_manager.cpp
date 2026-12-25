@@ -21,6 +21,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <shared_mutex>
 
 #include "datasystem/common/flags/flags.h"
 #include "datasystem/common/inject/inject_point.h"
@@ -91,7 +93,7 @@ Status ClientManager::AddClient(const ClientKey &clientId, int socketFd, bool un
                                 const CompatibilityVersion &compatibilityVersion)
 {
     LOG(INFO) << "Add client info, socketFd:" << socketFd << ", clientId:" << clientId << ", tenantId:" << tenantId;
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     auto clientInfo = std::make_shared<ClientInfo>(socketFd, clientId, uniqueCount, true, tenantId, false, "", "",
                                                    compatibilityVersion);
     return tbbClientTable_.emplace(clientId, std::move(clientInfo))
@@ -110,7 +112,7 @@ Status ClientManager::AddClient(const ClientKey &clientId, bool shmEnabled, int 
         RETURN_IF_NOT_OK(GetLockId(auxiliary, lockId));
     }
     Status status;
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     bool uniqueCount = true;
     auto clientInfo = std::make_shared<ClientInfo>(socketFd, clientId, uniqueCount, shmEnabled, tenantId,
                                                    enableCrossNode, podName, std::move(deviceId), compatibilityVersion,
@@ -148,7 +150,7 @@ Status ClientManager::AddClient(const ClientKey &clientId, bool shmEnabled, int 
 void ClientManager::RemoveClient(const ClientKey &clientId)
 {
     LOG(INFO) << "Remove client: " << clientId;
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::accessor accessor;
     if (!tbbClientTable_.find(accessor, clientId)) {
         LOG(WARNING) << "Client can not find, so we will not remove client info, clientId:" << clientId;
@@ -175,7 +177,7 @@ void ClientManager::RemoveClient(const ClientKey &clientId)
                               accessor->second->EnableCrossNode());
     (void)tbbClientTable_.erase(accessor);
     {
-        std::lock_guard<std::shared_timed_mutex> lck(clientId2WorkerFdsMapMutex_);
+        std::lock_guard<SharedMutex> lck(clientId2WorkerFdsMapMutex_);
         clientId2WorkerFdsMap_.erase(clientId);
     }
 }
@@ -216,7 +218,7 @@ Status ClientManager::RegisterLostHandler(const ClientKey &clientId, std::functi
 
 Status ClientManager::UpdateLastHeartbeat(const ClientKey &clientId, bool removable)
 {
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::accessor accessor;
     if (!tbbClientTable_.find(accessor, clientId) || accessor->second.get() == nullptr) {
         return { K_RUNTIME_ERROR, FormatString("Can not find the client %s", clientId) };
@@ -236,7 +238,7 @@ Status ClientManager::UpdateLastHeartbeat(const ClientKey &clientId, bool remova
 
 Status ClientManager::GetClientSocketFd(const ClientKey &clientId, int &socketFd) const
 {
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::const_accessor accessor;
     CHECK_FAIL_RETURN_STATUS(tbbClientTable_.find(accessor, clientId), StatusCode::K_RUNTIME_ERROR,
                              FormatString("The client ID (%s) does not exist.", clientId));
@@ -247,7 +249,7 @@ Status ClientManager::GetClientSocketFd(const ClientKey &clientId, int &socketFd
 Status ClientManager::AddShmUnit(const ClientKey &clientId, const std::shared_ptr<ShmUnit> &shmUnit)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(shmUnit);
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::accessor accessor;
     CHECK_FAIL_RETURN_STATUS(tbbClientTable_.find(accessor, clientId), StatusCode::K_RUNTIME_ERROR,
                              FormatString("The client id (%s) does not exist.", clientId));
@@ -258,7 +260,7 @@ Status ClientManager::AddShmUnit(const ClientKey &clientId, const std::shared_pt
 Status ClientManager::RemoveShmUnit(const ClientKey &clientId, const std::shared_ptr<ShmUnit> &shmUnit)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(shmUnit);
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::accessor accessor;
     CHECK_FAIL_RETURN_STATUS(tbbClientTable_.find(accessor, clientId), StatusCode::K_RUNTIME_ERROR,
                              FormatString("The client id (%s) does not exist.", clientId));
@@ -269,7 +271,7 @@ Status ClientManager::RemoveShmUnit(const ClientKey &clientId, const std::shared
 Status ClientManager::RemoveShmUnit(const std::shared_ptr<ShmUnit> &shmUnit)
 {
     RETURN_RUNTIME_ERROR_IF_NULL(shmUnit);
-    std::lock_guard<std::shared_timed_mutex> lck(mutex_);
+    std::lock_guard<SharedMutex> lck(mutex_);
     for (const auto &kv : tbbClientTable_) {
         if (kv.second->Contains(shmUnit->id)) {
             CHECK_FAIL_RETURN_STATUS(kv.second->RemoveShmUnit(shmUnit), StatusCode::K_RUNTIME_ERROR,
@@ -285,7 +287,7 @@ std::shared_ptr<ClientInfo> ClientManager::GetClientInfo(const ClientKey &client
         auto info = std::make_shared<ClientInfo>(0, ClientKey::Intern(""), false, true, "");
         return info;
     });
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::accessor accessor;
     if (tbbClientTable_.find(accessor, clientId)) {
         return accessor->second;
@@ -295,7 +297,7 @@ std::shared_ptr<ClientInfo> ClientManager::GetClientInfo(const ClientKey &client
 
 bool ClientManager::ClientShmEnabled(const ClientKey &clientId) const
 {
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     TbbClientInfoTable::const_accessor accessor;
     return tbbClientTable_.find(accessor, clientId) && accessor->second != nullptr && accessor->second->ShmEnabled();
 }
@@ -314,7 +316,7 @@ std::string ClientManager::GetAuthTenantIdByClientId(const ClientKey &clientId, 
 
 Status ClientManager::CheckClientId(const ClientKey &clientId) const
 {
-    std::shared_lock<std::shared_timed_mutex> lck(mutex_);
+    std::shared_lock<SharedMutex> lck(mutex_);
     CHECK_FAIL_RETURN_STATUS(tbbClientTable_.count(clientId) > 0, StatusCode::K_RUNTIME_ERROR,
                              FormatString("The client id (%s) does not exist.", clientId));
     return Status::OK();
@@ -333,7 +335,7 @@ uint32_t ClientManager::GetMaxShmLockId() const
 
 Status ClientManager::GetLockId(bool auxiliary, uint32_t &lockId)
 {
-    std::lock_guard<std::mutex> l(lockMutex_);
+    std::lock_guard<bthread::Mutex> l(lockMutex_);
     const auto slot = auxiliary ? freeLockIds_.upper_bound(primaryLockIdLimit_) : freeLockIds_.begin();
     if (slot == freeLockIds_.end() || (!auxiliary && *slot > primaryLockIdLimit_)) {
         RETURN_STATUS(StatusCode::K_RUNTIME_ERROR, auxiliary ? "Auxiliary SHM session number upper to the limit"
@@ -354,7 +356,7 @@ void ClientManager::ReturnLockId(uint32_t lockId)
     if (lockId == 0) {
         return;
     }
-    std::lock_guard<std::mutex> l(lockMutex_);
+    std::lock_guard<bthread::Mutex> l(lockMutex_);
     if (lockId > GetMaxShmLockId()) {
         LOG(WARNING) << "lock id " << lockId << " is invalid, ignore it.";
         return;
@@ -369,7 +371,7 @@ void ClientManager::CheckClientHealth()
     {
         // Notice: The lock needs to be released as soon as possible. Therefore, the LostHandler command is executed
         // separately.
-        std::lock_guard<std::shared_timed_mutex> lck(mutex_);
+        std::lock_guard<SharedMutex> lck(mutex_);
         for (auto iter = tbbClientTable_.begin(); iter != tbbClientTable_.end(); iter++) {
             if (iter->second != nullptr) {
                 if (iter->second->IsClientLost()) {
@@ -390,7 +392,7 @@ void ClientManager::CheckClientHealth()
 
 std::set<int> ClientManager::GetWorkerFdByClientId(const ClientKey &clientId)
 {
-    std::shared_lock<std::shared_timed_mutex> lck(clientId2WorkerFdsMapMutex_);
+    std::shared_lock<SharedMutex> lck(clientId2WorkerFdsMapMutex_);
     auto iter = clientId2WorkerFdsMap_.find(clientId);
     if (iter != clientId2WorkerFdsMap_.end()) {
         return iter->second;
@@ -400,7 +402,7 @@ std::set<int> ClientManager::GetWorkerFdByClientId(const ClientKey &clientId)
 
 void ClientManager::DelClientId2WorkerFdMap(const ClientKey &clientId, const std::vector<int> &fds)
 {
-    std::lock_guard<std::shared_timed_mutex> lck(clientId2WorkerFdsMapMutex_);
+    std::lock_guard<SharedMutex> lck(clientId2WorkerFdsMapMutex_);
     auto iter = clientId2WorkerFdsMap_.find(clientId);
     if (iter != clientId2WorkerFdsMap_.end()) {
         for (auto fd : fds) {
@@ -414,7 +416,7 @@ void ClientManager::DelClientId2WorkerFdMap(const ClientKey &clientId, const std
 
 bool ClientManager::IsAllWorkerFdsReleased(const std::vector<int> &workerFds)
 {
-    std::shared_lock<std::shared_timed_mutex> lck(clientId2WorkerFdsMapMutex_);
+    std::shared_lock<SharedMutex> lck(clientId2WorkerFdsMapMutex_);
     for (auto workerFd : workerFds) {
         for (auto iter : clientId2WorkerFdsMap_) {
             if (iter.second.find(workerFd) != iter.second.end()) {
@@ -427,13 +429,13 @@ bool ClientManager::IsAllWorkerFdsReleased(const std::vector<int> &workerFds)
 
 void ClientManager::SetClientId2WorkerFdMap(const ClientKey &clientId, const std::vector<int> &fds)
 {
-    std::lock_guard<std::shared_timed_mutex> lck(clientId2WorkerFdsMapMutex_);
+    std::lock_guard<SharedMutex> lck(clientId2WorkerFdsMapMutex_);
     clientId2WorkerFdsMap_[clientId].insert(fds.begin(), fds.end());
 }
 
 bool ClientManager::ExistClientsOnSameNode()
 {
-    std::lock_guard<std::shared_timed_mutex> lck(mutex_);
+    std::lock_guard<SharedMutex> lck(mutex_);
     for (auto iter = tbbClientTable_.begin(); iter != tbbClientTable_.end(); iter++) {
         if (iter->second != nullptr) {
             // shmEnabled clients use the UDS heartbeat

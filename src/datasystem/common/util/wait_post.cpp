@@ -25,35 +25,68 @@
 #include <cstdint>
 
 namespace datasystem {
+namespace {
+// bthread timed waits use wall-clock deadlines, so the budget is kept on steady_clock and re-checked
+// after every wake. Each slice deadline is taken at slice start: a backward wall-clock step can
+// stretch the in-flight slice, but never the rest of the budget.
+constexpr int64_t US_PER_MS = 1000;
+constexpr int64_t MAX_WAIT_SLICE_US = 100 * US_PER_MS;
+
+}  // namespace
+
+bool WaitPost::TimedWait(std::unique_lock<bthread::Mutex> &lock, uint64_t timeoutMs)
+{
+    // Clamp to the steady clock range: an overflowed (past) deadline would turn a very long wait
+    // into an immediate timeout.
+    const auto now = std::chrono::steady_clock::now();
+    const auto roomMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::time_point::max() - now)
+                            .count();
+    const auto clampedMs = std::min(timeoutMs, static_cast<uint64_t>(roomMs));
+    const auto deadline = now + std::chrono::milliseconds(clampedMs);
+    while (val_ == 0) {
+        const auto remaining = deadline - std::chrono::steady_clock::now();
+        if (remaining <= std::chrono::steady_clock::duration::zero()) {
+            return false;
+        }
+        const auto remainingUs = std::chrono::duration_cast<std::chrono::microseconds>(remaining).count();
+        const auto sliceUs = std::max<int64_t>(1, std::min<int64_t>(remainingUs, MAX_WAIT_SLICE_US));
+        (void)cv_.wait_for(lock, static_cast<long>(sliceUs));
+    }
+    return true;
+}
+
 WaitPost::WaitPost() : val_(0)
 {
 }
 
 void WaitPost::Wait()
 {
-    std::unique_lock<std::mutex> lock(mux_);
-    cv_.wait(lock, [this]() { return val_ != 0; });
+    std::unique_lock<bthread::Mutex> lock(mux_);
+    while (val_ == 0) {
+        cv_.wait(lock);
+    }
 }
 
 void WaitPost::WaitAndClear()
 {
-    std::unique_lock<std::mutex> lock(mux_);
-    cv_.wait(lock, [this]() { return val_ != 0; });
+    std::unique_lock<bthread::Mutex> lock(mux_);
+    while (val_ == 0) {
+        cv_.wait(lock);
+    }
     val_ = 0;
 }
 
 bool WaitPost::WaitFor(uint64_t timeoutMs)
 {
-    std::unique_lock<std::mutex> lock(mux_);
-    timeoutMs = std::min<uint64_t>(timeoutMs, INT64_MAX);
-    return cv_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() { return val_ != 0; });
+    std::unique_lock<bthread::Mutex> lock(mux_);
+    return TimedWait(lock, timeoutMs);
 }
 
 bool WaitPost::WaitForAndClear(uint64_t timeoutMs)
 {
-    std::unique_lock<std::mutex> lock(mux_);
-    timeoutMs = std::min<uint64_t>(timeoutMs, INT64_MAX);
-    bool ret = cv_.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() { return val_ != 0; });
+    std::unique_lock<bthread::Mutex> lock(mux_);
+    const bool ret = TimedWait(lock, timeoutMs);
     if (val_ != 0) {
         val_ = 0;
     }
@@ -62,7 +95,7 @@ bool WaitPost::WaitForAndClear(uint64_t timeoutMs)
 
 void WaitPost::Set()
 {
-    std::unique_lock<std::mutex> lock(mux_);
+    std::unique_lock<bthread::Mutex> lock(mux_);
     val_ = 1;
     status_ = Status::OK();
     cv_.notify_all();
@@ -70,7 +103,7 @@ void WaitPost::Set()
 
 void WaitPost::Clear()
 {
-    std::unique_lock<std::mutex> lock(mux_);
+    std::unique_lock<bthread::Mutex> lock(mux_);
     val_ = 0;
     status_ = Status::OK();
 }
@@ -92,7 +125,7 @@ void Barrier::Wait()
 
 void WaitPost::SetWithStatus(const Status &status)
 {
-    std::unique_lock<std::mutex> lock(mux_);
+    std::unique_lock<bthread::Mutex> lock(mux_);
     val_ = 1;
     status_ = status;
     cv_.notify_all();
@@ -100,8 +133,10 @@ void WaitPost::SetWithStatus(const Status &status)
 
 Status WaitPost::WaitAndGetStatus()
 {
-    std::unique_lock<std::mutex> lock(mux_);
-    cv_.wait(lock, [this]() { return val_ != 0; });
+    std::unique_lock<bthread::Mutex> lock(mux_);
+    while (val_ == 0) {
+        cv_.wait(lock);
+    }
     return status_;
 }
 }  // namespace datasystem

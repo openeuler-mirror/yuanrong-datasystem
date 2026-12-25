@@ -229,6 +229,16 @@ ds_cc_test(
 )
 
 ds_cc_test(
+    name = "wait_post_test",
+    srcs = ["wait_post_test.cpp"],
+    deps = [
+        "//src/datasystem/common/util:wait_post",
+        "//tests/ut:bthread_test_helper",
+        "//tests/ut:ut_common",
+    ],
+)
+
+ds_cc_test(
     name = "safe_object_test",
     srcs = ["safe_object_test.cpp"],
     deps = [
@@ -385,6 +395,7 @@ test_suite(
         "uri_test",
         "uuid_test",
         "validator_test",
+        "wait_post_test",
         "dyn_bitmap_test",
     ],
 )
