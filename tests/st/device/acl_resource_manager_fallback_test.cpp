@@ -26,6 +26,7 @@
 
 #include "common.h"
 #include "datasystem/common/device/ascend/acl_resource_manager.h"
+#include "datasystem/common/util/raii.h"
 #include "mock/ascend_device_manager_mock.cpp"
 
 namespace datasystem {
@@ -116,14 +117,18 @@ DeviceBatchCopyHelper BuildD2HHelper(const std::vector<std::string> &payloads, D
 
 class ScopedEnv {
 public:
-    ScopedEnv(std::string name, std::string value) : name_(std::move(name))
+    explicit ScopedEnv(std::string name, const char *value = nullptr) : name_(std::move(name))
     {
         auto oldValue = std::getenv(name_.c_str());
         if (oldValue != nullptr) {
             hadOldValue_ = true;
             oldValue_ = oldValue;
         }
-        (void)setenv(name_.c_str(), value.c_str(), 1);
+        if (value == nullptr) {
+            (void)unsetenv(name_.c_str());
+        } else {
+            (void)setenv(name_.c_str(), value, 1);
+        }
     }
 
     ~ScopedEnv()
@@ -285,6 +290,34 @@ private:
     std::vector<MemcpyKind> copyKinds_;
 };
 
+class ThreadBoundAclDeviceManager : public InstrumentedAclDeviceManager {
+public:
+    Status GetDeviceIdx(int32_t &deviceIdx) override
+    {
+        CHECK_FAIL_RETURN_STATUS(currentDevice_ >= 0, K_INVALID, "No device context");
+        deviceIdx = currentDevice_;
+        return Status::OK();
+    }
+
+    Status SetDevice(int32_t deviceId) override
+    {
+        RETURN_IF_NOT_OK(InstrumentedAclDeviceManager::SetDevice(deviceId));
+        currentDevice_ = deviceId;
+        return Status::OK();
+    }
+
+    Status MemcpyBatch(void **dsts, size_t *destMax, void **srcs, size_t *sizes, size_t numBatches, MemcpyKind kind,
+                       uint32_t deviceIdx, size_t *failIndex) override
+    {
+        CHECK_FAIL_RETURN_STATUS(currentDevice_ == static_cast<int32_t>(deviceIdx), K_INVALID, "Wrong device context");
+        return InstrumentedAclDeviceManager::MemcpyBatch(dsts, destMax, srcs, sizes, numBatches, kind, deviceIdx,
+                                                         failIndex);
+    }
+
+private:
+    inline static thread_local int32_t currentDevice_ = -1;
+};
+
 ParallelH2DConfig BuildParallelConfig(size_t workerNum, size_t maxPendingTaskNum, size_t maxInflightBatchNum)
 {
     ParallelH2DConfig config;
@@ -319,28 +352,129 @@ class AclParallelMemcpyIntegrationTest : public CommonTest {};
 
 TEST_F(AclResourceManagerFallbackTest, MixedDirectAndHugeFftsKeepsHostPool)
 {
-    constexpr uint64_t hostSize = 1024;
+    ScopedEnv d2h("DS_D2H_MEMCPY_POLICY", "ffts");
+    ScopedEnv h2d("DS_H2D_MEMCPY_POLICY", "direct");
+    ScopedEnv hostSize("DS_HOST_ACL_SIZE", "1024");
     TestAclResourceManager resourceMgr;
-    resourceMgr.Configure(hostSize, 1024, MemcopyPolicy::FFTS, MemcopyPolicy::DIRECT);
 
-    resourceMgr.SetPolicyByHugeTlb(true);
-
-    ASSERT_EQ(resourceMgr.GetD2HPolicy(), MemcopyPolicy::HUGE_FFTS);
-    ASSERT_EQ(resourceMgr.GetH2DPolicy(), MemcopyPolicy::DIRECT);
-    ASSERT_EQ(resourceMgr.GetHostMemSize(), hostSize);
+    ASSERT_EQ(resourceMgr.GetD2HPolicy(true), MemcopyPolicy::HUGE_FFTS);
+    ASSERT_EQ(resourceMgr.GetH2DPolicy(true), MemcopyPolicy::DIRECT);
+    ASSERT_EQ(resourceMgr.GetHostMemSize(), 1024U);
 }
 
 TEST_F(AclResourceManagerFallbackTest, HugeFftsForBothDirectionsSkipsHostPool)
 {
+    ScopedEnv d2h("DS_D2H_MEMCPY_POLICY", "ffts");
+    ScopedEnv h2d("DS_H2D_MEMCPY_POLICY", "huge_ffts");
     TestAclResourceManager resourceMgr;
-    resourceMgr.Configure(1024, 1024, MemcopyPolicy::FFTS, MemcopyPolicy::FFTS);
 
-    resourceMgr.SetPolicyByHugeTlb(true);
-
-    ASSERT_EQ(resourceMgr.GetD2HPolicy(), MemcopyPolicy::HUGE_FFTS);
-    ASSERT_EQ(resourceMgr.GetH2DPolicy(), MemcopyPolicy::HUGE_FFTS);
+    ASSERT_EQ(resourceMgr.GetD2HPolicy(true), MemcopyPolicy::HUGE_FFTS);
+    ASSERT_EQ(resourceMgr.GetH2DPolicy(true), MemcopyPolicy::HUGE_FFTS);
     ASSERT_EQ(resourceMgr.GetHostMemSize(), 0);
     DS_ASSERT_OK(resourceMgr.ValidateConfig());
+}
+
+TEST_F(AclParallelMemcpyIntegrationTest, OrdinaryPagesAlwaysUseDirectWithoutChangingHugePagePolicy)
+{
+    ScopedEnv d2h("DS_D2H_MEMCPY_POLICY", "huge_ffts");
+    ScopedEnv h2d("DS_H2D_MEMCPY_POLICY", "ffts");
+    InstrumentedAclDeviceManager deviceManager;
+    Raii clearStubs([] { testing::StubMgr::Instance().Clear(); });
+    BINEXPECT_CALL(&AclDeviceManager::Instance, ()).WillRepeatedly(Return(&deviceManager));
+    AclResourceManager resourceMgr;
+    ASSERT_EQ(resourceMgr.GetH2DPolicy(false), MemcopyPolicy::DIRECT);
+    ASSERT_EQ(resourceMgr.GetD2HPolicy(false), MemcopyPolicy::DIRECT);
+
+    uint64_t host[] = { 1, 3 * sizeof(uint64_t), 4 * sizeof(uint64_t), 42 };
+    uint64_t device = 0;
+    Buffer buffer;
+    BINEXPECT_CALL(&Buffer::MutableData, ()).WillRepeatedly(Return(static_cast<void *>(host)));
+    BINEXPECT_CALL(&Buffer::GetSize, ()).WillRepeatedly(Return(sizeof(host)));
+    std::vector<Buffer *> buffers{ &buffer };
+    std::vector<DeviceBlobList> lists{ DeviceBlobList{ { Blob{ &device, sizeof(device) } }, 0 } };
+    std::vector<const DeviceBlobList *> refs{ &lists.front() };
+
+    DS_ASSERT_OK(resourceMgr.MemcpyBatchH2D(lists, buffers, false));
+    ASSERT_EQ(device, 42U);
+    device++;
+    DS_ASSERT_OK(resourceMgr.MemcpyBatchD2H(lists, buffers, false));
+    ASSERT_EQ(host[3], 43U);
+    host[3]++;
+    DS_ASSERT_OK(resourceMgr.MemcpyBatchH2D(refs, buffers, false));
+    ASSERT_EQ(device, 44U);
+    device++;
+    DS_ASSERT_OK(resourceMgr.MemcpyBatchD2H(refs, buffers, false));
+    ASSERT_EQ(host[3], 45U);
+    ASSERT_EQ(deviceManager.GetCallCount(), 4U);
+    ASSERT_EQ(resourceMgr.GetH2DPolicy(true), MemcopyPolicy::HUGE_FFTS);
+    ASSERT_EQ(resourceMgr.GetD2HPolicy(true), MemcopyPolicy::HUGE_FFTS);
+}
+
+TEST_F(AclParallelMemcpyIntegrationTest, SerialDirectBindsEachCallingThreadBeforeCopy)
+{
+    constexpr int32_t deviceId = 2;
+    ThreadBoundAclDeviceManager deviceManager;
+    Raii clearStubs([] { testing::StubMgr::Instance().Clear(); });
+    BINEXPECT_CALL(&AclDeviceManager::Instance, ()).WillRepeatedly(Return(&deviceManager));
+    AclResourceManager resourceMgr;
+    uint64_t host = 42;
+    uint64_t device = 0;
+    Buffer buffer;
+    BINEXPECT_CALL(&Buffer::MutableData, ()).WillRepeatedly(Return(static_cast<void *>(&host)));
+    BINEXPECT_CALL(&Buffer::GetSize, ()).WillRepeatedly(Return(sizeof(host)));
+    std::vector<Buffer *> buffers{ &buffer };
+    DeviceBlobList list{ { Blob{ &device, sizeof(device) } }, deviceId };
+    std::vector<const DeviceBlobList *> refs{ &list };
+    auto read = [&] { return resourceMgr.MemcpyBatchH2D(refs, buffers, false, HostBufferLayout::CONTIGUOUS); };
+    auto write = [&] { return resourceMgr.MemcpyBatchD2H(refs, buffers, false, HostBufferLayout::CONTIGUOUS); };
+
+    std::thread([&] {
+        DS_ASSERT_OK(read());
+        DS_ASSERT_OK(read());
+    }).join();
+    ASSERT_EQ(device, 42U);
+    device++;
+    std::thread([&] { DS_ASSERT_OK(write()); }).join();
+    ASSERT_EQ(host, 43U);
+    ASSERT_TRUE(deviceManager.AllTasksSetDevice(deviceId, 2));
+    deviceManager.SetDeviceFailure(true);
+    std::thread([&] { ASSERT_EQ(write().GetCode(), K_RUNTIME_ERROR); }).join();
+    ASSERT_EQ(deviceManager.GetCallCount(), 3U);
+}
+
+TEST_F(AclResourceManagerFallbackTest, ContiguousRefsSelectPolicyPerRequestInBothDirections)
+{
+    ScopedEnv h2d("DS_H2D_MEMCPY_POLICY");
+    ScopedEnv d2h("DS_D2H_MEMCPY_POLICY");
+    AclResourceManager resourceMgr;
+    uint64_t host[2] = {};
+    uint64_t device[2] = {};
+    Buffer buffer;
+    BINEXPECT_CALL(&Buffer::MutableData, ()).WillRepeatedly(Return(static_cast<void *>(host)));
+    BINEXPECT_CALL(&Buffer::GetSize, ()).WillRepeatedly(Return(sizeof(host)));
+    std::vector<Buffer *> buffers{ &buffer };
+    DeviceBlobList list{ { Blob{ &device[0], sizeof(device[0]) }, Blob{ &device[1], sizeof(device[1]) } }, 0 };
+    std::vector<const DeviceBlobList *> refs{ &list };
+    std::vector<MemcopyPolicy> reads;
+    std::vector<MemcopyPolicy> writes;
+    Raii clearStubs([] { testing::StubMgr::Instance().Clear(); });
+    BINEXPECT_CALL(&AclMemCopyPool::MemcpyBatchH2D, (_, _, _))
+        .WillRepeatedly([&](uint32_t, DeviceBatchCopyHelper &, MemcopyPolicy policy) {
+            reads.push_back(policy);
+            return Status::OK();
+        });
+    BINEXPECT_CALL(&AclMemCopyPool::MemcpyBatchD2H, (_, _, _))
+        .WillRepeatedly([&](uint32_t, DeviceBatchCopyHelper &, MemcopyPolicy policy) {
+            writes.push_back(policy);
+            return Status::OK();
+        });
+    for (bool huge : { false, true, false }) {
+        DS_ASSERT_OK(resourceMgr.MemcpyBatchH2D(refs, buffers, huge, HostBufferLayout::CONTIGUOUS));
+        DS_ASSERT_OK(resourceMgr.MemcpyBatchD2H(refs, buffers, huge, HostBufferLayout::CONTIGUOUS));
+    }
+    const std::vector<MemcopyPolicy> expected{ MemcopyPolicy::DIRECT, MemcopyPolicy::HUGE_FFTS, MemcopyPolicy::DIRECT };
+    EXPECT_EQ(reads, expected);
+    EXPECT_EQ(writes, expected);
 }
 
 TEST_F(AclResourceManagerFallbackTest, RejectZeroHostPoolWhenFftsUsesHostStaging)
@@ -544,6 +678,7 @@ TEST_F(AclParallelMemcpyIntegrationTest, SmallParallelDirectRequestFallsBackToDi
     ScopedEnv minBytes("DS_H2D_PARALLEL_MIN_BYTES", "0");
     ScopedEnv inflightBatchNum("DS_H2D_PARALLEL_MAX_INFLIGHT_BATCH_NUM", "2");
     InstrumentedAclDeviceManager deviceManager;
+    DS_ASSERT_OK(deviceManager.SetDeviceIdx(deviceId));
     BINEXPECT_CALL(&AclDeviceManager::Instance, ()).WillRepeatedly(Return(&deviceManager));
 
     TestAclResourceManager resourceMgr;
@@ -875,6 +1010,7 @@ TEST_F(AclParallelMemcpyIntegrationTest, ParallelDirectFallsBackWhenTasksCannotC
     ScopedEnv minBytes("DS_H2D_PARALLEL_MIN_BYTES", "0");
     ScopedEnv inflightBatchNum("DS_H2D_PARALLEL_MAX_INFLIGHT_BATCH_NUM", "5");
     InstrumentedAclDeviceManager deviceManager;
+    DS_ASSERT_OK(deviceManager.SetDeviceIdx(0));
     BINEXPECT_CALL(&AclDeviceManager::Instance, ()).WillRepeatedly(Return(&deviceManager));
 
     TestAclResourceManager resourceMgr;
@@ -888,7 +1024,7 @@ TEST_F(AclParallelMemcpyIntegrationTest, ParallelDirectFallsBackWhenTasksCannotC
     AssertPayloadsCopied(payloads, destBuffers);
     ASSERT_EQ(deviceManager.GetCallCount(), 1);
     ASSERT_TRUE(deviceManager.WasCalledFrom(callerThreadId));
-    ASSERT_TRUE(deviceManager.AllTasksSetDevice(deviceId, 0));
+    ASSERT_TRUE(deviceManager.AllTasksSetDevice(deviceId, 1));
 }
 
 TEST_F(AclResourceManagerFallbackTest, ParallelExecutorRunsBatchesConcurrently)

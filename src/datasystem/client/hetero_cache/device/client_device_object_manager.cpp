@@ -297,17 +297,12 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<Dev
                                                            bool enableHugeTlb)
 {
     RETURN_IF_NOT_OK(CheckDeviceRuntimeAvailable("MemCopyBetweenDevAndHost"));
-    resourceMgr_->SetPolicyByHugeTlb(enableHugeTlb);
-
-    INJECT_POINT("NO_USE_FFTS", [this]() {
-        resourceMgr_->SetPolicyDirect();
-        return Status::OK();
-    });
+    INJECT_POINT_NO_RETURN("NO_USE_FFTS", [&enableHugeTlb] { enableHugeTlb = false; });
     // caller makes sure that the copyKind is HOST_TO_DEVICE or DEVICE_TO_HOST
     if (copyKind == MemcpyKind::HOST_TO_DEVICE) {
-        return resourceMgr_->MemcpyBatchH2D(devBlobList, bufferList);
+        return resourceMgr_->MemcpyBatchH2D(devBlobList, bufferList, enableHugeTlb);
     } else {
-        return resourceMgr_->MemcpyBatchD2H(devBlobList, bufferList);
+        return resourceMgr_->MemcpyBatchD2H(devBlobList, bufferList, enableHugeTlb);
     }
 }
 
@@ -315,12 +310,7 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<H2D
                                                            bool enableHugeTlb, HostBufferLayout layout)
 {
     RETURN_IF_NOT_OK(CheckDeviceRuntimeAvailable("MemCopyBetweenDevAndHost"));
-    resourceMgr_->SetPolicyByHugeTlb(enableHugeTlb);
-
-    INJECT_POINT("NO_USE_FFTS", [this]() {
-        resourceMgr_->SetPolicyDirect();
-        return Status::OK();
-    });
+    INJECT_POINT_NO_RETURN("NO_USE_FFTS", [&enableHugeTlb] { enableHugeTlb = false; });
     // Adapt non-owning views into pointer/reference arrays. These contain only pointers; no DeviceBlobList or
     // Blob is copied. The resource manager resolves deviceIdx from the first referenced DeviceBlobList.
     std::vector<const DeviceBlobList *> deviceBlobRefs;
@@ -331,19 +321,14 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<H2D
         deviceBlobRefs.emplace_back(view.deviceBlobs);
         hostBuffers.emplace_back(view.hostBuffer);
     }
-    return resourceMgr_->MemcpyBatchH2D(deviceBlobRefs, hostBuffers, layout);
+    return resourceMgr_->MemcpyBatchH2D(deviceBlobRefs, hostBuffers, enableHugeTlb, layout);
 }
 
 Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<D2HObjectView> &objects,
                                                            bool enableHugeTlb, HostBufferLayout layout)
 {
     RETURN_IF_NOT_OK(CheckDeviceRuntimeAvailable("MemCopyBetweenDevAndHost"));
-    resourceMgr_->SetPolicyByHugeTlb(enableHugeTlb);
-
-    INJECT_POINT("NO_USE_FFTS", [this]() {
-        resourceMgr_->SetPolicyDirect();
-        return Status::OK();
-    });
+    INJECT_POINT_NO_RETURN("NO_USE_FFTS", [&enableHugeTlb] { enableHugeTlb = false; });
     // Adapt non-owning D2H views into pointer/reference arrays (pointers only; no DeviceBlobList/Blob copy).
     std::vector<const DeviceBlobList *> deviceBlobRefs;
     std::vector<Buffer *> hostBuffers;
@@ -353,7 +338,7 @@ Status ClientDeviceObjectManager::MemCopyBetweenDevAndHost(const std::vector<D2H
         deviceBlobRefs.emplace_back(view.deviceBlobs);
         hostBuffers.emplace_back(view.hostBuffer);
     }
-    return resourceMgr_->MemcpyBatchD2H(deviceBlobRefs, hostBuffers, layout);
+    return resourceMgr_->MemcpyBatchD2H(deviceBlobRefs, hostBuffers, enableHugeTlb, layout);
 }
 
 void ClientDeviceObjectManager::SetThreadInterruptFlag2True()

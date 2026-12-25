@@ -20,15 +20,15 @@ DEVICE_COMMON_DEPS = [
 
 ds_cc_test(
     name = "acl_resource_manager_fallback_test",
-    srcs = [
-        "acl_resource_manager_fallback_test.cpp",
-        "mock/ascend_device_manager_mock.cpp",
-    ],
+    srcs = ["acl_resource_manager_fallback_test.cpp"],
     copts = MOCK_COPTS,
     tags = ["manual"],
     deps = DEVICE_COMMON_DEPS + [
+        ":dev_test_helper",
         "//src/datasystem/common/device/ascend:acl_resource_manager",
+        "//src/datasystem/common/util:raii",
         "//tests/common/binmock",
+        "//tests/st:st_worker_link_providers",
     ],
 )
 

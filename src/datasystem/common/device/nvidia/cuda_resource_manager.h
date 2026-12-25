@@ -39,15 +39,16 @@ public:
     CudaResourceManager();
     ~CudaResourceManager() override;
 
-    Status MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &bufferList) override;
-    Status MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &bufferList) override;
+    Status MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList,
+                          std::vector<Buffer *> &bufferList, bool enableHugeTlb) override;
+    Status MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList,
+                          std::vector<Buffer *> &bufferList, bool enableHugeTlb) override;
     Status MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                          const std::vector<Buffer *> &bufferList,
+                          const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
                           HostBufferLayout layout = HostBufferLayout::COMPOSED) override;
     Status MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                          const std::vector<Buffer *> &bufferList,
+                          const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
                           HostBufferLayout layout = HostBufferLayout::COMPOSED) override;
-    void SetPolicyByHugeTlb(bool enableHugeTlb) override;
 
 private:
     static constexpr size_t MAX_SESSIONS_PER_DEVICE = 4;

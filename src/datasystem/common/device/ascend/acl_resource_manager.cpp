@@ -61,6 +61,17 @@ std::optional<uint64_t> CalcShmUnitPoolBytes(const std::vector<ShmUnit> &pool)
 }
 AclResourceManager::AclResourceManager()
 {
+    // These policies apply only to HugeTLB buffers. GetH2DPolicy(false) and GetD2HPolicy(false) always
+    // select DIRECT without changing the configuration shared by concurrent requests.
+    if (policyH2D == MemcopyPolicy::FFTS) {
+        policyH2D = MemcopyPolicy::HUGE_FFTS;
+    }
+    if (policyD2H == MemcopyPolicy::FFTS) {
+        policyD2H = MemcopyPolicy::HUGE_FFTS;
+    }
+    if (SkipsHostStaging()) {
+        hostMemSize = 0;
+    }
     parallelH2DConfigStatus_ = parallelH2DConfig_.LoadFromEnv();
     LOG_IF_ERROR(parallelH2DConfigStatus_, "Load parallel H2D config failed");
     parallelD2HConfigStatus_ = parallelD2HConfig_.LoadFromEnv();
@@ -69,19 +80,19 @@ AclResourceManager::AclResourceManager()
     LOG_IF_ERROR(parallelFftsH2DConfigStatus_, "Load parallel FFTS H2D config failed");
     parallelFftsD2HConfigStatus_ = parallelFftsD2HConfig_.LoadFromEnv();
     LOG_IF_ERROR(parallelFftsD2HConfigStatus_, "Load parallel FFTS D2H config failed");
-    if (policyH2D == MemcopyPolicy::DIRECT && parallelH2DConfigStatus_.IsOk() && parallelH2DConfig_.workerNum > 1) {
+    if (parallelH2DConfigStatus_.IsOk() && parallelH2DConfig_.workerNum > 1) {
         LOG(INFO) << parallelH2DConfig_.ToString();
     }
-    if (policyD2H == MemcopyPolicy::DIRECT && parallelD2HConfigStatus_.IsOk() && parallelD2HConfig_.workerNum > 1) {
+    if (parallelD2HConfigStatus_.IsOk() && parallelD2HConfig_.workerNum > 1) {
         LOG(INFO) << parallelD2HConfig_.ToString();
     }
-    if ((policyH2D == MemcopyPolicy::FFTS || policyH2D == MemcopyPolicy::HUGE_FFTS)
-        && parallelFftsH2DConfigStatus_.IsOk() && parallelFftsH2DConfig_.workerNum > 1) {
-        LOG(INFO) << parallelFftsH2DConfig_.ToString();
+    if (policyH2D == MemcopyPolicy::HUGE_FFTS && parallelFftsH2DConfigStatus_.IsOk()
+        && parallelFftsH2DConfig_.workerNum > 1) {
+        LOG(INFO) << "HugeTLB only: " << parallelFftsH2DConfig_.ToString();
     }
-    if ((policyD2H == MemcopyPolicy::FFTS || policyD2H == MemcopyPolicy::HUGE_FFTS)
-        && parallelFftsD2HConfigStatus_.IsOk() && parallelFftsD2HConfig_.workerNum > 1) {
-        LOG(INFO) << parallelFftsD2HConfig_.ToString();
+    if (policyD2H == MemcopyPolicy::HUGE_FFTS && parallelFftsD2HConfigStatus_.IsOk()
+        && parallelFftsD2HConfig_.workerNum > 1) {
+        LOG(INFO) << "HugeTLB only: " << parallelFftsD2HConfig_.ToString();
     }
     deviceResources_.reserve(MAX_DEVICE_COUNT);
     for (size_t deviceId = 0; deviceId < MAX_DEVICE_COUNT; deviceId++) {
@@ -92,27 +103,28 @@ AclResourceManager::AclResourceManager()
 }
 
 Status AclResourceManager::MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList,
-                                          std::vector<Buffer *> &bufferList)
+                                          std::vector<Buffer *> &bufferList, bool enableHugeTlb)
 {
     DeviceBatchCopyHelper helper;
     RETURN_IF_NOT_OK(helper.Prepare(devBlobList, bufferList, MemcpyKind::DEVICE_TO_HOST));
     // Prepare before get deviceId in case that deviBlobList maybe empty
     auto deviceId = devBlobList[0].deviceIdx;
     helper.PrintGetPerfInfo(helper);
-    return swapOutPool_->MemcpyBatchD2H(deviceId, helper, policyD2H);
+    return swapOutPool_->MemcpyBatchD2H(deviceId, helper, GetD2HPolicy(enableHugeTlb));
 }
 Status AclResourceManager::MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList,
-                                          std::vector<Buffer *> &bufferList)
+                                          std::vector<Buffer *> &bufferList, bool enableHugeTlb)
 {
     DeviceBatchCopyHelper helper;
     RETURN_IF_NOT_OK(helper.Prepare(devBlobList, bufferList, MemcpyKind::HOST_TO_DEVICE));
     auto deviceId = devBlobList[0].deviceIdx;
     helper.PrintGetPerfInfo(helper);
-    return swapInPool_->MemcpyBatchH2D(deviceId, helper, policyH2D);
+    return swapInPool_->MemcpyBatchH2D(deviceId, helper, GetH2DPolicy(enableHugeTlb));
 }
 
 Status AclResourceManager::MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                          const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
+                                          const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
+                                          HostBufferLayout layout)
 {
     DeviceBatchCopyHelper helper;
     PerfPoint preparePoint(PerfKey::CLIENT_H2D_HELPER_PREPARE);
@@ -120,11 +132,12 @@ Status AclResourceManager::MemcpyBatchH2D(const std::vector<const DeviceBlobList
     preparePoint.Record();
     auto deviceId = deviceBlobRefs[0]->deviceIdx;
     helper.PrintGetPerfInfo(helper);
-    return swapInPool_->MemcpyBatchH2D(deviceId, helper, policyH2D);
+    return swapInPool_->MemcpyBatchH2D(deviceId, helper, GetH2DPolicy(enableHugeTlb));
 }
 
 Status AclResourceManager::MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                          const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
+                                          const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
+                                          HostBufferLayout layout)
 {
     DeviceBatchCopyHelper helper;
     PerfPoint preparePoint(PerfKey::CLIENT_D2H_HELPER_PREPARE);
@@ -132,7 +145,7 @@ Status AclResourceManager::MemcpyBatchD2H(const std::vector<const DeviceBlobList
     preparePoint.Record();
     auto deviceId = deviceBlobRefs[0]->deviceIdx;
     helper.PrintGetPerfInfo(helper);
-    return swapOutPool_->MemcpyBatchD2H(deviceId, helper, policyD2H);
+    return swapOutPool_->MemcpyBatchD2H(deviceId, helper, GetD2HPolicy(enableHugeTlb));
 }
 
 Status AclResourceManager::CreateAclRtStream(uint32_t deviceId, aclrtStream &stream, bool subscribeReport)
@@ -549,11 +562,9 @@ bool AclMemCopyPool::ShouldFallbackToDirectForH2D(const DeviceBatchCopyHelper &h
         return false;
     }
 
-    const auto d2hPolicy = resourceMgr_->GetD2HPolicy();
-    const auto h2dPolicy = resourceMgr_->GetH2DPolicy();
     const auto hostMemSize = resourceMgr_->GetHostMemSize();
     const auto deviceMemSize = resourceMgr_->GetDeviceMemSize();
-    const bool skipHostPinMemcpy = d2hPolicy == h2dPolicy && d2hPolicy == MemcopyPolicy::HUGE_FFTS;
+    const bool skipHostPinMemcpy = resourceMgr_->SkipsHostStaging();
 
     uint64_t totalObjectSize = 0;
     for (const auto &meta : helper.bufferMetas) {
@@ -774,6 +785,11 @@ Status AclMemCopyPool::MemcpyBatchDirect(uint32_t deviceId, DeviceBatchCopyHelpe
         RETURN_IF_NOT_OK(GetOrCreateParallelDirectExecutor(deviceId, kind, executor));
         return executor->MemcpyBatch(helper);
     }
+    int32_t currentDevice = -1;
+    if (devInterImpl_->GetDeviceIdx(currentDevice).IsError() || currentDevice != static_cast<int32_t>(deviceId)) {
+        RETURN_IF_NOT_OK_PRINT_ERROR_MSG(devInterImpl_->SetDevice(deviceId),
+                                         FormatString("Failed to bind device %u for serial DIRECT copy", deviceId));
+    }
     PerfPoint directPoint(kind == MemcpyKind::DEVICE_TO_HOST ? PerfKey::TOTAL_D2H_BATCH_MEMCPY
                                                              : PerfKey::TOTAL_H2D_BATCH_MEMCPY);
     return AclMemcpyBatch(deviceId, helper, kind);
@@ -911,8 +927,7 @@ FftsPipelineCopierBase::FftsPipelineCopierBase(int32_t deviceId, AclResourceMana
       finishCount_(0)
 {
     aclDeviceManager_ = acl::AclDeviceManager::Instance();
-    skipH2HMemcpy_ = aclResourceMgr_->GetD2HPolicy() == aclResourceMgr_->GetH2DPolicy()
-                     && aclResourceMgr_->GetD2HPolicy() == MemcopyPolicy::HUGE_FFTS;
+    skipH2HMemcpy_ = aclResourceMgr_->SkipsHostStaging();
 }
 
 FftsPipelineCopierBase::~FftsPipelineCopierBase()
@@ -1322,8 +1337,7 @@ Status FftsPipelineD2HCopier::ExecuteMemcpy(const std::vector<BufferView> &hostB
             return Status(K_RUNTIME_ERROR, "FFTS D2H device task threw unknown exception");
         }
     };
-    // HUGE_FFTS writes directly into the destination huge-page buffers. There is no H2H phase to wake or schedule,
-    // so wait only for the device-submit task and avoid callback state, condition variables, and H2H futures.
+    // Only bidirectional HUGE_FFTS bypasses host staging and the callbacks that schedule H2H copies.
     if (skipH2HMemcpy_) {
         return waitD2H();
     }

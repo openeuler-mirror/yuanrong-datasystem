@@ -701,7 +701,7 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   ROCE and BufferPool use the registered bound SHM channel for local copies; other groups use HiXL.
   Remote ROCE and BufferPool reads and writes require caller-managed device-memory pre-registration.
   Device I/O validates descriptor bounds and lengths, not registration coverage; HiXL reports transfer errors.
-  ROCE and BufferPool reads map resident data on the bound SHM session and use local H2D copy (FFTS by default).
+  ROCE and BufferPool reads map resident data on the bound SHM session and use local H2D copy.
   Forwarded locations pointing back to that session are re-queried there in one batch to acquire valid FD metadata.
   Their original counted references are returned independently of remote DMA completion; they were not submitted.
   Mixed reads submit remote HiXL batches until the first admission wait, then run local copies outside the
@@ -735,6 +735,13 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   `ObjectClientImpl` owns initial worker selection and later route rediscovery through
   `ConnectOptions.serviceDiscovery`. Python callers must call `service_discovery.init()` before constructing
   the client. Ordinary requests can route to discovered Workers.
+- Ascend local H2D and D2H select the policy per request using the Worker SHM HugeTLB flag.
+  Ordinary pages always use DIRECT, even with `ffts` or `huge_ffts` configured. For HugeTLB mappings,
+  `DS_H2D_MEMCPY_POLICY` and `DS_D2H_MEMCPY_POLICY` independently select DIRECT or HUGE_FFTS (default).
+  Both directions must select HUGE_FFTS to bypass host staging. Concurrent requests share the configured
+  policies without rewriting them. See `AclResourceManagerFallbackTest` and `AclParallelMemcpyIntegrationTest`.
+  Serial DIRECT checks the executing thread's device once per request. It binds the requested device if the
+  thread has no matching context and returns any binding error before submitting a copy.
 - Ascend `MSetD2H` can opt into bounded Direct descriptor parallelism with `DS_D2H_PARALLEL_WORKER_NUM>1`.
   Object-level FFTS parallelism defaults to four workers for requests meeting `DS_D2H_FFTS_PARALLEL_MIN_BYTES`
   (default 48 MiB), and
@@ -743,10 +750,11 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   public API boundary and drain accepted tasks before returning. Parallel D2H FFTS keeps separate control and
   device-submit pools. After stream synchronization, dispatcher/context, two streams, and four notifies return as one
   control-resource bundle to a per-device cache; Huge FFTS device staging buffers use a separate capacity-aware cache.
-  Ordinary D2H callback records are preallocated runtime userData with weak state references, so a failed stream
+  Staged FFTS D2H callback records are preallocated runtime userData with weak state references, so a failed stream
   synchronization can detach callback state without creating a shared-pointer cycle; a late callback safely no-ops.
-  Huge FFTS directly targets the destination huge-page buffer and therefore skips callback/CV signaling and H2H future
-  creation.
+  Only when both directions select HUGE_FFTS does FFTS D2H write directly to the HugeTLB buffer and skip callbacks
+  and H2H futures. With HugeTLB, `DS_H2D_MEMCPY_POLICY=direct` and `DS_D2H_MEMCPY_POLICY=ffts`, D2H still stages
+  through host memory and waits on a condition variable for the device callback before scheduling H2H copies.
 
 ### Verified Python/C++ differences to remember
 
