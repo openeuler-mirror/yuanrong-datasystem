@@ -1285,6 +1285,11 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromRemote(int64_t subTimeout, std::s
             if (status.GetCode() != K_OUT_OF_MEMORY && !needRetryIds.empty()) {
                 Status notFoundRc(K_NOT_FOUND, "Object not found after retry from remote worker");
                 std::for_each(needRetryIds.begin(), needRetryIds.end(), [&](const ReadKey &key) {
+                    const auto failed = failedKeyVersions.find(key.objectKey);
+                    if (failed != failedKeyVersions.end() && HasSpillIoError(key, failed->second)) {
+                        MarkRemoteGetFailure(request.get(), key.objectKey, Status(K_IO_ERROR, "Spill retry exhausted"));
+                        return;
+                    }
                     LOG_IF_ERROR(request->MarkFailed(key.objectKey, notFoundRc), "MarkFailed failed");
                 });
             }
@@ -1624,9 +1629,10 @@ Status WorkerOcServiceGetImpl::ProcessObjectsNotExistInLocal(const std::set<Read
                                      objectsNeedGetRemote.size(), queryMetas.size(), queryMetaMs));
     auto getRet = GetObjectsFromAnywhere(queryMetas, request, payloads, lockedEntries, failedIds, needRetryIds);
     lastRc = getRet.IsError() ? getRet : lastRc;
-    if (request && subTimeout == 0 && !skipAddLocation && lastRc.GetCode() != K_OUT_OF_MEMORY) {
+    if (request && lastRc.GetCode() != K_OUT_OF_MEMORY) {
         // Compare against the previous attempt before recording this round's versions for UNACK rollback.
-        FinishGetsWithMissingSource(queryMetas, failedKeyVersions, needRetryIds, *request);
+        FinishGetsWithMissingSource(queryMetas, failedKeyVersions, needRetryIds, *request,
+                                    subTimeout == 0 && !skipAddLocation);
     }
     CollectFailedRemoteGetVersions(queryMetas, failedIds, failedKeyVersions);
     point.Record();
@@ -1656,7 +1662,7 @@ bool WorkerOcServiceGetImpl::IsSoleSourceAbsent(const master::QueryMetaInfoPb &q
 void WorkerOcServiceGetImpl::FinishGetsWithMissingSource(
     const std::vector<master::QueryMetaInfoPb> &queryMetas,
     const std::unordered_map<std::string, uint64_t> &failedKeyVersions, std::set<ReadKey> &needRetryIds,
-    GetRequest &request) const
+    GetRequest &request, bool checkSoleSource) const
 {
     if (needRetryIds.empty() || failedKeyVersions.empty()) {
         return;
@@ -1670,12 +1676,18 @@ void WorkerOcServiceGetImpl::FinishGetsWithMissingSource(
         }
         const auto previous = failedKeyVersions.find(meta.object_key());
         const bool sameVersion = previous != failedKeyVersions.end() && previous->second == meta.version();
-        if (!sameVersion || !IsSoleSourceAbsent(queryMeta)) {
+        if (!sameVersion) {
+            continue;
+        }
+        if (HasSpillIoError(*retry, meta.version())) {
+            MarkRemoteGetFailure(&request, meta.object_key(), Status(K_IO_ERROR, "Spill refill missed after retry"));
+        } else if (checkSoleSource && IsSoleSourceAbsent(queryMeta)) {
+            const Status missing(K_NOT_FOUND, "Primary worker absent from local topology");
+            LOG_IF_ERROR(request.MarkFailed(meta.object_key(), missing, updateLastRc), "MarkFailed failed");
+        } else {
             continue;
         }
         needRetryIds.erase(retry);
-        const Status missing(K_NOT_FOUND, "Primary worker absent from local topology");
-        LOG_IF_ERROR(request.MarkFailed(meta.object_key(), missing, updateLastRc), "MarkFailed failed");
     }
 }
 

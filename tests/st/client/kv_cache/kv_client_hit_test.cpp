@@ -616,17 +616,40 @@ TEST_F(KVClientSpillEngineTest, BoundGetReportsSpillChecksumFailure)
     ASSERT_EQ(value, SpillTestValue(control, recordSize));
 
     constexpr char checksum[] = "worker.Spill.ChecksumResult";
+    constexpr char query[] = "worker.before_query_meta";
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, checksum, "call(4294967295)"));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, query, "call()"));
+    uint64_t queries = 0;
+    auto expectOneQuery = [&] {
+        uint64_t count = 0;
+        DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, query, count));
+        EXPECT_EQ(count, queries + 1);
+        queries = count;
+    };
     std::vector<std::string> values;
     EXPECT_EQ(client->Get({ single }, values).GetCode(), K_IO_ERROR);
+    expectOneQuery();
     EXPECT_EQ(client->Get(batch, values).GetCode(), K_IO_ERROR);
+    expectOneQuery();
     uint64_t count = 0;
     DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, checksum, count));
     EXPECT_EQ(count, batch.size() + 1);
     DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, checksum));
 
     EXPECT_EQ(client->Get(single, value).GetCode(), K_IO_ERROR);
+    expectOneQuery();
     EXPECT_EQ(client->Get(batch, values).GetCode(), K_IO_ERROR);
+    expectOneQuery();
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 0, query));
+    constexpr char log[] = "datasystem_worker.INFO.log";
+    DS_ASSERT_OK(StrInWorkerLog(0, log, "checksum_single from disk failed"));
+    EXPECT_FALSE(StrInWorkerLog(0, log, "| E | worker_oc_service_batch_get_impl.cpp:").IsOk());
+    std::vector<std::string> mixed;
+    DS_ASSERT_OK(client->Get({ single, control }, mixed));
+    constexpr size_t mixedSize = 2;
+    ASSERT_EQ(mixed.size(), mixedSize);
+    EXPECT_TRUE(mixed.front().empty());
+    EXPECT_EQ(mixed.back(), SpillTestValue(control, recordSize));
     EXPECT_EQ(client->Get("checksum_missing", value).GetCode(), K_NOT_FOUND);
     DS_ASSERT_OK(client->Get(control, value));
     EXPECT_EQ(value, SpillTestValue(control, recordSize));
@@ -863,12 +886,19 @@ TEST_F(KVClientSpillRemoteTest, SpillChecksumFailureStillFetchesHealthyReplica)
     DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, "evictAction.setSpill"));
 
     constexpr char checksum[] = "worker.Spill.ChecksumResult";
+    for (uint32_t worker : { 0u, 1u }) {
+        DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, worker, "ocMetaManager.noNeedGetFromLocal", "return()"));
+    }
+    constexpr char miss[] = "worker.worker_worker_remote_get_failure";
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 0, miss, "1*return(K_WORKER_PULL_OBJECT_NOT_FOUND)"));
     DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, checksum, "1*call(4294967295)"));
     value.clear();
     DS_ASSERT_OK(reader->Get(key, value));
     EXPECT_EQ(value, expected);
     uint64_t count = 0;
     DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, checksum, count));
+    EXPECT_EQ(count, 1u);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 0, miss, count));
     EXPECT_EQ(count, 1u);
 }
 
@@ -909,6 +939,11 @@ TEST_F(KVClientSpillNoL2Test, LocalAndRemoteReadErrorsRemainIoError)
     EXPECT_EQ(count, 1u);
     DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
     EXPECT_GT(count, 0u);
+    DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, pull));
+    DS_ASSERT_OK(cluster_->SetInjectAction(WORKER, 1, pull, "return(K_WORKER_PULL_OBJECT_NOT_FOUND)"));
+    EXPECT_EQ(reader->Get(key, value).GetCode(), K_IO_ERROR);
+    DS_ASSERT_OK(cluster_->GetInjectActionExecuteCount(WORKER, 1, pull, count));
+    EXPECT_EQ(count, 2u);
     DS_ASSERT_OK(cluster_->ClearInjectAction(WORKER, 1, pull));
     EXPECT_EQ(reader->Get("missing_spill", value).GetCode(), K_NOT_FOUND);
     DS_ASSERT_OK(reader->Get(key, value));
