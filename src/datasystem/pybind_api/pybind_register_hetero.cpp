@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <pybind11/detail/common.h>
@@ -31,6 +32,7 @@
 #include "datasystem/hetero/future.h"
 #include "datasystem/kv_client.h"
 #include "datasystem/pybind_api/pybind_register.h"
+#include "datasystem/utils/connection.h"
 
 using datasystem::ConnectOptions;
 namespace datasystem {
@@ -177,7 +179,8 @@ PybindDefineRegisterer g_pybind_define_f_HeteroClient("HeteroClient", PRIORITY_L
                          const std::string &clientPublicKey, const std::string &clientPrivateKey,
                          const std::string &serverPublicKey, const std::string &accessKey, const std::string &secretKey,
                          const std::string &tenantId, int32_t reqTimeoutMs, bool enableLocalCache,
-                         std::optional<DataPlacementPolicy> placement, std::shared_ptr<IServiceDiscovery> discovery) {
+                         std::optional<DataPlacementPolicy> placement, std::shared_ptr<IServiceDiscovery> discovery,
+                         std::vector<ClientTransportProtocol> transportProtocols) {
             ConnectOptions connectOpts{
                 .host = host,
                 .port = port,
@@ -192,13 +195,15 @@ PybindDefineRegisterer g_pybind_define_f_HeteroClient("HeteroClient", PRIORITY_L
                 .tenantId = tenantId,
                 .enableLocalCache = enableLocalCache,
                 .dataPlacementPolicy = placement.value_or(DataPlacementPolicy::PREFERRED_SAME_NODE),
-                .serviceDiscovery = std::move(discovery)
+                .serviceDiscovery = std::move(discovery),
+                .transportProtocols = std::move(transportProtocols)
             };
             return std::make_unique<HeteroClient>(connectOpts);
         }), py::arg("host"), py::arg("port"), py::arg("connectTimeoutMs"), py::arg("token"), py::arg("clientPublicKey"),
              py::arg("clientPrivateKey"), py::arg("serverPublicKey"), py::arg("accessKey"), py::arg("secretKey"),
              py::arg("tenantId"), py::arg("reqTimeoutMs"), py::kw_only(), py::arg("enableLocalCache") = true,
-             py::arg("dataPlacementPolicy") = py::none(), py::arg("serviceDiscovery") = py::none())
+             py::arg("dataPlacementPolicy") = py::none(), py::arg("serviceDiscovery") = py::none(),
+             py::arg("transportProtocols") = std::vector<ClientTransportProtocol>{})
         .def("init",
              [](HeteroClient &client) {
                  py::gil_scoped_release release;

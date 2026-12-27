@@ -21,7 +21,7 @@ from typing import List
 import warnings
 
 from yr.datasystem.lib import libds_client_py as ds
-from yr.datasystem.object_client import WriteMode
+from yr.datasystem.object_client import WriteMode, ClientTransportProtocol, validate_transport_protocols
 from yr.datasystem.util import Validator as validator
 from yr.datasystem.service_discovery import CoordinatorServiceDiscovery
 
@@ -72,6 +72,30 @@ class SetParam:
     ttl_second: int
     # Determines if setting is allowed when the key already exists.
     existence: ExistenceOpt
+
+
+class AppendParam:
+    """
+    The append property of key
+    """
+
+    def __init__(self) -> None:
+        self.write_mode = WriteMode.NONE_L2_CACHE
+        self.ttl_second = 0
+        self.is_update_ttl = False
+        self.initial_capacity_bytes = 0
+        self.max_total_size_bytes = 0
+
+    # Defines the reliability of object. Append only supports NONE_L2_CACHE and NONE_L2_CACHE_EVICT.
+    write_mode: WriteMode
+    # Time-To-Live,unit is second. Only used when the key is created by Append or is_update_ttl is True.
+    ttl_second: int
+    # Whether to refresh the existing key's TTL with ttl_second when appending.
+    is_update_ttl: bool
+    # Initial allocation size in bytes for a new key. Zero selects the default allocation strategy.
+    initial_capacity_bytes: int
+    # Maximum committed size in bytes, bound at key creation. Zero means no explicit limit.
+    max_total_size_bytes: int
 
 
 class ReadOnlyBuffer:
@@ -166,7 +190,8 @@ class KVClient:
         fast_transport_mem_size=DEFAULT_FAST_TRANSPORT_MEM_SIZE,
         service_discovery=None,
         enable_local_cache=True,
-        data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE
+        data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE,
+        transport_protocols=None
     ):
         """Constructor of the KVClient class
 
@@ -196,6 +221,12 @@ class KVClient:
             enable_local_cache is False. Default is DataPlacementPolicy.PREFERRED_SAME_NODE, matching the C++
             ConnectOptions default. Independent of enable_local_cache: callers may set
             DataPlacementPolicy.PREFERRED_META_OWNER to route Set/MSet to the metadata owner.
+            transport_protocols(list): The allowed network data protocols for host traffic in priority order.
+            Each element must be a ClientTransportProtocol value, the list has at most 2 entries, and duplicate
+            protocols are rejected. None or an empty list selects AUTO: [TCP] in an SDK built without URMA,
+            [URMA, TCP] in a URMA-enabled SDK. Same-host SHM keeps priority over both. Example:
+            [ClientTransportProtocol.TCP, ClientTransportProtocol.URMA] prefers TCP and allows URMA as fallback.
+            Default is None (AUTO).
 
         Raises:
             RuntimeError: Raise a runtime error if the client fails to connect to the worker.
@@ -227,6 +258,7 @@ class KVClient:
         validator.check_param_range(
             "fast_transport_mem_size", fast_transport_mem_size, 1, MAX_FAST_TRANSPORT_MEM_SIZE
         )
+        transport_protocol_values = self._validate_transport_protocols(transport_protocols)
 
         if service_discovery is None:
             host_provided = bool(host)
@@ -259,7 +291,12 @@ class KVClient:
             client_args.append(service_discovery.native_discovery)
         client_args.append(enable_local_cache)
         client_args.append(data_placement_policy.value)
+        client_args.append(transport_protocol_values)
         self._client = ds.KVClient(*client_args)
+
+    @staticmethod
+    def _validate_transport_protocols(transport_protocols):
+        return validate_transport_protocols(transport_protocols)
 
     def init(self):
         """ Init a client to connect to a worker.
@@ -320,6 +357,63 @@ class KVClient:
         if isinstance(val, str):
             val = str.encode(val)
         status = self._client.Set(key, val, write_mode.value, ttl_second)
+        if status.is_error():
+            raise RuntimeError(status.to_string())
+
+    def append(self, key, val, write_mode=WriteMode.NONE_L2_CACHE, ttl_second=0, is_update_ttl=False,
+               initial_capacity_bytes=0, max_total_size_bytes=0):
+        """ Append a binary suffix to a key.
+
+        The key can be a new key or a key created by Append. Append does not support the local cache mode;
+        it requires a routed client (enable_local_cache=False).
+
+        Args:
+            key(str): The key of string data.
+            val(memoryview, bytes, bytearray, str): The nonempty bytes to append.
+            write_mode(WriteMode): controls whether data is written to the L2 cache to enhance data reliability.
+                Append only supports the following options:
+                    WriteMode.NONE_L2_CACHE:
+                        Indicates that objects are only written to the cache. This is the default.
+                    WriteMode.NONE_L2_CACHE_EVICT:
+                        Indicates that objects are only cached and are evictable when the cache capacity is
+                        insufficient. The data will not be written to the L2 storage upon eviction.
+            ttl_second(uint32): controls the expire time of the data:
+                If the value is greater than 0, the data will be deleted automatically after expired.
+                If set to 0, the data need to be manually deleted.
+            is_update_ttl(bool): Whether to refresh an existing key's TTL using ttl_second when appending.
+                If False, the existing expiration time is preserved.
+            initial_capacity_bytes(uint32): Initial allocation size in bytes for a new key.
+                If set to 0, the default allocation strategy is used. This value must not exceed
+                max_total_size_bytes when the latter is nonzero.
+            max_total_size_bytes(uint64): Maximum committed size in bytes, bound at key creation.
+                If the appended suffix would exceed this limit, the call fails. Existing keys keep
+                their bound limit. If set to 0, no explicit limit is applied.
+
+        Raises:
+            RuntimeError: Raise a runtime error if fails to append the value to the key.
+                For example, the key or val is empty, the local cache mode is enabled, or the suffix
+                would exceed max_total_size_bytes.
+            TypeError: Raise a type error if the input parameter is invalid.
+        """
+        args = [
+            ["key", key, str],
+            ["val", val, memoryview, bytes, bytearray, str],
+            [
+                "write_mode", write_mode, type(WriteMode.NONE_L2_CACHE), type(WriteMode.NONE_L2_CACHE_EVICT),
+                type(WriteMode.WRITE_BACK_L2_CACHE), type(WriteMode.WRITE_THROUGH_L2_CACHE),
+                type(WriteMode.WRITE_BACK_L2_CACHE_EVICT)
+            ],
+            ["ttl_second", ttl_second, int],
+            ["is_update_ttl", is_update_ttl, bool],
+            ["initial_capacity_bytes", initial_capacity_bytes, int],
+            ["max_total_size_bytes", max_total_size_bytes, int]
+        ]
+        validator.check_args_types(args)
+
+        if isinstance(val, str):
+            val = str.encode(val)
+        status = self._client.Append(key, val, write_mode.value, ttl_second, is_update_ttl,
+                                     initial_capacity_bytes, max_total_size_bytes)
         if status.is_error():
             raise RuntimeError(status.to_string())
 
