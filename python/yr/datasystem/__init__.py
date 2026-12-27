@@ -64,7 +64,7 @@ _LAZY_EXPORTS = {
     "Status": ("yr.datasystem.util", "Status"),
     "Context": ("yr.datasystem.util", "Context"),
     "AppendParam": ("yr.datasystem.kv_client", "AppendParam"),
-    "ClientTransportProtocol": ("yr.datasystem.kv_client", "ClientTransportProtocol"),
+    "ClientTransportProtocol": ("yr.datasystem.object_client", "ClientTransportProtocol"),
     "CoordinatorServiceDiscovery": ("yr.datasystem.service_discovery", "CoordinatorServiceDiscovery"),
     "CoordinatorServiceDiscoveryOptions": ("yr.datasystem.service_discovery", "CoordinatorServiceDiscoveryOptions"),
     "ServiceAffinityPolicy": ("yr.datasystem.service_discovery", "ServiceAffinityPolicy"),

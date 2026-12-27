@@ -738,7 +738,7 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   `object_client.validate_transport_protocols` and append the native values as the last constructor argument
   (keyword `transportProtocols` for `HeteroClient`). `None`/empty maps to the AUTO default. `ClientTransportProtocol`
   lives in `object_client.py` next to `WriteMode` and is re-exported by `kv_client.py` and `hetero_client.py` to
-  avoid the `kv_client -> object_client` import cycle; the lazy package export resolves to `object_client.py`.
+  avoid the `kv_client -> object_client` import cycle; the package lazy export resolves to `object_client.py`.
 - Python multi-buffer reads and writes query the calling thread's current device once per call.
   The caller must ensure every address across all keys belongs to that device; the SDK does not check individual pointers.
 - Python exposes `CoordinatorServiceDiscovery`. When a

@@ -139,7 +139,7 @@ PybindDefineRegisterer g_pybind_define_f_Client("ObjectClient", PRIORITY_LOW, []
         }), py::arg("host"), py::arg("port"), py::arg("connectTimeoutMs"), py::arg("token"),
             py::arg("clientPublicKey"), py::arg("clientPrivateKey"), py::arg("serverPublicKey"), py::arg("accessKey"),
             py::arg("secretKey"), py::arg("tenantId"), py::arg("reqTimeoutMs"),
-            py::arg("transportProtocols") = std::vector<ClientTransportP rotocol>{})
+            py::arg("transportProtocols") = std::vector<ClientTransportProtocol>{})
 
         .def("init",
              [](ObjectClient &client) {

@@ -351,6 +351,8 @@ class TestKVClientMethods(unittest.TestCase):
             client.append(key, 12345)
         with self.assertRaises(TypeError):
             client.append(key, val, ttl_second="60")
+        with self.assertRaisesRegex(ValueError, "append only supports"):
+            client.append(key, val, write_mode=WriteMode.WRITE_THROUGH_L2_CACHE)
 
     def test_append_local_cache_unsupported(self):
         """
@@ -363,6 +365,29 @@ class TestKVClientMethods(unittest.TestCase):
         client.init()
         with self.assertRaisesRegex(RuntimeError, "Append requires routed mode"):
             client.append(key, val)
+
+    def test_transport_protocols_validation(self):
+        """
+        Features: Validate transport_protocols input shape before native client construction.
+        """
+        from yr.datasystem.object_client import ClientTransportProtocol, validate_transport_protocols
+
+        self.assertEqual(validate_transport_protocols(None), [])
+        self.assertEqual(validate_transport_protocols([]), [])
+        self.assertEqual(
+            validate_transport_protocols([ClientTransportProtocol.TCP, ClientTransportProtocol.URMA]),
+            [ClientTransportProtocol.TCP.value, ClientTransportProtocol.URMA.value],
+        )
+        with self.assertRaises(TypeError):
+            validate_transport_protocols("TCP")
+        with self.assertRaises(TypeError):
+            validate_transport_protocols(["TCP"])
+        with self.assertRaisesRegex(ValueError, "more than 2"):
+            validate_transport_protocols(
+                [ClientTransportProtocol.TCP, ClientTransportProtocol.URMA, ClientTransportProtocol.TCP]
+            )
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            validate_transport_protocols([ClientTransportProtocol.TCP, ClientTransportProtocol.TCP])
 
     def test_state_get_read_only_buffers(self):
         """

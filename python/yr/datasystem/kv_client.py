@@ -394,6 +394,7 @@ class KVClient:
                 For example, the key or val is empty, the local cache mode is enabled, or the suffix
                 would exceed max_total_size_bytes.
             TypeError: Raise a type error if the input parameter is invalid.
+            ValueError: Raise a value error if the write_mode is not supported by Append.
         """
         args = [
             ["key", key, str],
@@ -409,6 +410,8 @@ class KVClient:
             ["max_total_size_bytes", max_total_size_bytes, int]
         ]
         validator.check_args_types(args)
+        if write_mode not in (WriteMode.NONE_L2_CACHE, WriteMode.NONE_L2_CACHE_EVICT):
+            raise ValueError("append only supports WriteMode.NONE_L2_CACHE or WriteMode.NONE_L2_CACHE_EVICT")
 
         if isinstance(val, str):
             val = str.encode(val)
