@@ -83,7 +83,23 @@ MigrateDataHandler::MigrateResult MigrateDataHandler::MigrateDataToRemote()
     PerfPoint point(PerfKey::WORKER_MIGRATE_TO_REMOTE);
     INJECT_POINT_NO_RETURN("MigrateDataHandler.MigrateDataToRemote.DelayMigrate",
                            [](int sleepMs) { std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs)); });
-    std::vector<std::string> migrateIds(needMigrateDataIds_.begin(), needMigrateDataIds_.end());
+    std::vector<std::string> migrateIds;
+    migrateIds.reserve(needMigrateDataIds_.size());
+    for (auto it = needMigrateDataIds_.begin(); it != needMigrateDataIds_.end(); ++it) {
+        if (stoppingPtr_ != nullptr && stoppingPtr_->load(std::memory_order_acquire)) {
+            auto result = ConstructResult(Status(K_NOT_READY, "Migration cancelled while filtering objects"));
+            result.failedIds.insert(migrateIds.begin(), migrateIds.end());
+            result.failedIds.insert(it, needMigrateDataIds_.end());
+            return result;
+        }
+        std::shared_ptr<SafeObjType> entry;
+        if (objectTable_->Get(*it, entry).IsError() || entry->TryRLock().IsError()) {
+            skipIds_.emplace(*it);
+            continue;
+        }
+        entry->RUnlock();
+        migrateIds.emplace_back(*it);
+    }
     lastRc_ = MigrateDataInBatches(migrateIds);
     maxBatchSize_ = FLAGS_data_migrate_rate_limit_mb * 1024ul * 1024ul;
     return ConstructResult(lastRc_);
@@ -178,19 +194,6 @@ bool MigrateDataHandler::SendAppendBatch(const std::vector<std::string> &keys, c
 
 Status MigrateDataHandler::MigrateDataInBatches(std::vector<std::string> &needMigrateDataIds)
 {
-    RETURN_OK_IF_TRUE(needMigrateDataIds.empty());
-    auto end = std::remove_if(needMigrateDataIds.begin(), needMigrateDataIds.end(),
-        [this](const std::string &objectKey) {
-            std::shared_ptr<SafeObjType> entry;
-            Status rc = objectTable_->Get(objectKey, entry);
-            if (rc.IsError() || entry->TryRLock().IsError()) {
-                (void)skipIds_.emplace(objectKey);
-                return true;
-            }
-            entry->RUnlock();
-            return false;
-        });
-    needMigrateDataIds.erase(end, needMigrateDataIds.end());
     RETURN_OK_IF_TRUE(needMigrateDataIds.empty());
 
     RETURN_IF_NOT_OK(PrepareRemoteMigration(needMigrateDataIds));
@@ -701,6 +704,9 @@ Status MigrateDataHandler::MigrateDataToRemoteRetry(const std::shared_ptr<Worker
     int count = 0;
     Status status;
     do {
+        if (stoppingPtr_ != nullptr && stoppingPtr_->load(std::memory_order_acquire)) {
+            RETURN_STATUS(K_NOT_READY, "Migration cancelled before remote probe");
+        }
         count++;
         status = api->MigrateData(req, payloads, rsp);
         if (!IsRpcError(status)) {

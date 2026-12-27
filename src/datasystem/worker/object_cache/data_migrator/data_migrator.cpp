@@ -41,6 +41,7 @@ namespace object_cache {
 namespace {
 constexpr int K_MAX_PINNED_RETRY_ROUNDS = 4;
 constexpr auto TOPOLOGY_MIGRATION_RETRY_INTERVAL = std::chrono::milliseconds(100);
+constexpr auto SCALE_IN_STOP_POLL_INTERVAL = std::chrono::milliseconds(10);
 constexpr int MIGRATION_RETRY_LOG_EVERY_N = 10;
 }
 
@@ -50,8 +51,18 @@ void DataMigrator::Init()
     threadPool_ = std::make_unique<ThreadPool>(0, threadPoolSize, "OcMigrateData");
 }
 
-Status DataMigrator::CheckSourceAdmission() const
+Status DataMigrator::CheckScaleInStop()
 {
+    if (scaleInStopSignal_ != nullptr && scaleInStopSignal_->load(std::memory_order_acquire)) {
+        Stop();
+        RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "Worker graceful exit timed out during ScaleIn migration");
+    }
+    return Status::OK();
+}
+
+Status DataMigrator::CheckSourceAdmission()
+{
+    RETURN_IF_NOT_OK(CheckScaleInStop());
     const auto role = type_ == MigrateType::SCALE_DOWN && !taskId_.empty()
                           ? DataPlaneAdmissionRole::TOPOLOGY_SCALE_IN_SOURCE
                           : DataPlaneAdmissionRole::ORDINARY_SOURCE;
@@ -149,6 +160,7 @@ Status DataMigrator::Migrate(const std::vector<std::string> &objectKeys,
 {
     PerfPoint pointAll(PerfKey::WORKER_MIGRATE_E2E);
     if (objectKeys.empty()) {
+        RETURN_IF_NOT_OK(CheckScaleInStop());
         LOG(INFO) << "[Migrate Data] No object data need to be migrated, we have finish the job, task id: " << taskId_;
         return Status::OK();
     }
@@ -177,6 +189,7 @@ Status DataMigrator::Migrate(const std::vector<std::string> &objectKeys,
     std::string standbyWorker;
     LOG_IF_ERROR(GetStandbyWorker(standbyWorker), "[Migrate Data] Failed to select standby worker");
     for (const auto &[addr, objectKeys] : objKeysGrpByMaster) {
+        RETURN_IF_NOT_OK(CheckScaleInStop());
         auto workerAddr = addr;
         if ((workerAddr.Empty() || workerAddr == localAddress_) && !standbyWorker.empty()) {
             LOG_IF_ERROR(workerAddr.ParseString(standbyWorker), "[Migrate Data] Parse worker address failed");
@@ -192,7 +205,7 @@ Status DataMigrator::Migrate(const std::vector<std::string> &objectKeys,
         RETURN_IF_NOT_OK(HandleMigrateDataResult(objectSizes, futures, newFutures));
         futures.swap(newFutures);
     }
-    return Status::OK();
+    return CheckScaleInStop();
 }
 
 std::future<MigrateDataHandler::MigrateResult> DataMigrator::MigrateToTargetNode(
@@ -263,6 +276,11 @@ MigrateDataHandler::MigrateResult DataMigrator::MigrateDataByNodeImpl(
     const std::shared_ptr<WorkerRemoteWorkerOCApi> &remoteWorkerStub, const std::vector<std::string> &objectKeys,
     const std::shared_ptr<SelectionStrategy> &strategy)
 {
+    if (auto rc = CheckScaleInStop(); rc.IsError()) {
+        MigrateDataHandler::MigrateResult result;
+        result.status = rc;
+        return result;
+    }
     std::vector<ImmutableString> needMigrateDataIds{ objectKeys.begin(), objectKeys.end() };
     MigrateDataHandler handler(type_, localAddress_.ToString(), needMigrateDataIds, objectTable_, remoteWorkerStub,
                                strategy, &stopping_, progress_);
@@ -330,6 +348,12 @@ Status DataMigrator::HandleMigrateDataResult(const std::unordered_map<std::strin
 {
     bool retryWaitCompleted = false;
     for (auto &fut : futures) {
+        if (scaleInStopSignal_ != nullptr) {
+            while (fut.wait_for(SCALE_IN_STOP_POLL_INTERVAL) == std::future_status::timeout) {
+                RETURN_IF_NOT_OK(CheckScaleInStop());
+            }
+            RETURN_IF_NOT_OK(CheckScaleInStop());
+        }
         auto result = fut.get();
         ObserveUbHealthSummary(result);
         if (result.failedIds.empty()) {
@@ -365,6 +389,7 @@ Status DataMigrator::HandleMigrateDataResult(const std::unordered_map<std::strin
             }
             retryWaitCompleted = true;
         }
+        RETURN_IF_NOT_OK(CheckScaleInStop());
         RedirectMigrateData(result, CalculateTotalSize(result.failedIds, objectSizes), newFutures);
     }
     return Status::OK();
@@ -577,6 +602,7 @@ Status DataMigrator::ConfigureSendAdmission(MigrateDataHandler &handler, const s
     RETURN_IF_NOT_OK(target.ParseString(targetAddress));
     if (resolvePeerUrma_) {
         handler.SetPeerUrmaResolver([this, target](bool &useUrma) {
+            RETURN_IF_NOT_OK(CheckScaleInStop());
             constexpr auto maxExchange = std::chrono::seconds(15);
             const auto timeLeft = deadline_ == std::chrono::steady_clock::time_point::max()
                 ? std::chrono::milliseconds(maxExchange)

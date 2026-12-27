@@ -473,12 +473,8 @@
     marks data drain started, rejects any remaining direct writes, or selects the local object snapshot. It does not add
     a process-wide in-flight write fence: writes already inside their processors keep the existing request-timeout and
     migration ordering behavior. This preserves the bound-client drain contract when EXITING reaches the Coordinator
-    first; final process-health
-    termination happens after topology removal or the bounded removal attempt. The Worker keeps its Engine,
-    callback executor, and lease
-    alive until a current immutable snapshot no longer contains the local member; only then may process shutdown begin.
-    This preserves the source for the whole ScaleIn task barrier. The external process manager remains the bounded final
-    termination authority when the control plane cannot complete the transition.
+    first. The Worker keeps its Engine, callback executor, and lease alive during the removal wait.
+    It marks itself unhealthy when it observes removal or exhausts the wait budget.
   - if a restarted Worker reads its local member as `LEAVING`, it claims the process-local exit fence before fallible
     helper-thread startup, keeps READY closed, and retries creation of only a missing pre-shutdown worker after a partial
     failure; the startup exact-snapshot pass propagates a persistent startup failure. The same lazy Worker-owned thread,
@@ -490,15 +486,19 @@
     keeps retrying until authoritative removal or process shutdown; an independent
     give-up budget would recreate a permanent `LEAVING` state. This recovery is address-local and therefore independent
     for every member in a multi-Worker ScaleIn batch; it deliberately does not replay `PRE_LEAVING`.
-  - the graceful-exit topology retries (`PublishExitingMembership` -> `TopologyEngine::MarkExiting`, and
-    `WaitForTopologyRemoval` -> poll until the local member is gone from the authoritative snapshot) are bounded by the
-    worker-owned constexpr `LOSSLESS_EXIT_GRACE` (worker_oc_server.cpp; 120s in production, 10s under `WITH_TESTS` so
-    the lossless-exit ST case finishes in tens of seconds) through the
-    `RetryUntilSuccessDuringGracefulExit(func, grace)` overload in `common/util/rpc_util.h`; on grace expiry it logs
-    "Graceful-exit retry gave up before success" once and returns the last error. `PreShutDown` runs both topology
-    steps best-effort (`LOG_IF_ERROR`, never early-return) and always reaches `RemoveWriteBackIdsLocation` cleanup
-    before returning the topology status. `WaitClientsExit` uses the same bounded grace; when a same-node client does
-    not unregister in time, the Worker logs the remaining client diagnostics and proceeds with already-published data.
+  - After `WaitForPreShutdownTasks`, `WorkerOCServer::PreShutDown` starts one `LOSSLESS_EXIT_GRACE` interval
+    (120s in production, 10s under `WITH_TESTS`). `WaitForExitingMembershipAndTopologyRemoval` shares this deadline
+    across EXITING publication and snapshot polling. On expiry, `PreShutDown` logs "WaitForTopologyRemoval failed",
+    attempts write-back cleanup and returns the topology status. `WaitClientsExit` has a separate interval of the
+    same length through `RetryUntilSuccessDuringGracefulExit`.
+  - When the topology wait fails at the deadline, the Worker signals its ScaleIn migrators before cleanup.
+    Ordinary, L2 and Append drains observe the signal while waiting for target futures and call `DataMigrator::Stop`
+    to interrupt cooperative handler and rate-limit waits. Queued groups check the deadline signal before key
+    conversion. Handlers check cancellation during object filtering and before each remote capacity probe attempt.
+    The earlier `RequestShutdown` leaves these drains enabled.
+    The topology callback deadline still bounds retries. In-flight RPCs keep their own timeouts, so the grace
+    interval does not bound the whole process. `WorkerOCServer::Shutdown` joins BRPC through `CommonServer::Shutdown`
+    before starting the topology stop budget.
   - after authoritative topology removal, an empty membership snapshot marks full-cluster shutdown: the Worker
     immediately tells object metadata to discard TTL work, and later shutdown stops the TTL producer before draining its
     shared async pool. For partial removal, TTL work continues only while local metadata exists and its version does not

@@ -3126,6 +3126,10 @@ Status WorkerOCServer::PreShutDown()
     if (scaleIn) {
         const auto exitDeadline = std::chrono::steady_clock::now() + LOSSLESS_EXIT_GRACE;
         topoRc = PublishExitingMembershipAndWaitForTopologyRemoval(exitDeadline);
+        if (topoRc.IsError() && std::chrono::steady_clock::now() >= exitDeadline
+            && objCacheClientWorkerSvc_ != nullptr) {
+            objCacheClientWorkerSvc_->RequestScaleInMigrationStop();
+        }
         LOG_IF_ERROR(topoRc,
                      "[Graceful exit] local_address=" + hostPort_.ToString()
                          + " WaitForTopologyRemoval failed; proceeding to cleanup");
