@@ -248,6 +248,7 @@ ds_cc_test(
         "//src/datasystem/common/object_cache:object_base",
         "//src/datasystem/common/object_cache:safe_object",
         "//src/datasystem/common/object_cache:safe_table",
+        "//src/datasystem/common/rpc:bthread_utils",
         "//src/datasystem/common/util:raii",
         "//src/datasystem/common/util:thread_pool",
         "//src/datasystem/common/util:uuid_generator",

@@ -15,7 +15,10 @@
  */
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <future>
 #include <memory>
+#include <string>
 #include <thread>
 
 #include <bthread/bthread.h>
@@ -27,6 +30,7 @@
 #include "datasystem/common/immutable_string/immutable_string_pool.h"
 #include "datasystem/common/object_cache/object_base.h"
 #include "datasystem/common/object_cache/safe_table.h"
+#include "datasystem/common/rpc/bthread_utils.h"
 #include "datasystem/common/util/raii.h"
 #include "datasystem/common/util/thread_pool.h"
 #include "datasystem/common/util/uuid_generator.h"
@@ -514,6 +518,66 @@ TEST_F(SafeObjectTest, TestTryReadLocks)
     rc = objPtr1->TryRLock();
     LOG(INFO) << "TryRLock returned: " << rc.ToString();
     ASSERT_TRUE(rc.GetCode() == StatusCode::K_TRY_AGAIN);
+}
+
+namespace {
+enum class LockMode { READ, WRITE };
+
+void CheckLockTimeoutRecovery(LockMode held, LockMode requested)
+{
+    SafeObject<std::string> obj("value");
+    auto unlock = [&obj](LockMode mode) {
+        if (mode == LockMode::READ) {
+            obj.RUnlock();
+        } else {
+            obj.WUnlock();
+        }
+    };
+    std::promise<Status> completion;
+    auto result = completion.get_future();
+    auto attempt = [&] {
+        constexpr int64_t timeoutUs = 10000;
+        auto status = requested == LockMode::READ ? obj.RLock(false, timeoutUs) : obj.WLock(false, timeoutUs);
+        if (status.IsOk()) {
+            unlock(requested);
+        }
+        completion.set_value(status);
+    };
+
+    bthread_t waiter;
+    {
+        DS_ASSERT_OK(held == LockMode::READ ? obj.RLock() : obj.WLock());
+        Raii release([&] { unlock(held); });
+        ASSERT_EQ(StartBackgroundTask(&waiter, attempt), 0);
+        // Release the holder before joining even if the waiter ignores its deadline.
+        constexpr auto waitLimit = std::chrono::seconds(2);
+        EXPECT_EQ(result.wait_for(waitLimit), std::future_status::ready);
+    }
+    ASSERT_EQ(bthread_join(waiter, nullptr), 0);
+    const auto status = result.get();
+    ASSERT_EQ(status.GetCode(), StatusCode::K_RPC_DEADLINE_EXCEEDED) << status.ToString();
+    ASSERT_NE(status.GetMsg().find("timed out"), std::string::npos) << status.ToString();
+
+    DS_ASSERT_OK(obj.TryWLock());
+    obj.WUnlock();
+    DS_ASSERT_OK(obj.TryRLock());
+    obj.RUnlock();
+}
+}  // namespace
+
+TEST_F(SafeObjectTest, ReadTimeoutBehindWriterAllowsRelock)
+{
+    CheckLockTimeoutRecovery(LockMode::WRITE, LockMode::READ);
+}
+
+TEST_F(SafeObjectTest, WriteTimeoutBehindReaderAllowsRelock)
+{
+    CheckLockTimeoutRecovery(LockMode::READ, LockMode::WRITE);
+}
+
+TEST_F(SafeObjectTest, WriteTimeoutBehindWriterAllowsRelock)
+{
+    CheckLockTimeoutRecovery(LockMode::WRITE, LockMode::WRITE);
 }
 
 TEST_F(SafeObjectTest, TableIterationContentionPreservesBthreadProgress)

@@ -153,7 +153,10 @@ def setup_brpc(
         leveldb_repository = "com_github_google_leveldb",
         avoid_glog_flag_conflicts = False):
     """Setup brpc library for Bazel builds."""
-    patches = [Label("//third_party/patches/brpc:fix-boringssl-compat.patch")]
+    patches = [
+        Label("//third_party/patches/brpc:fix-boringssl-compat.patch"),
+        Label("//third_party/patches/brpc:fix-rwlock-timeout.patch"),
+    ]
     if avoid_glog_flag_conflicts:
         patches.append(Label("//third_party/patches/brpc:avoid-glog-flag-conflicts.patch"))
     maybe(
