@@ -22,6 +22,68 @@ from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.util import Validator as validator
 
 
+_native_client_transport_protocol = getattr(ds, "ClientTransportProtocol", None)
+
+
+class ClientTransportProtocol(Enum):
+    """
+    Features: Wrapping the ClientTransportProtocol for host network data transfer.
+
+    The list selects the allowed network data protocols for KV/Object/Hetero host traffic in priority
+    order. Same-host SHM is always selected first and is not affected by this option. An empty list
+    (the default) means AUTO: [TCP] in an SDK built without URMA, [URMA, TCP] in a URMA-enabled SDK.
+    The first valid policy freezes for the whole client process; later clients in the same process
+    must use a compatible policy.
+
+    ===================================  ==================================================================
+    Definition                            Description
+    ===================================  ==================================================================
+    `ClientTransportProtocol.TCP`          Ordinary TCP payload transfer.
+    `ClientTransportProtocol.URMA`         UB/URMA data plane transfer.
+    ===================================  ==================================================================
+    """
+
+    TCP = _native_client_transport_protocol.TCP if _native_client_transport_protocol else 0
+    URMA = _native_client_transport_protocol.URMA if _native_client_transport_protocol else 1
+
+
+MAX_TRANSPORT_PROTOCOL_COUNT = 2
+
+
+def validate_transport_protocols(transport_protocols):
+    """Validate the transport_protocols argument and return the native enum values.
+
+    Args:
+        transport_protocols(list|None): The protocol list to validate. None and empty list select AUTO.
+
+    Returns:
+        A list of native ds.ClientTransportProtocol values, empty for AUTO.
+
+    Raises:
+        TypeError: Raise a type error if the input is not a list of ClientTransportProtocol.
+        ValueError: Raise a value error if the list shape violates the protocol list constraints.
+    """
+    if transport_protocols is None:
+        return []
+    if not isinstance(transport_protocols, list):
+        raise TypeError(
+            "The input of transport_protocols has invalid type, valid type: list of ClientTransportProtocol"
+        )
+    for protocol in transport_protocols:
+        if type(protocol) is not ClientTransportProtocol:
+            raise TypeError(
+                "The input of transport_protocols has invalid element type, "
+                "valid element type: ClientTransportProtocol"
+            )
+    if len(transport_protocols) > MAX_TRANSPORT_PROTOCOL_COUNT:
+        raise ValueError(
+            f"transport_protocols cannot contain more than {MAX_TRANSPORT_PROTOCOL_COUNT} protocols"
+        )
+    if len(set(transport_protocols)) != len(transport_protocols):
+        raise ValueError("transport_protocols cannot contain duplicate protocols")
+    return [protocol.value for protocol in transport_protocols]
+
+
 class WriteMode(Enum):
     """
     The `WriteMode` class defines the reliability of object.
@@ -282,7 +344,8 @@ class ObjectClient:
         access_key="",
         secret_key="",
         tenant_id="",
-        req_timeout_ms=0
+        req_timeout_ms=0,
+        transport_protocols=None
     ):
         """
         Constructor of the ObjectClient class
@@ -300,9 +363,14 @@ class ObjectClient:
             tenant_id(str): The tenant ID.
             req_timeout_ms(int): The timeout of request, when req_timeout_ms<=0, req_timeout_ms is the same with
             connect_timeout_ms.
+            transport_protocols(list): The allowed network data protocols for host traffic in priority order.
+            Each element must be a ClientTransportProtocol value, the list has at most 2 entries, and duplicate
+            protocols are rejected. None or an empty list selects AUTO: [TCP] in an SDK built without URMA,
+            [URMA, TCP] in a URMA-enabled SDK. Same-host SHM keeps priority over both. Default is None (AUTO).
 
         Raises:
             TypeError: Raise a type error if the input parameter is invalid.
+            ValueError: Raise a value error if the transport protocol list shape is invalid.
         """
         args = [
             ["host", host, str],
@@ -317,6 +385,7 @@ class ObjectClient:
             ["tenant_id", tenant_id, str]
         ]
         validator.check_args_types(args)
+        transport_protocol_values = validate_transport_protocols(transport_protocols)
         self.client = ds.ObjectClient(
             host,
             port,
@@ -328,7 +397,8 @@ class ObjectClient:
             access_key,
             secret_key,
             tenant_id,
-            req_timeout_ms
+            req_timeout_ms,
+            transport_protocol_values
         )
 
     @staticmethod

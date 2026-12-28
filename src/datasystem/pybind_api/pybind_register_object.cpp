@@ -19,6 +19,7 @@
  */
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <pybind11/detail/common.h>
@@ -30,6 +31,7 @@
 #include "datasystem/object_client.h"
 #include "datasystem/object/object_enum.h"
 #include "datasystem/pybind_api/pybind_register.h"
+#include "datasystem/utils/connection.h"
 #include "datasystem/utils/status.h"
 
 using datasystem::Buffer;
@@ -118,7 +120,7 @@ PybindDefineRegisterer g_pybind_define_f_Client("ObjectClient", PRIORITY_LOW, []
                          const std::string &clientPublicKey, const std::string &clientPrivateKey,
                          const std::string &serverPublicKey, const std::string &accessKey, const std::string &secretKey,
                          const std::string &tenantId,
-                         int32_t reqTimeoutMs) {
+                         int32_t reqTimeoutMs, const std::vector<ClientTransportProtocol> &transportProtocols) {
             ConnectOptions connectOpts{
                 .host = host,
                 .port = port,
@@ -131,9 +133,13 @@ PybindDefineRegisterer g_pybind_define_f_Client("ObjectClient", PRIORITY_LOW, []
                 .accessKey = accessKey,
                 .secretKey = secretKey,
                 .tenantId = tenantId,
+                .transportProtocols = transportProtocols,
             };
             return std::make_unique<ObjectClient>(connectOpts);
-        }))
+        }), py::arg("host"), py::arg("port"), py::arg("connectTimeoutMs"), py::arg("token"),
+            py::arg("clientPublicKey"), py::arg("clientPrivateKey"), py::arg("serverPublicKey"), py::arg("accessKey"),
+            py::arg("secretKey"), py::arg("tenantId"), py::arg("reqTimeoutMs"),
+            py::arg("transportProtocols") = std::vector<ClientTransportProtocol>{})
 
         .def("init",
              [](ObjectClient &client) {

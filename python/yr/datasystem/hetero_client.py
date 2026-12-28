@@ -21,7 +21,12 @@ from typing import List
 from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.util import Validator as validator
 from yr.datasystem.service_discovery import CoordinatorServiceDiscovery
-from yr.datasystem.kv_client import DataPlacementPolicy, SetParam
+from yr.datasystem.kv_client import (
+    ClientTransportProtocol,
+    DataPlacementPolicy,
+    SetParam,
+    validate_transport_protocols,
+    )
 
 
 class Future:
@@ -113,6 +118,7 @@ class HeteroClient:
         enable_local_cache=True,
         data_placement_policy=DataPlacementPolicy.PREFERRED_SAME_NODE,
         service_discovery=None,
+        transport_protocols=None,
     ):
         """Constructor of the HeteroClient class
 
@@ -135,9 +141,14 @@ class HeteroClient:
                 PREFERRED_META_OWNER groups keys by metadata owner; both same-node policies target the bound worker.
             service_discovery(ServiceDiscovery|CoordinatorServiceDiscovery): Initialized discovery instance used to
                 select the bound Worker. Host and port can be omitted when discovery is supplied.
+            transport_protocols(list): The allowed network data protocols for host traffic in priority order.
+                Each element must be a ClientTransportProtocol value, the list has at most 2 entries, and duplicate
+                protocols are rejected. None or an empty list selects AUTO: [TCP] in an SDK built without URMA,
+                [URMA, TCP] in a URMA-enabled SDK. Same-host SHM keeps priority over both. Default is None (AUTO).
 
         Raises:
             TypeError: Raise a type error if the input parameter is invalid.
+            ValueError: Raise a value error if the transport protocol list shape is invalid.
         """
         args = [
             ["host", host, str],
@@ -156,6 +167,7 @@ class HeteroClient:
         if service_discovery is not None:
             args.append(["service_discovery", service_discovery, CoordinatorServiceDiscovery])
         validator.check_args_types(args)
+        transport_protocol_values = validate_transport_protocols(transport_protocols)
         if service_discovery is not None:
             if not service_discovery.initialized:
                 raise RuntimeError("Call service_discovery.init() before creating HeteroClient")
@@ -174,6 +186,7 @@ class HeteroClient:
             enableLocalCache=enable_local_cache,
             dataPlacementPolicy=data_placement_policy.value,
             serviceDiscovery=service_discovery.native_discovery if service_discovery else None,
+            transportProtocols=transport_protocol_values,
         )
 
     @staticmethod

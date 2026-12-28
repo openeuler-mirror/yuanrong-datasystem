@@ -19,6 +19,8 @@
  */
 #include <map>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include <pybind11/numpy.h>
 
@@ -45,7 +47,8 @@ ConnectOptions BuildKvConnectOptions(const std::string &host, int32_t port, int3
                                      const std::string &tenantId, bool enableLocalCache,
                                      DataPlacementPolicy dataPlacementPolicy, int32_t reqTimeoutMs,
                                      uint64_t fastTransportMemSize,
-                                     std::shared_ptr<IServiceDiscovery> serviceDiscovery)
+                                     std::shared_ptr<IServiceDiscovery> serviceDiscovery,
+                                     std::vector<ClientTransportProtocol> transportProtocols)
 {
     return ConnectOptions{ .host = host,
                            .port = port,
@@ -61,7 +64,8 @@ ConnectOptions BuildKvConnectOptions(const std::string &host, int32_t port, int3
                            .enableLocalCache = enableLocalCache,
                            .dataPlacementPolicy = dataPlacementPolicy,
                            .serviceDiscovery = serviceDiscovery,
-                           .fastTransportMemSize = fastTransportMemSize };
+                           .fastTransportMemSize = fastTransportMemSize,
+                           .transportProtocols = std::move(transportProtocols) };
 }
 }  // namespace
 
@@ -229,41 +233,50 @@ PybindDefineRegisterer g_pybind_define_f_KVClient("KVClient", PRIORITY_LOW, [](c
         .value("PREFERRED_META_OWNER", DataPlacementPolicy::PREFERRED_META_OWNER)
         .export_values();
 
+    py::enum_<ClientTransportProtocol>(*m, "ClientTransportProtocol")
+        .value("TCP", ClientTransportProtocol::TCP)
+        .value("URMA", ClientTransportProtocol::URMA)
+        .export_values();
+
     py::class_<ObjectClientImpl, std::shared_ptr<ObjectClientImpl>>(*m, "KVClient")
         .def(py::init([](const std::string &host, int32_t port, int32_t connectTimeoutMs, const std::string &token,
                          const std::string &clientPublicKey, const std::string &clientPrivateKey,
                          const std::string &serverPublicKey, const std::string &accessKey, const std::string &secretKey,
                          const std::string &tenantId, int32_t reqTimeoutMs,
                          uint64_t fastTransportMemSize, const bool enableLocalCache,
-                         const DataPlacementPolicy dataPlacementPolicy) {
+                         const DataPlacementPolicy dataPlacementPolicy,
+                         const std::vector<ClientTransportProtocol> &transportProtocols) {
             auto connectOpts = BuildKvConnectOptions(host, port, connectTimeoutMs, token, clientPublicKey,
                                                      clientPrivateKey, serverPublicKey, accessKey, secretKey, tenantId,
                                                      enableLocalCache, dataPlacementPolicy, reqTimeoutMs,
-                                                     fastTransportMemSize, nullptr);
+                                                     fastTransportMemSize, nullptr, transportProtocols);
             return std::make_unique<ObjectClientImpl>(connectOpts);
         }),
         py::arg("host"), py::arg("port"), py::arg("connectTimeoutMs"), py::arg("token"),
         py::arg("clientPublicKey"), py::arg("clientPrivateKey"), py::arg("serverPublicKey"), py::arg("accessKey"),
         py::arg("secretKey"), py::arg("tenantId"), py::arg("reqTimeoutMs"), py::arg("fastTransportMemSize"),
         py::arg("enableLocalCache") = true,
-        py::arg("dataPlacementPolicy") = DataPlacementPolicy::PREFERRED_SAME_NODE)
+        py::arg("dataPlacementPolicy") = DataPlacementPolicy::PREFERRED_SAME_NODE,
+        py::arg("transportProtocols") = std::vector<ClientTransportProtocol>{})
         .def(py::init([](const std::string &host, int32_t port, int32_t connectTimeoutMs, const std::string &token,
                          const std::string &clientPublicKey, const std::string &clientPrivateKey,
                          const std::string &serverPublicKey, const std::string &accessKey, const std::string &secretKey,
                          const std::string &tenantId, int32_t reqTimeoutMs,
                          uint64_t fastTransportMemSize, std::shared_ptr<IServiceDiscovery> serviceDiscovery,
-                         const bool enableLocalCache, const DataPlacementPolicy dataPlacementPolicy) {
+                         const bool enableLocalCache, const DataPlacementPolicy dataPlacementPolicy,
+                         const std::vector<ClientTransportProtocol> &transportProtocols) {
             auto connectOpts = BuildKvConnectOptions(host, port, connectTimeoutMs, token, clientPublicKey,
                                                      clientPrivateKey, serverPublicKey, accessKey, secretKey, tenantId,
                                                      enableLocalCache, dataPlacementPolicy, reqTimeoutMs,
-                                                     fastTransportMemSize, serviceDiscovery);
+                                                     fastTransportMemSize, serviceDiscovery, transportProtocols);
             return std::make_unique<ObjectClientImpl>(connectOpts);
         }),
         py::arg("host"), py::arg("port"), py::arg("connectTimeoutMs"), py::arg("token"),
         py::arg("clientPublicKey"), py::arg("clientPrivateKey"), py::arg("serverPublicKey"), py::arg("accessKey"),
         py::arg("secretKey"), py::arg("tenantId"), py::arg("reqTimeoutMs"), py::arg("fastTransportMemSize"),
         py::arg("serviceDiscovery"), py::arg("enableLocalCache") = true,
-        py::arg("dataPlacementPolicy") = DataPlacementPolicy::PREFERRED_SAME_NODE)
+        py::arg("dataPlacementPolicy") = DataPlacementPolicy::PREFERRED_SAME_NODE,
+        py::arg("transportProtocols") = std::vector<ClientTransportProtocol>{})
         .def("Init",
              [](ObjectClientImpl &client) {
                 TraceGuard traceGuard = Trace::Instance().SetTraceUUID();
@@ -284,6 +297,28 @@ PybindDefineRegisterer g_pybind_define_f_KVClient("KVClient", PRIORITY_LOW, [](c
                 access.ObjectKeyRef(key)
                     .WriteModeProvider([writeMode] { return static_cast<int>(writeMode); })
                     .TtlSecondProvider([ttlSecond] { return ttlSecond; })
+                    .Result(rc)
+                    .DataSize(info.size)
+                    .Record();
+                return rc;
+             })
+        .def("Append",
+             [](ObjectClientImpl &client, const std::string &key, const py::buffer &val, WriteMode writeMode,
+                uint32_t ttlSecond, bool isUpdateTtl, uint32_t initialCapacityBytes, uint64_t maxTotalSizeBytes) {
+                TraceGuard traceGuard = Trace::Instance().SetRequestTraceUUID();
+                py::buffer_info info(val.request());
+                StringView strView(reinterpret_cast<const char *>(info.ptr), info.size);
+                AppendParam param{ .writeMode = writeMode,
+                                   .ttlSecond = ttlSecond,
+                                   .isUpdateTtl = isUpdateTtl,
+                                   .initialCapacityBytes = initialCapacityBytes,
+                                   .maxTotalSizeBytes = maxTotalSizeBytes };
+                auto access = AccessRecorder::Object(AccessRecorderKey::DS_KV_CLIENT_APPEND);
+                Status rc = client.Append(key, strView, param);
+                access.ObjectKeyRef(key)
+                    .WriteModeProvider([writeMode] { return static_cast<int>(writeMode); })
+                    .TtlSecondProvider([ttlSecond] { return ttlSecond; })
+                    .AppendOptions(isUpdateTtl, initialCapacityBytes, maxTotalSizeBytes)
                     .Result(rc)
                     .DataSize(info.size)
                     .Record();

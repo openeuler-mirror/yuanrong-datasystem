@@ -230,6 +230,10 @@ companion. The source currently implements the following consolidation boundary:
     boundary currently covers `KVClient` only; the other SDK client families remain unchanged.
   - General batch APIs accept up to 10,000 keys. `Exist` accepts up to 100,000 keys, so one query can cover the
     32,768 cache blocks required by a 1 Mi-token context with 32 tokens per key.
+  - Python `KVClient.append` binds `ObjectClientImpl::Append` with expanded keyword arguments and rejects
+    `enableLocalCache=True` clients with `K_NOT_SUPPORTED`, matching the C++ Append contract. The pybind lambda
+    constructs the C++ `AppendParam` from those arguments; the binding records `DS_KV_CLIENT_APPEND` access logs
+    via `AppendOptions`.
   - Public `KVClient::Get` overloads and their Python, Java, and Go facades do not expose a per-call subscription
     timeout. They pass zero to the shared object-client backend, so an absent or unpublished object is not awaited;
     `ConnectOptions::requestTimeoutMs` remains the whole-call deadline. `ObjectClient::Get` retains its explicit
@@ -727,6 +731,16 @@ handler. Clearing the Router handler synchronously excludes later callback acces
   its own reachable IPv4 via `DS_HIXL_D2RH_LOCAL_IP`. Endpoint selection does not probe the network or select a replica.
   Only the HIXL engines consume the relay-pool specification. FabricMem and BufferPool transfers not using SHM
   group descriptors by **target engine endpoint**. `MultiPublish` follows the confirmed copy in both paths.
+- Python exposes the transport policy through `yr.datasystem.ClientTransportProtocol` (`TCP`, `URMA`) and a
+  `transport_protocols` keyword on the `KVClient`, `ObjectClient`, and `HeteroClient` constructors. The pybind
+  `KVClient`/`ObjectClient`/`HeteroClient` constructors accept a `transportProtocols` vector of
+  `datasystem::ClientTransportProtocol` and copy it into `ConnectOptions::transportProtocols`; the Python wrappers
+  validate the list (max two entries, no duplicates, wrapper-enum elements only) in
+  `object_client.validate_transport_protocols` and append the native values as the last constructor argument
+  (keyword `transportProtocols` for `HeteroClient`). `None`/empty maps to the AUTO default. `ClientTransportProtocol`
+  lives in `object_client.py` next to `WriteMode` and is re-exported by `kv_client.py` and `hetero_client.py`;
+  defining it in `object_client.py` keeps that module from importing `kv_client.py` (which already imports
+  `object_client.py`). The package lazy export resolves to `object_client.py`.
 - Python multi-buffer reads and writes query the calling thread's current device once per call.
   The caller must ensure every address across all keys belongs to that device; the SDK does not check individual pointers.
 - Python exposes `CoordinatorServiceDiscovery`. When a

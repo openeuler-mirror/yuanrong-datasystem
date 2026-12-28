@@ -288,6 +288,109 @@ class TestKVClientMethods(unittest.TestCase):
         self.assertRaisesRegex(RuntimeError, "The objectKey should not be empty.", client.set, key1, val1)
         self.assertRaisesRegex(RuntimeError, "The dataSize value should be bigger than zero.", client.set, key2, val2)
 
+    def test_append_get_roundtrip(self):
+        """
+        Features: Success to append suffixes to a key and read the joined value back.
+        """
+        Context.set_trace_id("test_append_get_roundtrip")
+        key = self.random_str()
+        val1 = self.random_str(20)
+        val2 = self.random_str(30)
+        val3 = self.random_str(10)
+        client = KVClient(self.host, self.port, enable_local_cache=False)
+        client.init()
+        client.append(key, val1)
+        client.append(key, val2, write_mode=WriteMode.NONE_L2_CACHE_EVICT)
+        client.append(key, val3, ttl_second=60)
+        self.assertEqual(client.get([key], True), [val1 + val2 + val3])
+        client.delete([key])
+
+    def test_append_bytes_roundtrip(self):
+        """
+        Features: Success to append bytes values and read them back.
+        """
+        Context.set_trace_id("test_append_bytes_roundtrip")
+        key = self.random_str()
+        val1 = self.random_str(16).encode()
+        val2 = bytes(bytearray(range(32)))
+        client = KVClient(self.host, self.port, enable_local_cache=False)
+        client.init()
+        client.append(key, val1, initial_capacity_bytes=1024)
+        client.append(key, val2)
+        self.assertEqual(client.get([key]), [val1 + val2])
+        client.delete([key])
+
+    def test_append_out_of_range(self):
+        """
+        Features: Fail to append when the suffix exceeds max_total_size_bytes.
+        """
+        Context.set_trace_id("test_append_out_of_range")
+        key = self.random_str()
+        val1 = self.random_str(10)
+        val2 = self.random_str(20)
+        client = KVClient(self.host, self.port, enable_local_cache=False)
+        client.init()
+        client.append(key, val1, max_total_size_bytes=15)
+        with self.assertRaises(RuntimeError):
+            client.append(key, val2)
+        client.delete([key])
+
+    def test_append_invalid_args(self):
+        """
+        Features: Fail to append with invalid key, empty val or wrong type.
+        """
+        Context.set_trace_id("test_append_invalid_args")
+        key = self.random_str()
+        val = self.random_str(20)
+        client = KVClient(self.host, self.port, enable_local_cache=False)
+        client.init()
+        with self.assertRaises(RuntimeError) as err:
+            client.append('', val)
+        self.assertRegex(str(err.exception), "empty objectKey|objectKey should not be empty")
+        with self.assertRaisesRegex(RuntimeError, "Append suffix is empty"):
+            client.append(key, '')
+        with self.assertRaises(TypeError):
+            client.append(key, 12345)
+        with self.assertRaises(TypeError):
+            client.append(key, val, ttl_second="60")
+        with self.assertRaisesRegex(ValueError, "append only supports"):
+            client.append(key, val, write_mode=WriteMode.WRITE_THROUGH_L2_CACHE)
+
+    def test_append_local_cache_unsupported(self):
+        """
+        Features: Fail to append when the local cache mode is enabled.
+        """
+        Context.set_trace_id("test_append_local_cache_unsupported")
+        key = self.random_str()
+        val = self.random_str(20)
+        client = KVClient(self.host, self.port)
+        client.init()
+        with self.assertRaisesRegex(RuntimeError, "Append requires routed mode"):
+            client.append(key, val)
+
+    def test_transport_protocols_validation(self):
+        """
+        Features: Validate transport_protocols input shape before native client construction.
+        """
+        from yr.datasystem.object_client import ClientTransportProtocol, validate_transport_protocols
+
+        self.assertEqual(validate_transport_protocols(None), [])
+        self.assertEqual(validate_transport_protocols([]), [])
+        self.assertEqual(
+            validate_transport_protocols([ClientTransportProtocol.TCP, ClientTransportProtocol.URMA]),
+            [ClientTransportProtocol.TCP.value, ClientTransportProtocol.URMA.value],
+        )
+        with self.assertRaises(TypeError):
+            validate_transport_protocols("TCP")
+        with self.assertRaises(TypeError):
+            validate_transport_protocols(["TCP"])
+        with self.assertRaisesRegex(ValueError, "more than 2"):
+            validate_transport_protocols(
+                [ClientTransportProtocol.TCP, ClientTransportProtocol.URMA, ClientTransportProtocol.TCP]
+            )
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            validate_transport_protocols([ClientTransportProtocol.TCP, ClientTransportProtocol.TCP])
+
     def test_state_get_read_only_buffers(self):
         """
         Features: Success to get read only buffers and then get memory view from the buffers.
