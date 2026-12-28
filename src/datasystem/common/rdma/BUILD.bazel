@@ -22,6 +22,20 @@ ds_cc_library(
 )
 
 ds_cc_library(
+    name="urma_wr_token",
+    srcs=["urma_wr_token.cpp"],
+    hdrs=["urma_wr_token.h"],
+    deps=[
+        "//src/datasystem/common/flags:dynamic_flag_config",
+        "//src/datasystem/common/inject:common_inject",
+        "//src/datasystem/common/log:common_log",
+        "//include/datasystem/utils:utils_headers",
+        "//src/datasystem/common/util:status_helper",
+        "@com_github_apache_brpc//:brpc",
+    ],
+)
+
+ds_cc_library(
     name="urma_resource_header",
     hdrs=[
         "rdma_util.h",
@@ -32,6 +46,7 @@ ds_cc_library(
     deps=[
         ":fast_transport_base_header",
         ":urma_send_lane",
+        ":urma_wr_token",
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/shared_memory:common_shared_memory",
         "//src/datasystem/common/util:net_util",
@@ -90,6 +105,7 @@ ds_cc_library(
             "urma_manager.h",
             "urma_port_status_provider.h",
             "urma_resource.h",
+            "urma_wr_token.h",
             "ucp_dlopen_util.h",
             "ucp_endpoint.h",
             "ucp_manager.h",
@@ -166,10 +182,12 @@ ds_cc_library(
     deps=[
         ":fast_transport_base_header",
         ":urma_dlopen_util",
+        ":urma_wr_token",
         ":urma_send_lane",
         "//src/datasystem/common/object_cache:ub_port_health",
         "//src/datasystem/common/device/nvidia:cuda_host_memory",
         "//src/datasystem/common/flags:ds_flags",
+        "//src/datasystem/common/flags:dynamic_flag_config",
         "//src/datasystem/common/log:common_log",
         "//src/datasystem/common/perf:common_perf",
         "//src/datasystem/common/rpc:rpc_channel",

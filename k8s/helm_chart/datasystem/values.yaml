@@ -389,6 +389,14 @@ global:
     sharedMemoryDistributionPolicy: "interleave_all_numa"
     # Startup-only INFO threshold in microseconds for URMA polling-mode logs; must be positive.
     urmaLogThresholdUs: 500
+    # Process-wide outstanding WR limit; 0 disables admission. Startup only, range [0, 65536].
+    # Ignored (forced to 0 with a startup warning) when enablePipelineH2d=true: H2D pipeline mode and
+    # outstanding-WR admission are mutually exclusive.
+    urmaWrTokenCapacity: 100
+    # Maximum admission wait in microseconds, also bounded by the API deadline. Range [0, 60000].
+    urmaWrTokenWaitUs: 5000
+    # Stalled WR age before Jetty retirement, in milliseconds. Range [1, 60000].
+    urmaWrTokenRecoveryTimeoutMs: 5000
     # Register the whole arena as segment during init, otherwise, register each object as a segment.
     urmaRegisterWholeArena: true
     # Use URMA completion notifications instead of polling sleeps; restart required.

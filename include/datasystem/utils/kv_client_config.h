@@ -178,6 +178,33 @@ public:
         Builder &UbFaultIsolationEnable(bool enable);
 
         /**
+         * @brief Set the process-level outstanding WR token capacity for this Client SDK process.
+         * @param[in] capacity WR count in [0, 65536]; 0 disables WR token admission. Default 100. Shared and fixed
+         * at the first KVClient Init. When not set, the DATASYSTEM_URMA_WR_TOKEN_CAPACITY environment variable
+         * applies (validated identically); otherwise the flag default is used.
+         * @return Reference to self for chaining.
+         */
+        Builder &UrmaWrTokenCapacity(uint32_t capacity);
+
+        /**
+         * @brief Set the total admission wait budget for one logical URMA transfer.
+         * @param[in] waitUs Budget in microseconds in [0, 60000]; 0 makes a single immediate attempt. Default 5000.
+         * Shared and fixed at the first KVClient Init. When not set, the DATASYSTEM_URMA_WR_TOKEN_WAIT_US
+         * environment variable applies (validated identically); otherwise the flag default is used.
+         * @return Reference to self for chaining.
+         */
+        Builder &UrmaWrTokenWaitUs(uint32_t waitUs);
+
+        /**
+         * @brief Set the stalled WR recovery threshold and retry interval.
+         * @param[in] timeoutMs Milliseconds in [1, 60000]. Default 5000. Shared and fixed at the first KVClient
+         * Init. When not set, the DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS environment variable applies
+         * (validated identically); otherwise the flag default is used.
+         * @return Reference to self for chaining.
+         */
+        Builder &UrmaWrTokenRecoveryTimeoutMs(uint32_t timeoutMs);
+
+        /**
          * @brief Validate and build KVClientConfig.
          * @param[out] config Built config.
          * @return K_OK on success; the error code otherwise.

@@ -368,6 +368,15 @@ void Trace::InvalidateSubTraceID()
 
 void Trace::AddDownstreamPhase(LatencySummaryPhase phase, uint64_t durationUs)
 {
+    // One request may split into many WRs and retry admission. Keep its wait total in one slot.
+    if (phase == LatencySummaryPhase::URMA_WR_TOKEN_WAIT) {
+        for (uint16_t i = 0; i < downstreamPhases_.count; ++i) {
+            if (downstreamPhases_.entries[i].phase == phase) {
+                downstreamPhases_.entries[i].durationUs += durationUs;
+                return;
+            }
+        }
+    }
     downstreamPhases_.Add(phase, durationUs);
 }
 

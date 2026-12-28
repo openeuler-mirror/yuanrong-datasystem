@@ -34,6 +34,7 @@
 #include "datasystem/utils/kv_client_config.h"
 
 #include "datasystem/common/constants.h"
+#include "datasystem/common/util/raii.h"
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
@@ -619,6 +620,164 @@ TEST_F(FlagsTest, KVClientConfigBuilderAggregatesInvalidValues)
     EXPECT_THAT(status.GetMsg(), testing::HasSubstr("LogAsyncQueueSize"));
     EXPECT_THAT(status.GetMsg(), testing::HasSubstr("UrmaSendLaneCountPerPeer"));
     EXPECT_TRUE(config.GetArgs().empty());
+}
+
+TEST_F(FlagsTest, KVClientConfigBuilderStoresUrmaWrTokenValues)
+{
+    KVClientConfig config;
+    Status status = KVClientConfig::Builder()
+                        .UrmaWrTokenCapacity(150)
+                        .UrmaWrTokenWaitUs(2000)
+                        .UrmaWrTokenRecoveryTimeoutMs(60000)
+                        .Build(config);
+    ASSERT_EQ(status, Status::OK());
+    ASSERT_EQ(config.GetArgs().at("urma_wr_token_capacity"), "150");
+    ASSERT_EQ(config.GetArgs().at("urma_wr_token_wait_us"), "2000");
+    ASSERT_EQ(config.GetArgs().at("urma_wr_token_recovery_timeout_ms"), "60000");
+}
+
+TEST_F(FlagsTest, KVClientConfigBuilderRejectsOutOfRangeUrmaWrTokenValues)
+{
+    KVClientConfig config;
+    Status status = KVClientConfig::Builder()
+                        .UrmaWrTokenCapacity(65537)
+                        .UrmaWrTokenWaitUs(60001)
+                        .UrmaWrTokenRecoveryTimeoutMs(0)
+                        .Build(config);
+    ASSERT_EQ(status.GetCode(), StatusCode::K_INVALID);
+    EXPECT_THAT(status.GetMsg(), testing::HasSubstr("UrmaWrTokenCapacity"));
+    EXPECT_THAT(status.GetMsg(), testing::HasSubstr("UrmaWrTokenWaitUs"));
+    EXPECT_THAT(status.GetMsg(), testing::HasSubstr("UrmaWrTokenRecoveryTimeoutMs"));
+    EXPECT_TRUE(config.GetArgs().empty());
+}
+
+TEST_F(FlagsTest, UrmaWrTokenEnvFallbackAppliesWhenBuilderFieldAbsent)
+{
+    EnvGuard envGuard({
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "50" },
+        { "DATASYSTEM_URMA_WR_TOKEN_WAIT_US", "2000" },
+        { "DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS", "60000" },
+    });
+    std::unordered_map<std::string, std::string> gflagArgs;
+    ASSERT_EQ(ApplyUrmaWrTokenEnvFallback(gflagArgs), Status::OK());
+    ASSERT_EQ(gflagArgs.at("urma_wr_token_capacity"), "50");
+    ASSERT_EQ(gflagArgs.at("urma_wr_token_wait_us"), "2000");
+    ASSERT_EQ(gflagArgs.at("urma_wr_token_recovery_timeout_ms"), "60000");
+}
+
+TEST_F(FlagsTest, UrmaWrTokenEnvFallbackYieldsToExplicitBuilderValues)
+{
+    EnvGuard envGuard({
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "50" },
+        { "DATASYSTEM_URMA_WR_TOKEN_WAIT_US", "50" },
+        { "DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS", "50" },
+    });
+    KVClientConfig config;
+    ASSERT_EQ(KVClientConfig::Builder()
+                  .UrmaWrTokenCapacity(150)
+                  .UrmaWrTokenWaitUs(2000)
+                  .UrmaWrTokenRecoveryTimeoutMs(60000)
+                  .Build(config),
+              Status::OK());
+    std::unordered_map<std::string, std::string> gflagArgs = {
+        { "urma_wr_token_capacity", config.GetArgs().at("urma_wr_token_capacity") },
+        { "urma_wr_token_wait_us", config.GetArgs().at("urma_wr_token_wait_us") },
+        { "urma_wr_token_recovery_timeout_ms", config.GetArgs().at("urma_wr_token_recovery_timeout_ms") },
+    };
+    ASSERT_EQ(ApplyUrmaWrTokenEnvFallback(gflagArgs), Status::OK());
+    EXPECT_EQ(gflagArgs.at("urma_wr_token_capacity"), "150");
+    EXPECT_EQ(gflagArgs.at("urma_wr_token_wait_us"), "2000");
+    EXPECT_EQ(gflagArgs.at("urma_wr_token_recovery_timeout_ms"), "60000");
+}
+
+TEST_F(FlagsTest, UrmaWrTokenEnvFallbackRejectsInvalidValues)
+{
+    const std::vector<std::pair<std::string, std::string>> invalid = {
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "65537" },
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "" },
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "not-a-number" },
+        { "DATASYSTEM_URMA_WR_TOKEN_WAIT_US", "60001" },
+        { "DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS", "0" },
+    };
+    for (const auto &entry : invalid) {
+        EnvGuard envGuard({ entry });
+        std::unordered_map<std::string, std::string> gflagArgs;
+        const auto rc = ApplyUrmaWrTokenEnvFallback(gflagArgs);
+        ASSERT_EQ(rc.GetCode(), StatusCode::K_INVALID) << entry.first << "=" << entry.second;
+        EXPECT_NE(rc.GetMsg().find(entry.first), std::string::npos);
+        EXPECT_TRUE(gflagArgs.empty());
+    }
+}
+
+TEST_F(FlagsTest, ApplyUrmaWrTokenEnvToFlagsAppliesValidEnvironment)
+{
+    const auto oldCapacity = FLAGS_urma_wr_token_capacity;
+    const auto oldWait = FLAGS_urma_wr_token_wait_us;
+    const auto oldRecovery = FLAGS_urma_wr_token_recovery_timeout_ms;
+    Raii restore([&] {
+        FLAGS_urma_wr_token_capacity = oldCapacity;
+        FLAGS_urma_wr_token_wait_us = oldWait;
+        FLAGS_urma_wr_token_recovery_timeout_ms = oldRecovery;
+    });
+    EnvGuard envGuard({
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "50" },
+        { "DATASYSTEM_URMA_WR_TOKEN_WAIT_US", "2000" },
+        { "DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS", "60000" },
+    });
+    ASSERT_EQ(ApplyUrmaWrTokenEnvToFlags(), Status::OK());
+    EXPECT_EQ(FLAGS_urma_wr_token_capacity, 50u);
+    EXPECT_EQ(FLAGS_urma_wr_token_wait_us, 2000u);
+    EXPECT_EQ(FLAGS_urma_wr_token_recovery_timeout_ms, 60000u);
+}
+
+TEST_F(FlagsTest, ApplyUrmaWrTokenEnvToFlagsKeepsFlagsWithoutEnvironment)
+{
+    const auto oldCapacity = FLAGS_urma_wr_token_capacity;
+    const auto oldWait = FLAGS_urma_wr_token_wait_us;
+    const auto oldRecovery = FLAGS_urma_wr_token_recovery_timeout_ms;
+    Raii restore([&] {
+        FLAGS_urma_wr_token_capacity = oldCapacity;
+        FLAGS_urma_wr_token_wait_us = oldWait;
+        FLAGS_urma_wr_token_recovery_timeout_ms = oldRecovery;
+    });
+    FLAGS_urma_wr_token_capacity = 17;
+    FLAGS_urma_wr_token_wait_us = 300;
+    FLAGS_urma_wr_token_recovery_timeout_ms = 1000;
+    ASSERT_EQ(ApplyUrmaWrTokenEnvToFlags(), Status::OK());
+    EXPECT_EQ(FLAGS_urma_wr_token_capacity, 17u);
+    EXPECT_EQ(FLAGS_urma_wr_token_wait_us, 300u);
+    EXPECT_EQ(FLAGS_urma_wr_token_recovery_timeout_ms, 1000u);
+}
+
+TEST_F(FlagsTest, ApplyUrmaWrTokenEnvToFlagsRejectsInvalidValues)
+{
+    const auto oldCapacity = FLAGS_urma_wr_token_capacity;
+    const auto oldWait = FLAGS_urma_wr_token_wait_us;
+    const auto oldRecovery = FLAGS_urma_wr_token_recovery_timeout_ms;
+    Raii restore([&] {
+        FLAGS_urma_wr_token_capacity = oldCapacity;
+        FLAGS_urma_wr_token_wait_us = oldWait;
+        FLAGS_urma_wr_token_recovery_timeout_ms = oldRecovery;
+    });
+    const std::vector<std::pair<std::string, std::string>> invalid = {
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "65537" },
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "" },
+        { "DATASYSTEM_URMA_WR_TOKEN_CAPACITY", "not-a-number" },
+        { "DATASYSTEM_URMA_WR_TOKEN_WAIT_US", "60001" },
+        { "DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS", "0" },
+    };
+    for (const auto &entry : invalid) {
+        EnvGuard envGuard({ entry });
+        FLAGS_urma_wr_token_capacity = oldCapacity;
+        FLAGS_urma_wr_token_wait_us = oldWait;
+        FLAGS_urma_wr_token_recovery_timeout_ms = oldRecovery;
+        const auto rc = ApplyUrmaWrTokenEnvToFlags();
+        ASSERT_EQ(rc.GetCode(), StatusCode::K_INVALID) << entry.first << "=" << entry.second;
+        EXPECT_NE(rc.GetMsg().find(entry.first), std::string::npos);
+        EXPECT_EQ(FLAGS_urma_wr_token_capacity, oldCapacity);
+        EXPECT_EQ(FLAGS_urma_wr_token_wait_us, oldWait);
+        EXPECT_EQ(FLAGS_urma_wr_token_recovery_timeout_ms, oldRecovery);
+    }
 }
 
 TEST_F(FlagsTest, KVClientConfigBuilderValidatesLogName)
@@ -1238,6 +1397,40 @@ TEST_F(FlagsTest, UrmaSendLaneCountPerPeerMustBePositive)
     EXPECT_EQ(FLAGS_urma_send_lane_count_per_peer, 16u);
 
     FLAGS_urma_send_lane_count_per_peer = oldLaneCount;
+}
+
+TEST_F(FlagsTest, UrmaWrTokenProductionDefaults)
+{
+    EXPECT_EQ(FLAGS_urma_wr_token_capacity, 100u);
+    EXPECT_EQ(FLAGS_urma_wr_token_wait_us, 5000u);
+    EXPECT_EQ(FLAGS_urma_wr_token_recovery_timeout_ms, 5000u);
+}
+
+TEST_F(FlagsTest, UrmaWrTokenConfigurationBoundaries)
+{
+    const auto oldCapacity = FLAGS_urma_wr_token_capacity;
+    const auto oldWait = FLAGS_urma_wr_token_wait_us;
+    const auto oldRecovery = FLAGS_urma_wr_token_recovery_timeout_ms;
+    Raii restore([&] {
+        FLAGS_urma_wr_token_capacity = oldCapacity;
+        FLAGS_urma_wr_token_wait_us = oldWait;
+        FLAGS_urma_wr_token_recovery_timeout_ms = oldRecovery;
+    });
+    std::string error;
+    ASSERT_TRUE(SetCommandLineOption("urma_wr_token_capacity", "0", error)) << error;
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_capacity", "65536", error));
+    EXPECT_FALSE(SetCommandLineOption("urma_wr_token_capacity", "65537", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_capacity", "64", error));
+    EXPECT_FALSE(SetCommandLineOption("urma_wr_token_capacity", "-1", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_wait_us", "0", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_wait_us", "60000", error));
+    EXPECT_FALSE(SetCommandLineOption("urma_wr_token_wait_us", "60001", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_wait_us", "5000", error));
+    EXPECT_FALSE(SetCommandLineOption("urma_wr_token_recovery_timeout_ms", "0", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_recovery_timeout_ms", "1", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_recovery_timeout_ms", "60000", error));
+    EXPECT_FALSE(SetCommandLineOption("urma_wr_token_recovery_timeout_ms", "60001", error));
+    EXPECT_TRUE(SetCommandLineOption("urma_wr_token_recovery_timeout_ms", "1000", error));
 }
 
 TEST_F(FlagsTest, ConvergedUrmaPolicyFlagsAreNotRegistered)

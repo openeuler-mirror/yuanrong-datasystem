@@ -37,6 +37,15 @@ ds_cc_test(
     ],
 )
 
+ds_cc_test(
+    name = "urma_wr_token_test",
+    srcs = ["urma_wr_token_test.cpp"],
+    deps = [
+        "//src/datasystem/common/rdma:urma_wr_token",
+        "//src/datasystem/common/util:raii",
+    ],
+)
+
 URMA_COMPATIBLE_WITH = select({
     "//:enable_urma": [],
     "//:enable_urma_mock": [],

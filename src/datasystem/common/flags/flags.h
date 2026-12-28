@@ -26,6 +26,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "datasystem/utils/status.h"
+
 namespace datasystem {
 class KVClientConfig;
 }
@@ -186,6 +188,28 @@ void LinkCommonFlagsValidators();
  * @return True if the flag was explicitly set via argv or KVClientConfig.
  */
 bool WasCommandLineFlagSpecified(const char *name);
+
+/**
+ * @brief Apply DATASYSTEM_URMA_WR_TOKEN_* environment fallback for client WR token flags.
+ *
+ * Called once by the first KVClient Init, after Builder-provided gflag args are collected.
+ * For each WR token flag not explicitly present in gflagArgs, an environment variable value
+ * is validated (same range as the flag validators) and inserted. Explicit gflagArgs values
+ * take priority and the environment variable is ignored with one INFO log.
+ * @param[in,out] gflagArgs Flag name-value pairs to update in place.
+ * @return K_OK on success; K_INVALID with the environment variable name on an invalid value.
+ */
+Status ApplyUrmaWrTokenEnvFallback(std::unordered_map<std::string, std::string> &gflagArgs);
+
+/**
+ * @brief Apply DATASYSTEM_URMA_WR_TOKEN_* environment values directly to the WR token flags.
+ *
+ * For legacy client Init paths that have no KVClientConfig. Values are validated with the same
+ * ranges as the flag validators. Callers must invoke it only while the process-level config is
+ * not frozen (g_hasKvClientProcessConfig == false), so Builder-provided values keep priority.
+ * @return K_OK on success; K_INVALID with the environment variable name on an invalid value.
+ */
+Status ApplyUrmaWrTokenEnvToFlags();
 
 /**
  * @brief Get program invocation short name.

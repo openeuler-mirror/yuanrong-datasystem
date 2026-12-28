@@ -52,6 +52,9 @@
 #include "datasystem/common/eventloop/timer_queue.h"
 #include "datasystem/common/flags/common_flags.h"
 #include "datasystem/common/inject/inject_point.h"
+#include "datasystem/common/log/latency_phase.h"
+#include "datasystem/common/log/access_recorder.h"
+#include "datasystem/common/log/log_sampler.h"
 #include "datasystem/common/kvstore/coordination_keys.h"
 #include "datasystem/common/object_cache/object_append_state.h"
 #include "datasystem/common/object_cache/safe_table.h"
@@ -66,9 +69,13 @@
 #include "datasystem/common/rdma/fast_transport_manager_wrapper.h"
 #include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/rpc/rpc_message.h"
+#include "datasystem/common/rpc/bthread_utils.h"
 #include "datasystem/common/rpc/rpc_server.h"
 #include "datasystem/common/rpc/rpc_server_stream_base.h"
 #include "datasystem/common/rpc/rpc_stub_cache_mgr.h"
+#ifdef USE_URMA
+#include "datasystem/common/rdma/urma_wr_token.h"
+#endif
 #include "datasystem/common/shared_memory/allocator.h"
 #include "datasystem/common/shared_memory/delayed_release_shm_manager.h"
 #include "datasystem/common/transfer/hixl/hixl_runtime.h"
@@ -101,6 +108,7 @@
 #include "datasystem/worker/object_cache/service/worker_oc_service_append_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_delete_impl.h"
 #include "datasystem/worker/object_cache/service/worker_oc_service_multi_publish_impl.h"
+#include "datasystem/worker/object_cache/service/worker_query_and_get_impl.h"
 #include "datasystem/worker/object_cache/worker_oc_constants.h"
 #include "datasystem/worker/object_cache/worker_oc_service_impl.h"
 #include "datasystem/worker/object_cache/worker_worker_oc_service_impl.h"
@@ -1884,7 +1892,7 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BlockingRemoteGetAdmissionFailureFallsBac
     FLAGS_enable_transport_fallback = true;
     BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
     BINEXPECT_CALL(&datasystem::CheckTransportConnectionStable, (_, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
@@ -1915,7 +1923,7 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BlockingRemoteGetAdmissionFailureRejectsP
     FLAGS_enable_transport_fallback = true;
     BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
     BINEXPECT_CALL(&datasystem::CheckTransportConnectionStable, (_, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
@@ -1944,7 +1952,7 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BlockingRemoteGetAdmissionFailureReturnsU
     FLAGS_enable_transport_fallback = false;
     BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
     BINEXPECT_CALL(&datasystem::CheckTransportConnectionStable, (_, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
@@ -1981,10 +1989,10 @@ TEST_F(WorkerOcRemoteGetAdmissionTest, BatchAdmissionPinsRequestToTcpBeforeLaneA
     FLAGS_enable_transport_fallback = true;
     BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
     BINEXPECT_CALL(&datasystem::AcquireUrmaSendLane, (_, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaWritePayloadWithLane, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaGatherWrite, (_, _, _, _, _, _)).Times(0);
-    BINEXPECT_CALL(&datasystem::UrmaGatherWriteWithLane, (_, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaWritePayloadWithLane, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaGatherWrite, (_, _, _, _, _, _, _)).Times(0);
+    BINEXPECT_CALL(&datasystem::UrmaGatherWriteWithLane, (_, _, _, _, _, _, _)).Times(0);
     WorkerWorkerOCServiceImpl remoteService(
         impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
         []() { return cluster::ControlBackendObservation{}; });
@@ -2022,6 +2030,183 @@ TEST_F(WorkerOcServiceImplTest, DisabledUrmaRejectsStaleSingleAndMixedBatchReads
     EXPECT_EQ(service.PrepareBatchGetObjectRemoteReq(batch, context).GetCode(), K_URMA_NEED_CONNECT);
     EXPECT_FALSE(context.IsUrmaTcpFallback());
 }
+
+TEST_F(WorkerOcServiceImplTest, QueryAndGetCollectsAdmissionWaitOnlyWhenSampled)
+{
+    WorkerQueryAndGetImpl service(nullptr, nullptr, HostPort("127.0.0.1", 0), nullptr);
+    std::shared_ptr<ServerUnaryWriterReader<QueryAndGetRspPb, QueryAndGetReqPb>> api;
+    bool sampled = true;
+    LatencyTraceConfig config{ 1000000000, 1000000000 };
+    Status result;
+    bool recordWait = true;
+    uint64_t waitUs = 11;
+    uint16_t dropped = 0;
+    std::vector<std::string> accessMessages;
+    BINEXPECT_CALL(&AccessRecorderManager::LogPerformance, (_, _, _, _, _, _, _, _))
+        .WillRepeatedly(Invoke([&](const std::string &, AccessKeyType, int64_t, int, const std::string &,
+                                   const std::string &request, const std::string &, uint64_t) {
+            accessMessages.push_back(request);
+            return Status::OK();
+        }));
+    BINEXPECT_CALL(&LogSampler::ShouldRecordAccess, (_)).WillRepeatedly(Invoke([&](AccessRecorderKey) {
+        return sampled;
+    }));
+    BINEXPECT_CALL(&GetServerLatencyTraceConfig, ()).WillRepeatedly(Invoke([&] { return config; }));
+    BINEXPECT_CALL(&WorkerQueryAndGetImpl::ReadAndAuthenticate, (_, _)).WillRepeatedly(Return(Status::OK()));
+    BINEXPECT_CALL(&WorkerQueryAndGetImpl::ProcessAndDeliver, (_, _)).WillRepeatedly(Invoke([&](const auto &, auto &) {
+        EXPECT_EQ(Trace::Instance().GetLatencyTickCount() > 0, sampled && config.LatencyTraceEnabled());
+        if (recordWait && Trace::Instance().GetLatencyTickCount() > 0) {
+            Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, waitUs);
+            Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, waitUs);
+            Trace::Instance().AddDownstreamPhaseDroppedCount(dropped);
+        }
+        return result;
+    }));
+    // Fast sampled requests use the existing access log; completion diagnostics keep the slow threshold.
+    for (int scenario = 0; scenario < 7; ++scenario) {
+        ScopedRequestContext context("query-wr-observe-" + std::to_string(scenario));
+        sampled = scenario != 3;
+        config = scenario == 4 ? LatencyTraceConfig{} : LatencyTraceConfig{ 1000000000, 1000000000 };
+        recordWait = scenario != 2;
+        waitUs = scenario == 5 ? 0 : 11;
+        dropped = scenario == 6 ? 2 : 0;
+        result = scenario == 1 ? Status(K_URMA_TRY_AGAIN, "admission rejected") : Status::OK();
+        accessMessages.clear();
+        EXPECT_EQ(service.QueryAndGet(api).GetCode(), result.GetCode());
+        EXPECT_EQ(accessMessages.size(), sampled ? 1u : 0u);
+        const auto &phases = Trace::Instance().GetDownstreamPhases();
+        if (sampled && config.LatencyTraceEnabled() && recordWait) {
+            ASSERT_EQ(phases.count, 1u);
+            EXPECT_EQ(phases.entries[0].durationUs, waitUs * 2);
+            ASSERT_EQ(accessMessages.size(), 1u);
+            EXPECT_NE(accessMessages[0].find("urma.wr_token_wait:" + std::to_string(waitUs * 2)), std::string::npos);
+            if (dropped != 0) {
+                EXPECT_NE(accessMessages[0].find("phase_dropped:2"), std::string::npos);
+            }
+        } else {
+            EXPECT_EQ(phases.count, 0u);
+            if (!accessMessages.empty()) {
+                EXPECT_EQ(accessMessages[0].find("latencySummary:"), std::string::npos);
+            }
+        }
+        if (scenario == 2 || scenario == 3 || scenario == 5 || scenario == 6) {
+            config = { 1, 1 };
+            service.LogCompletion(WorkerQueryAndGetImpl::RequestState{}, result, 2);
+        }
+    }
+}
+
+TEST_F(WorkerOcServiceImplTest, ParallelBatchDoesNotRunTbbTasksOnMigratableBthread)
+{
+    WorkerWorkerOCServiceImpl remoteService(
+        impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
+        []() { return cluster::ControlBackendObservation{}; });
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::PrepareAggregateMemory, (_, _)).WillRepeatedly(Return(Status::OK()));
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::GatherWrite, (_, _, _, _, _, _)).WillRepeatedly(Return(Status::OK()));
+    std::atomic<size_t> bthreadCalls{ 0 };
+    std::atomic<size_t> changedDeadline{ 0 };
+    std::chrono::steady_clock::time_point parentDeadline;
+    std::atomic<size_t> calls{ 0 };
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::GetObjectRemoteBatchWrite, (_, _, _, _, _))
+        .WillRepeatedly(Invoke([&](uint32_t, const GetObjectRemoteReqPb &,
+                                   std::vector<WorkerWorkerOCServiceImpl::ParallelRes> &,
+                                   std::shared_ptr<WorkerWorkerOCServiceImpl::AggregateMemory>,
+                                   WorkerWorkerOCServiceImpl::BatchTransportContext *) {
+            ++calls;
+            bthreadCalls += bthread_self() != 0;
+            changedDeadline += ApiDeadline::Instance().GetDeadline() != parentDeadline;
+            return Status::OK();
+        }));
+    for (int i = 0; i < 2; ++i) {
+        BatchGetObjectRemoteReqPb req;
+        for (size_t j = 0; j < 64; ++j) {
+            req.add_requests();
+        }
+        std::vector<WorkerWorkerOCServiceImpl::ParallelRes> results;
+        WorkerWorkerOCServiceImpl::BatchTransportContext transport;
+        Status status;
+        bthread_t task;
+        ASSERT_EQ(StartBackgroundTask(&task,
+                                      [&] {
+                                          ScopedRequestContext context("parallel-bthread");
+                                          ApiDeadline::Instance().InitUs(1000000);
+                                          parentDeadline = ApiDeadline::Instance().GetDeadline();
+                                          status = remoteService.ParallelBatchGetObject(req, results, transport);
+                                      }),
+                  0);
+        ASSERT_EQ(bthread_join(task, nullptr), 0);
+        DS_ASSERT_OK(status);
+    }
+    EXPECT_EQ(calls.load(), 128u);
+    EXPECT_EQ(bthreadCalls.load(), 0u);
+    EXPECT_EQ(changedDeadline.load(), 0u);
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::GatherWrite, (_, _, _, _, _, _))
+        .WillRepeatedly(Throw(std::runtime_error("parallel task failed")));
+    BatchGetObjectRemoteReqPb req;
+    req.add_requests();
+    std::vector<WorkerWorkerOCServiceImpl::ParallelRes> results;
+    WorkerWorkerOCServiceImpl::BatchTransportContext transport;
+    EXPECT_THROW(remoteService.ParallelBatchGetObject(req, results, transport), std::runtime_error);
+}
+
+#ifdef USE_URMA
+TEST_F(WorkerOcServiceImplTest, ParallelBatchAdmissionInheritsExpiredParentDeadline)
+{
+    WorkerWorkerOCServiceImpl remoteService(
+        impl_, topologyRuntime_.Engine()->Membership(), []() { return true; },
+        []() { return cluster::ControlBackendObservation{}; });
+    ScopedRequestContext parent("parallel-wr-deadline");
+    auto *parentContext = GetRequestContext();
+    ApiDeadline::Instance().InitUs(-1);
+    Trace::Instance().AddLatencyTick(LatencyTickKey::DATA_REMOTEGET_START);
+    Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, 7);
+    const auto caller = std::this_thread::get_id();
+
+    std::atomic<size_t> externalCalls{ 0 };
+    std::atomic<size_t> wrongDeadline{ 0 };
+    std::atomic<size_t> sharedParent{ 0 };
+    WrTokenBucket bucket(1);
+    WrToken held;
+    uint64_t waited = 0;
+    ASSERT_TRUE(bucket.Acquire(1, 0, std::chrono::steady_clock::now() + std::chrono::seconds(1), held, waited).IsOk());
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::PrepareAggregateMemory, (_, _)).WillRepeatedly(Return(Status::OK()));
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::GatherWrite, (_, _, _, _, _, _)).WillRepeatedly(Return(Status::OK()));
+    BINEXPECT_CALL(&WorkerWorkerOCServiceImpl::GetObjectRemoteBatchWrite, (_, _, _, _, _))
+        .WillRepeatedly(Invoke([&](uint32_t, const GetObjectRemoteReqPb &,
+                                   std::vector<WorkerWorkerOCServiceImpl::ParallelRes> &,
+                                   std::shared_ptr<WorkerWorkerOCServiceImpl::AggregateMemory>,
+                                   WorkerWorkerOCServiceImpl::BatchTransportContext *) {
+            if (std::this_thread::get_id() != caller) {
+                ++externalCalls;
+            }
+            sharedParent += GetRequestContext() == parentContext;
+            Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, 1);
+            WrToken token;
+            uint64_t waitUs = 0;
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::microseconds(ApiDeadline::Instance().ApiRemainingUs());
+            wrongDeadline += bucket.Acquire(1, 0, deadline, token, waitUs).GetCode() != K_RPC_DEADLINE_EXCEEDED;
+            return Status::OK();
+        }));
+    BatchGetObjectRemoteReqPb req;
+    constexpr size_t requestCount = 64;
+    for (size_t i = 0; i < requestCount; ++i) {
+        req.add_requests();
+    }
+    std::vector<WorkerWorkerOCServiceImpl::ParallelRes> results;
+    WorkerWorkerOCServiceImpl::BatchTransportContext transport;
+    DS_ASSERT_OK(remoteService.ParallelBatchGetObject(req, results, transport));
+    EXPECT_EQ(externalCalls.load(), requestCount);
+    EXPECT_EQ(wrongDeadline.load(), 0u);
+    EXPECT_EQ(sharedParent.load(), 0u);
+    EXPECT_EQ(GetRequestContext(), parentContext);
+    EXPECT_LE(ApiDeadline::Instance().ApiRemainingUs(), 0);
+    EXPECT_EQ(bucket.Outstanding(), 1u);
+    const auto &phases = Trace::Instance().GetDownstreamPhases();
+    ASSERT_EQ(phases.count, 1u);
+    EXPECT_EQ(phases.entries[0].durationUs, requestCount + 7);
+}
+#endif
 
 TEST_F(WorkerOcServiceImplTest, BatchAdmissionFailsBeforeLaneWhenFallbackDisabled)
 {
@@ -2278,6 +2463,96 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendTcpPayloadRetainsSingleFragme
     EXPECT_TRUE(block.expired());
 }
 
+namespace {
+GetObjEntryParams MakeAppendUbSnapshot(const std::string &value, uint64_t headerSize)
+{
+    GetObjEntryParams snapshot{};
+    snapshot.metaSize = headerSize;
+    snapshot.dataSize = value.size();
+    snapshot.shmUnit = std::make_shared<ShmUnit>();
+    const auto allocRc = snapshot.shmUnit->AllocateMemory("", headerSize + value.size(), false);
+    if (allocRc.IsError()) {
+        ADD_FAILURE() << "AllocateMemory failed: " << allocRc.ToString();
+        return snapshot;
+    }
+    auto *fragment = static_cast<uint8_t *>(snapshot.shmUnit->GetPointer()) + headerSize;
+    std::copy(value.begin(), value.end(), fragment);
+    auto &record = snapshot.appendRecords.emplace_back();
+    record.set_offset(0);
+    record.set_data_size(value.size());
+    return snapshot;
+}
+
+UrmaRemoteAddrPb MakeAppendUbRemote()
+{
+    UrmaRemoteAddrPb remote;
+    remote.set_seg_va(0x1000);
+    remote.set_seg_data_offset(0);
+    remote.mutable_request_address()->set_host("192.0.2.43");
+    remote.mutable_request_address()->set_port(18481);
+    return remote;
+}
+}  // namespace
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendUbSingleWriteForwardsBufferOwner)
+{
+    constexpr uint64_t headerSize = 8;
+    const std::string value("A\0B", 3);
+    auto snapshot = MakeAppendUbSnapshot(value, headerSize);
+    const auto remote = MakeAppendUbRemote();
+
+    std::shared_ptr<void> capturedOwner;
+    BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&datasystem::UrmaGatherWrite, (_, _, _, _, _, _, _))
+        .WillRepeatedly(Return(Status(K_OUT_OF_RANGE, "gather unavailable")));
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+        .WillRepeatedly(testing::Invoke(
+            [&capturedOwner](const UrmaRemoteAddrPb &, const uint64_t &, const uint64_t &, const uint64_t &,
+                             const uint64_t &, const uint64_t &, const uint64_t &, uint8_t, uint8_t, bool,
+                             std::vector<uint64_t> &, std::shared_ptr<EventWaiter>, UrmaWriteFailure *,
+                             std::optional<UrmaLateCompletionContext>, std::shared_ptr<void> owner) {
+                capturedOwner = owner;
+                return Status(K_URMA_ERROR, "injected post failure");
+            }));
+
+    uint64_t bytesWritten = 0;
+    UrmaWriteFailure failure;
+    const auto rc = WorkerOcServiceAppendImpl::WriteToUb(snapshot, remote, value.size(), bytesWritten, &failure,
+                                                         std::nullopt, nullptr);
+    EXPECT_EQ(rc.GetCode(), K_URMA_ERROR);
+    EXPECT_EQ(bytesWritten, 0u);
+    ASSERT_NE(capturedOwner, nullptr);
+    EXPECT_EQ(std::static_pointer_cast<ShmUnit>(capturedOwner), snapshot.shmUnit);
+}
+
+TEST_F(WorkerOcServiceImplWithAllocatorTest, AppendUbGatherWriteForwardsBufferOwner)
+{
+    constexpr uint64_t headerSize = 8;
+    const std::string value("A\0B", 3);
+    auto snapshot = MakeAppendUbSnapshot(value, headerSize);
+    const auto remote = MakeAppendUbRemote();
+
+    std::shared_ptr<void> capturedOwner;
+    BINEXPECT_CALL(&datasystem::IsUrmaEnabled, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&datasystem::UrmaGatherWrite, (_, _, _, _, _, _, _))
+        .WillOnce(testing::Invoke(
+            [&capturedOwner](const RemoteSegInfo &, const std::vector<LocalSgeInfo> &, bool,
+                             std::vector<uint64_t> &, std::optional<UrmaLateCompletionContext>,
+                             const UrmaRemoteAddrPb *, std::shared_ptr<void> owner) {
+                capturedOwner = owner;
+                return Status(K_URMA_ERROR, "injected gather failure");
+            }));
+
+    uint64_t bytesWritten = 0;
+    UrmaWriteFailure failure;
+    const auto rc = WorkerOcServiceAppendImpl::WriteToUb(snapshot, remote, value.size(), bytesWritten, &failure,
+                                                         std::nullopt, nullptr);
+    EXPECT_EQ(rc.GetCode(), K_URMA_ERROR);
+    EXPECT_EQ(bytesWritten, 0u);
+    ASSERT_NE(capturedOwner, nullptr);
+    EXPECT_EQ(std::static_pointer_cast<ShmUnit>(capturedOwner), snapshot.shmUnit);
+}
+
 TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchRemoteGetHitCommitsOnceAfterDelivery)
 {
     constexpr uint64_t dataSize = 16;
@@ -2379,11 +2654,12 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchUrmaWaitFailureWithFallbackDis
             laneLease = nullptr;
             return Status::OK();
         }));
-    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _))
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
         .WillRepeatedly(testing::Invoke(
             [](const UrmaRemoteAddrPb &, const uint64_t &, const uint64_t &, const uint64_t &, const uint64_t &,
                const uint64_t &, const uint64_t &, uint8_t, uint8_t, bool, std::vector<uint64_t> &eventKeys,
-               std::shared_ptr<EventWaiter>, UrmaWriteFailure *, std::optional<UrmaLateCompletionContext>) {
+               std::shared_ptr<EventWaiter>, UrmaWriteFailure *, std::optional<UrmaLateCompletionContext>,
+               std::shared_ptr<void>) {
                 eventKeys.push_back(0x1234);
                 return Status::OK();
             }));
@@ -2428,7 +2704,7 @@ TEST_F(WorkerOcServiceImplWithAllocatorTest, BatchUrmaFallbackToTcpCountsOnce)
             laneLease = nullptr;
             return Status::OK();
         }));
-    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _))
+    BINEXPECT_CALL(&datasystem::UrmaWritePayload, (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
         .WillRepeatedly(Return(Status(K_URMA_WAIT_TIMEOUT, "injected write failure")));
     BatchGetObjectRemoteReqPb req;
     req.add_requests()->CopyFrom(MakeUrmaRemoteGetRequest(objectKey, dataSize, requester));

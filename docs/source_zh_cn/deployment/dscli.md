@@ -1368,6 +1368,9 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 | urma_send_lane_count_per_peer | int | `8` | 单个远端 peer 可并发占用的 URMA send lane 上限，必须大于 0；实际值不超过 `urma_send_jetty_lane_pool_size`。静态配置，修改后需重启 Worker。 |
 | urma_log_threshold_us | int | `500` | URMA 轮询模式 INFO 耗时阈值（微秒），范围 `[1, 4294967295]`，修改后重启。 |
 | urma_event_mode | bool | `false` | 是否使用 URMA 完成事件通知唤醒线程。默认使用轮询模式；初始化时固定，修改后需重启。仅改变本进程完成记录的等待方式，不改变传输协议、分块大小或请求超时。Client 也可通过环境变量 `DATASYSTEM_CLIENT_URMA_EVENT_MODE=true` 在初始化前开启。 |
+| urma_wr_token_capacity | int | `100` | 进程级 outstanding WR 额度，包含预约及可能已提交而未结清的 WR；范围 [0, 65536]，0 关闭，启动生效。启用 Pipeline H2D（`enable_pipeline_h2d=true`）时与准入互斥，非零值会被强制按 0 生效并打启动告警 |
+| urma_wr_token_wait_us | int | `5000` | 一次逻辑传输预约的总等待预算，单位微秒，范围 [0, 60000]；同时受 API 剩余时间限制，0 不等待，启动生效 |
+| urma_wr_token_recovery_timeout_ms | int | `5000` | WR 未结清达到此年龄时触发 Jetty 退役，单位毫秒，范围 [1, 60000]，启动生效；flush 和 provider 删除成功后归还残留额度，失败时隔离并保留占用 |
 | urma_register_whole_arena | bool | `true` | 是否在初始化时将整个arena注册为一个段，如果设置为`false`，将每个对象分别注册为一个段 |
 | enable_rdma | bool | `false` | 是否开启RDMA以实现对象worker之间的数据传输 |
 | rdma_register_whole_arena | bool | `true` | 是否在RDMA初始化时将整个arena注册为一个段，如果设置为`false`，将每个对象分别注册为一个段 |
@@ -1378,6 +1381,20 @@ URMA 内部固定使用轮询完成模式（单次最多 16 条）、4 个 Clien
 单次写上限更小，则继续增加分片数。新 Worker 在 URMA 与整 Arena 注册同时开启时启用 NUMA 亲和；滚动升级
 期间，新 Client 仍固化首个 Worker 返回的亲和与阈值字段，以保留旧 Worker 的行为。NUMA 拓扑不可读或
 `mbind` 失败时会记录 WARNING 并跳过剩余绑定，不会中止 Client 初始化。
+
+一次逻辑 URMA 读、写或 gather 在首次提交前预约全部 WR；需求超过容量时直接拒绝，不分窗提交。
+最多3次准入尝试及100us、200us退避共用一次配置预算，并受 API 剩余时间限制；0只立即尝试一次。
+这不表示跨节点 GET/SET 或 BatchGet 所有对象的原子预约。已提交前缀及 provider 错误不会重放。
+容量为0时旁路 token 专属同步、指标和后台扫描。
+恢复阈值不是令牌保证归还时间：仅对应完成或确认 flush 后删除成功才能归还。确认 flush 后删除失败会按恢复间隔重试；
+没有安全停止证据时保留隔离账本及额度。
+
+
+`urma_wr_token_*` 配置控制当前 Worker 进程，不会通过握手下发给 Client。
+Client 通过 `KVClientConfig::Builder` 的 `UrmaWrTokenCapacity` / `UrmaWrTokenWaitUs` /
+`UrmaWrTokenRecoveryTimeoutMs` 配置；未显式设置时使用对应的
+`DATASYSTEM_URMA_WR_TOKEN_*` 环境变量兜底，参见
+[Client 环境变量](../appendix/client_env_guide.md#urma-wr-准入配置)。
 
 `shared_memory_distribution_policy` 策略说明：
 

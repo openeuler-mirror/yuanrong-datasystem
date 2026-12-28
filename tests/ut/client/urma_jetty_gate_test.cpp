@@ -153,6 +153,61 @@ TEST(UrmaJettyGateTest, ModifyFailureStaysQuarantinedAndNeverReopens)
     jetty->Quarantine();
     EXPECT_EQ(jetty->GetLifecycleState(), UrmaJetty::LifecycleState::QUARANTINED);
     EXPECT_FALSE(jetty->TryAcquirePostPermit());
+    EXPECT_TRUE(jetty->RetryModifyAfterFailure());
+    EXPECT_FALSE(jetty->RetryModifyAfterFailure());
+    EXPECT_FALSE(jetty->TryAcquirePostPermit());
+    EXPECT_TRUE(jetty->BeginModify());
+    EXPECT_FALSE(jetty->CompleteModify());
+    EXPECT_FALSE(jetty->BeginDelete());
+}
+
+TEST(UrmaJettyGateTest, FlushDuringQuarantineSurvivesModifyRetry)
+{
+    UrmaResource resource;
+    auto jetty = MakeJetty();
+    ASSERT_TRUE(jetty->BeginRetire());
+    ASSERT_TRUE(jetty->ArmRetireFinalizer());
+    ASSERT_TRUE(jetty->BeginModify());
+    resource.QuarantineJetty(jetty);
+    EXPECT_TRUE(resource.HandleFlushErrDone(jetty->GetJettyId()).IsOk());
+    EXPECT_FALSE(jetty->BeginDelete());
+    EXPECT_TRUE(jetty->RetryModifyAfterFailure());
+    EXPECT_TRUE(jetty->BeginModify());
+    EXPECT_TRUE(jetty->CompleteModify());
+    EXPECT_TRUE(jetty->BeginDelete());
+    resource.quarantinedJettys_.clear();
+}
+
+TEST(UrmaJettyGateTest, MissingFlushAndQuarantineRetainCreditsAndBuffer)
+{
+    for (const bool quarantine : { false, true }) {
+        auto jetty = MakeJetty();
+        WrTokenBucket bucket(1);
+        WrToken token;
+        uint64_t waited = 0;
+        const auto now = std::chrono::steady_clock::now();
+        ASSERT_TRUE(bucket.Acquire(1, 0, now + std::chrono::seconds(1), token, waited).IsOk());
+        auto owner = std::make_shared<int>(1);
+        std::weak_ptr<int> observed = owner;
+        ASSERT_TRUE(jetty->TrackWr(1, std::move(token), now, owner).IsOk());
+        owner.reset();
+        ASSERT_TRUE(jetty->BeginRetire());
+        ASSERT_TRUE(jetty->ArmRetireFinalizer());
+        ASSERT_TRUE(jetty->BeginModify());
+        if (quarantine) {
+            jetty->Quarantine();
+        } else {
+            EXPECT_FALSE(jetty->CompleteModify());
+        }
+        EXPECT_FALSE(jetty->BeginDelete());
+        EXPECT_FALSE(jetty->RetryDeleteAfterFlush());
+        EXPECT_FALSE(jetty->TryAcquirePostPermit());
+        EXPECT_EQ(bucket.Outstanding(), 1u);
+        EXPECT_FALSE(observed.expired());
+        EXPECT_TRUE(jetty->CompleteWr(1));
+        EXPECT_EQ(bucket.Outstanding(), 0u);
+        EXPECT_TRUE(observed.expired());
+    }
 }
 
 TEST(UrmaJettyGateTest, ClearWithoutLiveJettyKeepsNormalProviderCleanupDisposition)

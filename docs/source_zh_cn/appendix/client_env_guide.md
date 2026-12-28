@@ -10,6 +10,30 @@
 | 3 | `DATASYSTEM_PORT` | `""` | 设置数据系统Client SDK连接的worker端口。如果SDK中没有配置,则读取该环境变量获取port值。 |
 | 4 | `DATASYSTEM_CONNECT_TIME_MS` | `9000` | 设置与worker建立连接超时的时间(毫秒)。如果超出该时间还未成功连接,则返回超时异常。如果SDK中没有配置,则读取该环境变量获取值,环境变量读取不到则赋值为9000。 |
 
+## URMA WR 准入配置
+
+以下配置仅影响 Client 进程，配置优先级为 `KVClientConfig` Builder 显式设置 > 下表环境变量 > 默认值，
+在进程内首次 `KVClient::Init` 时读取并固化。同一进程的后续 Client 共享该额度；初始化后修改不生效。
+Builder 显式设置同名项时对应环境变量被忽略并记录一条 INFO 日志。
+空字符串、非整数或越界值会使首次 `KVClient::Init` 返回 `K_INVALID`，应修正后重启进程。
+Worker 使用启动参数 `urma_wr_token_*`，不读取这些 Client 环境变量，也不向 Client 下发额度。
+Builder 对应接口为 `KVClientConfig::Builder` 的 `UrmaWrTokenCapacity` / `UrmaWrTokenWaitUs` /
+`UrmaWrTokenRecoveryTimeoutMs`，取值范围与下表一致。
+
+| 名称 | 默认值 | 范围 | 含义 |
+|------|--------|------|------|
+| `DATASYSTEM_URMA_WR_TOKEN_CAPACITY` | `100` | `[0, 65536]` | 进程级 outstanding WR 额度，包含预约和可能已提交但尚未结清的 WR；`0` 关闭准入控制。 |
+| `DATASYSTEM_URMA_WR_TOKEN_WAIT_US` | `5000` | `[0, 60000]` | 一次逻辑传输预约的总等待预算，单位微秒，同时受当前 API 剩余时间限制；`0` 不等待。 |
+| `DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS` | `5000` | `[1, 60000]` | WR 未结清达到该年龄后触发 Jetty 退役，单位毫秒。普通完成记录缺失时通过 flush 和 provider 删除成功确认静止后归还残留额度；无法确认时隔离并保留占用。 |
+
+一次逻辑 URMA 读、写或 gather 在首次提交前预约全部 WR；需求超过容量时直接拒绝，不分窗提交。
+最多3次准入尝试及100us、200us退避共用一次配置预算，并受 API 剩余时间限制；0只立即尝试一次。
+这不表示跨节点 GET/SET 或 BatchGet 所有对象的原子预约。已提交前缀及 provider 错误不会重放。
+容量为0时旁路 token 专属同步、指标和后台扫描。
+恢复阈值不是令牌保证归还时间：仅对应完成或确认 flush 后删除成功才能归还。确认 flush 后删除失败会按恢复间隔重试；
+没有安全停止证据时保留隔离账本及额度。
+
+
 ## 安全认证配置
 
 | 序号 | 名称 | 默认值 | 含义/用途 |

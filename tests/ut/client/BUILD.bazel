@@ -178,13 +178,15 @@ ds_cc_test(
 ds_cc_test(
     name = "urma_jetty_gate_test",
     srcs = ["urma_jetty_gate_test.cpp"],
-    # The test is hardware-independent, but it still requires an explicit real URMA ABI
-    # configuration; keep it out of configuration-agnostic wildcard test runs.
+    linkstatic = True,
+    # The gate is hardware-independent and runs with either the real or mock URMA ABI.
     tags = ["manual", "urma"],
     deps = [
+        "//src/datasystem/common/object_cache:buffer",
         "//src/datasystem/common/rdma:common_rdma",
         "//src/datasystem/common/rdma:urma_manager",
         "//src/datasystem/common/rdma:urma_resource_header",
+        "//src/datasystem/worker:add_miss_libs_fixme",
     ],
 )
 
@@ -258,6 +260,7 @@ ds_cc_test(
 ds_cc_test(
     name = "urma_send_jetty_fault_test",
     srcs = ["urma_send_jetty_fault_test.cpp"],
+    linkstatic = True,
     copts = select({
         "//:enable_urma_mock": ["-DUSE_URMA", "-DUSE_URMA_MOCK"],
         "//conditions:default": [],

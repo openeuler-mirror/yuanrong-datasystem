@@ -59,6 +59,12 @@ endif()
 file(GLOB_RECURSE DS_ST_OBJECT_CACHE_SRCS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/**/object_cache/*.cpp")
 list(FILTER DS_ST_OBJECT_CACHE_SRCS EXCLUDE REGEX .*urma_numa_inflight_balance_test\.cpp)
+if (BUILD_WITH_URMA_MOCK)
+    # urma_send_jetty_pool_test.cpp is compiled into the dedicated ds_st_urma_wr_token executable
+    # below. GoogleTestToCTest registers test names without the executable, so keeping the file in
+    # both targets would register every case twice.
+    list(FILTER DS_ST_OBJECT_CACHE_SRCS EXCLUDE REGEX .*/urma_send_jetty_pool_test\.cpp$)
+endif()
 
 file(GLOB_RECURSE DS_ST_KV_CACHE_SRCS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/**/kv_cache/*.cpp")
@@ -153,6 +159,14 @@ add_executable(dead_peer_fast_fail_test
         $<TARGET_OBJECTS:_ds_st_main_obj>
         $<TARGET_OBJECTS:_ds_st_group_common_obj>)
 if (BUILD_WITH_URMA_MOCK)
+    add_executable(ds_st_urma_wr_token
+            client/object_cache/urma_send_jetty_pool_test.cpp
+            $<TARGET_OBJECTS:_ds_st_main_obj>
+            $<TARGET_OBJECTS:_ds_st_group_common_obj>)
+    target_compile_definitions(ds_st_urma_wr_token PRIVATE USE_URMA USE_URMA_MOCK)
+    target_link_libraries(ds_st_urma_wr_token PRIVATE
+            ${DS_ST_DEPEND_LIBS} binmock static_coordinator_discovery common_urma_mock_obj
+            -Wl,--reduce-memory-overheads)
     add_executable(ds_st_urma_numa_inflight_balance
             client/object_cache/urma_numa_inflight_balance_test.cpp
             $<TARGET_OBJECTS:_ds_st_main_obj>
@@ -250,6 +264,7 @@ add_datasystem_test(coordinator_runtime_election_test TIMEOUT 8 TEST_ENVIRONMENT
 # Includes Coordinator and Worker startup. The test independently bounds the dead-peer RPC latency.
 add_datasystem_test(dead_peer_fast_fail_test TIMEOUT 30 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
 if (BUILD_WITH_URMA_MOCK)
+    add_datasystem_test(ds_st_urma_wr_token TIMEOUT 180 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
     add_datasystem_test(ds_st_urma_numa_inflight_balance TIMEOUT 180 TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})
     add_datasystem_test(ds_st_urma_numa_inflight_balance_round_robin TIMEOUT 180
             TEST_ENVIRONMENTS ${TEST_ENVIRONMENT})

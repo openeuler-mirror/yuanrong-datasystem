@@ -653,7 +653,7 @@ Status GetRequest::UbWriteHelper(const ObjectKey &objectKeyUri, uint64_t metaSiz
                 : ubAdmission_->BuildLateCompletionContext(UbOperationKind::CLIENT_GET_WRITEBACK);
         Status ubRc = UrmaWritePayload(urmaInfo, localSegAddress, localSegSize, localObjectAddressBase + readOffset, 0,
                                        readSize, metaSize, srcChipId, dstChipId, true, eventKeys, nullptr, &failure,
-                                       std::move(lateCompletionContext));
+                                       std::move(lateCompletionContext), shmUnit);
         if (ubRc.IsOk()) {
             ubWriteOffset += readSize;
             METRIC_ADD(metrics::KvMetricId::WORKER_TO_CLIENT_GET_URMA_TOTAL_BYTES, readSize);

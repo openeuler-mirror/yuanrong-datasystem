@@ -751,8 +751,8 @@ TEST_F(TopologyRecoveryManagerTest, MembershipDeleteDoesNotBreakAnInstallingCand
             manager_->ObserveMembershipChange(MembershipKey(clusterName, MEMBER_A), std::nullopt);
         }
     });
-    DS_ASSERT_OK(manager_->ReportCandidate(clusterName, 0, COORDINATOR_ID, payload, decision));
-
+    // One report starts installation. A duplicate can race the observer's membership deletion and
+    // arrive after the payload is no longer requested, which is outside this test's contract.
     DS_ASSERT_OK(manager_->ReportCandidate(clusterName, 0, COORDINATOR_ID, payload, decision));
     clock_->AdvanceMs(DISCOVERY_WINDOW_MS);
     ASSERT_TRUE(DriveUntil(clusterName, MEMBER_A, TopologyRecoveryState::READY));
@@ -829,8 +829,8 @@ TEST_F(TopologyRecoveryManagerTest, CommittedObserverExceptionDoesNotStrandInsta
     store_->SetCommittedMutationObserver([](WatchEvent::Type, const std::string &) {
         throw std::runtime_error("injected committed observer failure");
     });
-    DS_ASSERT_OK(manager_->ReportCandidate(clusterName, 0, COORDINATOR_ID, payload, decision));
-
+    // Report once: installation can finish before a duplicate reaches SubmitPayload. Retry
+    // idempotence during INSTALLING is covered separately with a controlled installation barrier.
     DS_ASSERT_OK(manager_->ReportCandidate(clusterName, 0, COORDINATOR_ID, payload, decision));
     clock_->AdvanceMs(DISCOVERY_WINDOW_MS);
     ASSERT_TRUE(DriveUntil(clusterName, MEMBER_A, TopologyRecoveryState::READY));

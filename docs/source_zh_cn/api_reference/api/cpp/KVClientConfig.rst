@@ -155,6 +155,28 @@ KVClientConfig
        默认值为 ``8``，实际生效值为该值与进程级 ``urma_send_jetty_lane_pool_size`` 的较小值。
        该配置由进程内首次 ``KVClient::Init`` 固化，不支持运行时热更新。
 
+    .. cpp:function:: Builder &UrmaWrTokenCapacity(uint32_t capacity)
+
+       设置本 Client 进程的进程级 outstanding WR 额度。``capacity`` 范围 ``[0, 65536]``，默认 ``100``；
+       ``0`` 关闭 WR 准入控制。配置优先级为 Builder 显式设置 > 环境变量
+       ``DATASYSTEM_URMA_WR_TOKEN_CAPACITY`` > 默认值。由进程内首次 ``KVClient::Init``
+       读取并固化，不支持运行时热更新。
+
+    .. cpp:function:: Builder &UrmaWrTokenWaitUs(uint32_t waitUs)
+
+       设置一次逻辑 URMA 传输准入等待的总预算。单位微秒，范围 ``[0, 60000]``，默认 ``5000``；
+       同时受当前 API 剩余时间限制，``0`` 只立即尝试一次。配置优先级为 Builder 显式设置 > 环境变量
+       ``DATASYSTEM_URMA_WR_TOKEN_WAIT_US`` > 默认值。由进程内首次 ``KVClient::Init``
+       读取并固化，不支持运行时热更新。
+
+    .. cpp:function:: Builder &UrmaWrTokenRecoveryTimeoutMs(uint32_t timeoutMs)
+
+       设置 WR 未结清超龄后的回收调查阈值，同时也是隔离区重试间隔与关闭排空预算。
+       单位毫秒，范围 ``[1, 60000]``，默认 ``5000``；只触发重试，不保证回收成功。
+       配置优先级为 Builder 显式设置 > 环境变量
+       ``DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS`` > 默认值。由进程内首次
+       ``KVClient::Init`` 读取并固化，不支持运行时热更新。
+
     .. cpp:function:: Builder &UrmaLogThresholdUs(uint32_t thresholdUs)
 
        设置 URMA 轮询模式 INFO 日志耗时阈值，涵盖轮询间隔、单次轮询和休眠耗时。

@@ -186,11 +186,13 @@ constexpr PhaseNameEntry PHASE_NAME_TABLE[] = {
     { LatencySummaryPhase::CLIENT_PROCESS_DIRECT_MATERIALIZE, "client.process.direct_materialize" },
     { LatencySummaryPhase::CLIENT_RPC_CREATE_TOTAL, "client.rpc.create_total" },
     { LatencySummaryPhase::CLIENT_RPC_PUBLISH_TOTAL, "client.rpc.publish_total" },
+    { LatencySummaryPhase::URMA_WR_TOKEN_WAIT, "urma.wr_token_wait" },
 };
 
 constexpr size_t PHASE_NAME_TABLE_SIZE = sizeof(PHASE_NAME_TABLE) / sizeof(PHASE_NAME_TABLE[0]);
 
 constexpr LatencySummaryPhase PROCESS_PHASES[] = {
+    LatencySummaryPhase::URMA_WR_TOKEN_WAIT,
     LatencySummaryPhase::CLIENT_PROCESS_GET,
     LatencySummaryPhase::CLIENT_PROCESS_SET,
     LatencySummaryPhase::CLIENT_PROCESS_MEMORY_COPY,

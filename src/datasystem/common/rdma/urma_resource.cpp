@@ -24,8 +24,11 @@
 #include <cerrno>
 #include <chrono>
 #include <iterator>
+#include <new>
 #include <sstream>
 #include <utility>
+
+#include <bthread/bthread.h>
 
 #include "securec.h"
 
@@ -42,6 +45,7 @@
 #include "datasystem/common/os_transport_pipeline/os_transport_pipeline_worker_api.h"
 #include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/rdma/fast_transport_base.h"
+#include "datasystem/common/rpc/api_deadline.h"
 #include "datasystem/common/util/format.h"
 #include "datasystem/common/util/no_destructor.h"
 #include "datasystem/common/util/raii.h"
@@ -50,9 +54,13 @@
 #include "datasystem/common/rdma/urma_dlopen_util.h"
 #include "datasystem/utils/status.h"
 
+DS_DECLARE_bool(enable_pipeline_h2d);
 DS_DECLARE_bool(urma_event_mode);
 DS_DECLARE_uint32(urma_send_jetty_lane_pool_size);
 DS_DECLARE_uint32(urma_send_lane_count_per_peer);
+DS_DECLARE_uint32(urma_wr_token_capacity);
+DS_DECLARE_uint32(urma_wr_token_wait_us);
+DS_DECLARE_uint32(urma_wr_token_recovery_timeout_ms);
 
 namespace datasystem {
 constexpr int FAILURE_LOG_RATE = 100;
@@ -456,6 +464,7 @@ Status UrmaJetty::Create(UrmaResource &resource, JettyType jettyType, std::share
 
 Status UrmaJetty::ModifyToError()
 {
+    INJECT_POINT("UrmaJetty.ModifyToError.Fail");
     urma_jetty_attr_t attr{};
     attr.mask = JETTY_STATE;
     attr.state = URMA_JETTY_STATE_ERROR;
@@ -505,6 +514,20 @@ bool UrmaJetty::BeginRetire()
         if (postGate_.compare_exchange_weak(state, state | PostGate::kClosing, std::memory_order_acq_rel,
                                             std::memory_order_acquire)) {
             lifecycle_.store(LifecycleState::QUIESCING, std::memory_order_release);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool UrmaJetty::AbortRetire()
+{
+    auto state = postGate_.load(std::memory_order_acquire);
+    while (PostGate::IsClosing(state) && !PostGate::IsRetireArmed(state)
+           && !PostGate::IsFinalizerScheduled(state)) {
+        if (postGate_.compare_exchange_weak(state, state & ~PostGate::kClosing, std::memory_order_acq_rel,
+                                            std::memory_order_acquire)) {
+            lifecycle_.store(LifecycleState::ACTIVE, std::memory_order_release);
             return true;
         }
     }
@@ -562,6 +585,7 @@ bool UrmaJetty::CompleteModify()
     if (!lifecycle_.compare_exchange_strong(expected, LifecycleState::WAIT_FLUSH, std::memory_order_acq_rel)) {
         return false;
     }
+    modifyFailed_.store(false, std::memory_order_release);
     if (!flushSeen_.load(std::memory_order_acquire)) {
         return false;
     }
@@ -587,19 +611,47 @@ Status UrmaJetty::DeleteAfterFlush()
     CHECK_FAIL_RETURN_STATUS(lifecycle_.load(std::memory_order_acquire) == LifecycleState::DELETING, K_RUNTIME_ERROR,
                              "Jetty delete attempted before DELETE_READY");
     CHECK_FAIL_RETURN_STATUS(ActivePostCalls() == 0, K_RUNTIME_ERROR, "Jetty delete attempted with active post");
-    const auto ret = ds_urma_delete_jetty(raw_);
+    auto ret = URMA_SUCCESS;
+    INJECT_POINT_NO_RETURN("UrmaJetty.DeleteAfterFlush.Fail", [&ret] {
+        ret = URMA_E_INVALID;
+        return Status::OK();
+    });
+    if (ret == URMA_SUCCESS) {
+        ret = ds_urma_delete_jetty(raw_);
+    }
     if (ret != URMA_SUCCESS) {
+        deleteFailedAfterFlush_.store(true, std::memory_order_release);
         Quarantine();
         return Status(K_URMA_ERROR, FormatString("Failed to delete jetty, ret = %d", ret));
     }
     raw_ = nullptr;
     lifecycle_.store(LifecycleState::DESTROYED, std::memory_order_release);
+    wrTokens_.ReleaseAfterQuiescence();
     ReleaseCounter();
     return Status::OK();
 }
 
+bool UrmaJetty::RetryDeleteAfterFlush()
+{
+    if (!deleteFailedAfterFlush_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    auto expected = LifecycleState::QUARANTINED;
+    return lifecycle_.compare_exchange_strong(expected, LifecycleState::DELETE_READY, std::memory_order_acq_rel);
+}
+
+bool UrmaJetty::RetryModifyAfterFailure()
+{
+    auto expected = LifecycleState::QUARANTINED;
+    return modifyFailed_.load(std::memory_order_acquire)
+           && lifecycle_.compare_exchange_strong(expected, LifecycleState::QUIESCING, std::memory_order_acq_rel);
+}
+
 void UrmaJetty::Quarantine()
 {
+    if (lifecycle_.load(std::memory_order_acquire) == LifecycleState::MODIFYING) {
+        modifyFailed_.store(true, std::memory_order_release);
+    }
     lifecycle_.store(LifecycleState::QUARANTINED, std::memory_order_release);
 }
 
@@ -972,10 +1024,32 @@ UrmaResource::~UrmaResource()
     Clear();
 }
 
+Status UrmaResource::InitWrTokens()
+{
+    CHECK_FAIL_RETURN_STATUS(wrTokenBucket_->Outstanding() == 0, K_URMA_TRY_AGAIN,
+                             "Cannot reinitialize URMA with unquiesced WR credits");
+    uint32_t capacity = FLAGS_urma_wr_token_capacity;
+    if (capacity != 0 && (FLAGS_enable_pipeline_h2d || SupportPipelineRH2D())) {
+        // Pipeline H2D and outstanding-WR admission are mutually exclusive. Existing deployments that
+        // upgrade with the new non-zero default keep H2D working: the capacity is force-disabled with
+        // a warning instead of failing URMA initialization at startup.
+        LOG(WARNING) << "[URMA_WR_TOKEN_CONFIG] Pipeline H2D is enabled, urma_wr_token_capacity=" << capacity
+                     << " is ignored and WR admission is disabled";
+        capacity = 0;
+    }
+    shuttingDown_.store(false, std::memory_order_release);
+    wrTokenBucket_ = std::make_unique<WrTokenBucket>(capacity);
+    wrTokenWaitUs_ = FLAGS_urma_wr_token_wait_us;
+    wrTokenRecoveryTimeoutMs_ = FLAGS_urma_wr_token_recovery_timeout_ms;
+    LOG(INFO) << "[URMA_WR_TOKEN_CONFIG] mode=" << (capacity == 0 ? "disabled" : "limited") << ", capacity=" << capacity
+              << ", wait_us=" << wrTokenWaitUs_ << ", recovery_timeout_ms=" << wrTokenRecoveryTimeoutMs_;
+    return Status::OK();
+}
+
 Status UrmaResource::Init(urma_device_t *device, uint32_t eidIndex, bool isBondingDevice)
 {
     Clear();
-    shuttingDown_.store(false, std::memory_order_release);
+    RETURN_IF_NOT_OK(InitWrTokens());
     CHECK_FAIL_RETURN_STATUS(device != nullptr, K_INVALID, "URMA device is null");
     urma_status_t ret = ds_urma_query_device(device, &urmaDeviceAttribute_);
     if (ret != URMA_SUCCESS) {
@@ -1121,10 +1195,13 @@ void UrmaResource::Clear()
         refillThread_->join();
         refillThread_.reset();
     }
+    std::unique_ptr<ThreadPool> deleteThread;
     {
         std::unique_lock<std::shared_timed_mutex> deleteThreadLock(deleteJettyThreadMutex_);
-        deleteJettyThread_.reset();
+        deleteThread = std::move(deleteJettyThread_);
     }
+    // A finishing modify may still schedule delete and needs the mutex above. Join without holding it.
+    deleteThread.reset();
 
     {
         std::lock_guard<std::mutex> lock(sharedRecvJettyMutex_);
@@ -1311,11 +1388,15 @@ Status UrmaResource::HandleFlushErrDone(uint32_t jettyId)
     {
         std::lock_guard<std::mutex> lock(pendingDeleteMutex_);
         const auto iter = pendingDeleteJettys_.find(jettyId);
-        if (iter == pendingDeleteJettys_.end()) {
-            // An old/stale flush has no authority to delete a replacement identity.
-            return Status::OK();
+        if (iter != pendingDeleteJettys_.end()) {
+            jetty = iter->second.jetty;
+        } else {
+            const auto retained = quarantinedJettys_.find(jettyId);
+            if (retained == quarantinedJettys_.end()) {
+                return Status::OK();  // No retained identity gives this notification authority.
+            }
+            jetty = retained->second;
         }
-        jetty = iter->second.jetty;
     }
     if (jetty->ObserveFlushErrDone()) {
         ScheduleDeleteJetty(jetty);
@@ -1493,7 +1574,11 @@ Status UrmaResource::ApplyActiveSendLaneAction(const std::shared_ptr<UrmaSendLan
         INJECT_POINT("UrmaManager.ApplySendLaneAction.Release");
         ReleaseJetty(jetty);
         if (connection != nullptr) {
-            connection->OnTransferFinished(laneLease->CompletedSuccessfully());
+            // A local admission rejection never reached the provider: reporting a failed transfer here
+            // would flap a HALF_OPEN peer back to OPEN even though the peer is healthy.
+            if (!laneLease->IsLocalRejected()) {
+                connection->OnTransferFinished(laneLease->CompletedSuccessfully());
+            }
             connection->ReleaseInflightSlot();
         }
         return Status::OK();
@@ -1702,11 +1787,22 @@ void UrmaResource::ScheduleDeleteJetty(const std::shared_ptr<UrmaJetty> &jetty)
             QuarantineJetty(jetty);
             return;
         }
-        UnregisterJetty(jettyId, jetty.get());
+        // Clear this Jetty's retire records while the registry still pins its identity. Unregistering
+        // first would open a window where a new same-id Jetty registers and quarantines; the ID-keyed
+        // erase below would then destroy the new Jetty's records. Identity-check both tables.
         {
             std::lock_guard<std::mutex> lock(pendingDeleteMutex_);
-            pendingDeleteJettys_.erase(jettyId);
+            if (const auto it = pendingDeleteJettys_.find(jettyId);
+                it != pendingDeleteJettys_.end() && it->second.jetty.get() == jetty.get()) {
+                pendingDeleteJettys_.erase(it);
+            }
+            if (const auto it = quarantinedJettys_.find(jettyId);
+                it != quarantinedJettys_.end() && it->second.get() == jetty.get()) {
+                quarantinedJettys_.erase(it);
+            }
         }
+        UnregisterJetty(jettyId, jetty.get());
+        NotifyPostPermitReleased();
         INJECT_POINT_NO_RETURN("urma.SendJettyAsyncDeleteComplete");
     });
 }
@@ -1727,8 +1823,8 @@ void UrmaResource::QuarantineJetty(const std::shared_ptr<UrmaJetty> &jetty)
         << "Quarantined URMA Jetty " << jettyId
         << "; provider cleanup remains fail-closed and the registry identity stays reserved";
     // FLUSH_ERR_DONE carries only local_id, without a generation. Keep the weak registry identity
-    // (backed by quarantinedJettys_) until resource teardown so a new wrapper cannot create an ABA
-    // collision with a provider object that was never safely deleted.
+    // (backed by quarantinedJettys_) until successful deletion or resource teardown so a new wrapper cannot create an
+    // ABA collision with a provider object that was never safely deleted.
 }
 
 Status UrmaResource::RegisterJetty(const std::shared_ptr<UrmaJetty> &jetty)
@@ -1844,6 +1940,8 @@ void UrmaResource::RefillLoop()
             refillNeeded_.store(false);
         }
 
+        RecoverStalledWr(std::chrono::steady_clock::now());
+        RetryQuarantinedJetties(std::chrono::steady_clock::now());
         SendJettyPool::Stats poolStats;
         const auto deficit = GetSendJettyPoolRefillDeficit(poolStats);
         if (deficit != 0) {
@@ -1852,6 +1950,290 @@ void UrmaResource::RefillLoop()
             retryAfterFailure = false;
         }
     }
+}
+
+void UrmaResource::RecoverStalledWr(std::chrono::steady_clock::time_point now)
+{
+    if (WrTokenCapacity() == 0 || shuttingDown_.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::vector<std::shared_ptr<UrmaJetty>> jetties;
+    {
+        std::lock_guard<std::mutex> lock(jettyRegistryMutex_);
+        for (const auto &entry : jettyRegistry_) {
+            auto jetty = entry.second.lock();
+            if (jetty != nullptr && jetty->IsValid()) {
+                jetties.emplace_back(std::move(jetty));
+            }
+        }
+    }
+    for (const auto &jetty : jetties) {
+        uint64_t decisionEpoch = 0;
+        if (jetty->HasExpiredWrSnapshot(now, std::chrono::milliseconds(wrTokenRecoveryTimeoutMs_), decisionEpoch)) {
+            LOG(WARNING) << "[URMA_WR_TOKEN_STALLED] retire jettyId=" << jetty->GetJettyId();
+            auto rc = RetireStalledJetty(jetty, decisionEpoch);
+            LOG_IF_ERROR(rc, "Failed to retire stalled WR Jetty");
+        }
+    }
+}
+
+void UrmaResource::RetryQuarantinedJetties(std::chrono::steady_clock::time_point now)
+{
+    if (!shuttingDown_.load(std::memory_order_acquire) && (WrTokenCapacity() == 0 || now < nextRecoveryRetry_)) {
+        return;
+    }
+    nextRecoveryRetry_ = now + std::chrono::milliseconds(wrTokenRecoveryTimeoutMs_);
+    std::vector<std::shared_ptr<UrmaJetty>> retry;
+    {
+        std::lock_guard<std::mutex> lock(pendingDeleteMutex_);
+        for (auto iter = quarantinedJettys_.begin(); iter != quarantinedJettys_.end();) {
+            if (!iter->second->RetryDeleteAfterFlush() && !iter->second->RetryModifyAfterFailure()) {
+                ++iter;
+                continue;
+            }
+            // Transfer ownership before scheduling: a failed in-flight retry must not be selected again
+            // until its executor has finished publishing quarantine. Keep it inside the live-resource bound.
+            pendingDeleteJettys_.emplace(iter->first, PendingDeleteJetty{ iter->second, "" });
+            retry.emplace_back(iter->second);
+            iter = quarantinedJettys_.erase(iter);
+        }
+    }
+    for (const auto &jetty : retry) {
+        if (jetty->GetLifecycleState() == UrmaJetty::LifecycleState::QUIESCING) {
+            ScheduleRetireFinalizer(jetty);
+        } else {
+            ScheduleDeleteJetty(jetty);
+        }
+    }
+}
+
+namespace {
+bool ValidWrChain(urma_jfs_wr_t *first, uint32_t count)
+{
+    auto *cursor = first;
+    uint32_t chainSize = 0;
+    for (; chainSize < count && cursor != nullptr; ++chainSize) {
+        cursor = cursor->next;
+    }
+    return first != nullptr && count != 0 && chainSize == count && cursor == nullptr;
+}
+
+Status TrackWrChain(UrmaJetty &jetty, urma_jfs_wr_t *first, WrToken &reservation,
+                    const std::shared_ptr<void> &localBufferOwner)
+{
+    // Stack-only guard: rollback must also work when ledger insertion cannot allocate.
+    struct RegistrationGuard {
+        UrmaJetty &jetty;
+        urma_jfs_wr_t *first;
+        urma_jfs_wr_t *end;
+        ~RegistrationGuard()
+        {
+            for (auto *cursor = first; cursor != end; cursor = cursor->next) {
+                jetty.CompleteWr(cursor->user_ctx);
+            }
+        }
+    } rollback{ jetty, first, first };
+    try {
+        for (auto *cursor = first; cursor != nullptr; cursor = cursor->next) {
+            auto status = jetty.TrackWr(cursor->user_ctx, reservation.TakeOne(), std::chrono::steady_clock::now(),
+                                        localBufferOwner);
+            if (status.IsError()) {
+                return status;
+            }
+            rollback.end = cursor->next;
+        }
+    } catch (const std::bad_alloc &) {
+        return Status(K_OUT_OF_MEMORY, "wr_token ledger allocation failed before submission");
+    }
+    rollback.first = rollback.end;
+    return Status::OK();
+}
+
+size_t SettleUnacceptedWrSuffix(UrmaJetty &jetty, urma_jfs_wr_t *first, urma_jfs_wr_t *badWr, uint32_t count,
+                                bool tokensEnabled)
+{
+    size_t submitted = count;
+    size_t index = 0;
+    for (auto *cursor = first; cursor != nullptr; cursor = cursor->next, ++index) {
+        if (cursor == badWr) {
+            submitted = index;
+        }
+        if (index >= submitted && tokensEnabled) {
+            jetty.CompleteWr(cursor->user_ctx);
+        }
+    }
+    return submitted;
+}
+struct WrAdmissionObservation {
+    uint64_t requestId;
+    uint64_t count;
+    uint64_t waitedUs;
+    uint64_t acquireUs;
+    uint64_t waitBudgetUs;
+    int64_t apiRemainingUs;
+};
+
+void RecordWrTokenWait(const WrTokenBucket &bucket, const WrAdmissionObservation &observation, const Status &status)
+{
+    metrics::GetHistogram(static_cast<uint16_t>(metrics::KvMetricId::WR_TOKEN_WAIT_US)).Observe(observation.waitedUs);
+    // The request entry point has already applied tracing configuration and sampling.
+    auto &trace = Trace::Instance();
+    if (trace.GetLatencyTickCount() > 0) {
+        trace.AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, observation.waitedUs);
+    }
+    auto describe = [&bucket, &observation, &status] {
+        const auto snapshot = bucket.GetSnapshot();
+        return FormatString(
+            "request_id=%zu, requested=%zu, capacity=%u, outstanding_snapshot=%u, peak=%u, "
+            "waiting_snapshot=%zu, wait_us=%zu, acquire_us=%zu, wait_budget_us=%zu, "
+            "api_remaining_at_entry_us=%ld, status=%s",
+            observation.requestId, observation.count, snapshot.capacity, snapshot.outstanding, snapshot.peak,
+            snapshot.waiting, observation.waitedUs, observation.acquireUs, observation.waitBudgetUs,
+            observation.apiRemainingUs, status.ToString());
+    };
+    if (status.IsError()) {
+        METRIC_INC(metrics::KvMetricId::WR_TOKEN_WAIT_FAILED_TOTAL);
+        LOG_EVERY_T(WARNING, 1) << "[URMA_WR_TOKEN_WAIT_FAILED] " << describe();
+    } else {
+        const auto config = GetServerLatencyTraceConfig();
+        SLOW_LOG_IF_OR_VLOG(INFO, config.processSlowerThanUs > 0 && observation.acquireUs >= config.processSlowerThanUs,
+                            1, "[URMA_WR_TOKEN_ADMISSION] " << describe());
+    }
+}
+Status AcquireWrTokens(WrTokenBucket &bucket, uint64_t requestId, uint64_t count, uint64_t waitBudgetUs,
+                       WrToken &reservation)
+{
+    if (bucket.Capacity() == 0) {
+        return Status::OK();
+    }
+    uint64_t waitedUs = 0;
+    const auto start = std::chrono::steady_clock::now();
+    const auto apiRemainingUs = ApiDeadline::Instance().ApiRemainingUs();
+    const auto deadline = start + std::chrono::microseconds(apiRemainingUs);
+    const auto status = count > UINT32_MAX ? Status(K_URMA_TRY_AGAIN, "wr_token request exceeds capacity")
+                                           : bucket.Acquire(static_cast<uint32_t>(count), waitBudgetUs, deadline,
+                                                            reservation, waitedUs);
+    const auto acquireUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+    RecordWrTokenWait(
+        bucket, { requestId, count, waitedUs, static_cast<uint64_t>(acquireUs), waitBudgetUs, apiRemainingUs }, status);
+    return status;
+}
+}  // namespace
+
+UrmaPostResult UrmaResource::PostReservedWr(const std::shared_ptr<UrmaJetty> &jetty, urma_jfs_wr_t *first,
+                                            uint32_t count, WrToken reservation, std::shared_ptr<void> localBufferOwner)
+{
+    UrmaPostResult result;
+    if (jetty == nullptr || !ValidWrChain(first, count)) {
+        result.status = Status(K_INVALID, "wr_token invalid submission chain");
+        return result;
+    }
+    const bool tokensEnabled = WrTokenCapacity() != 0;
+    if ((tokensEnabled && !wrTokenBucket_->Owns(reservation, count)) || (!tokensEnabled && reservation)) {
+        result.status = Status(K_INVALID, "wr_token reservation does not match this bucket and WR chain");
+        return result;
+    }
+    auto permit = jetty->TryAcquirePostPermit();
+    if (!permit) {
+        result.status = Status(K_URMA_TRY_AGAIN, "URMA send Jetty is closing");
+        return result;
+    }
+    if (tokensEnabled) {
+        INJECT_POINT_NO_RETURN("UrmaResource.WrTokenAcquired");
+        result.status = TrackWrChain(*jetty, first, reservation, localBufferOwner);
+        if (result.status.IsError()) {
+            return result;
+        }
+    }
+    urma_jfs_wr_t *badWr = nullptr;
+    INJECT_POINT_NO_RETURN("UrmaManager.PostJettyRwWithPermit");
+    if (tokensEnabled && ApiDeadline::Instance().ApiRemainingUs() <= 0) {
+        SettleUnacceptedWrSuffix(*jetty, first, first, count, true);
+        result.status = Status(K_RPC_DEADLINE_EXCEEDED, "wr_token api_deadline before provider post");
+        return result;
+    }
+    INJECT_POINT_NO_RETURN("UrmaResource.PostSendWr.InvalidSge", [first] { first->rw.src.num_sge = 0; });
+    {
+        urma_status_t forced = URMA_SUCCESS;
+        INJECT_POINT_NO_RETURN("UrmaResource.PostSendWr.ForceFailure", [&forced] {
+            forced = static_cast<urma_status_t>(URMA_E_NO_MEM);
+            return Status::OK();
+        });
+        if (forced != URMA_SUCCESS) {
+            result.providerStatus = forced;
+        } else {
+            result.providerStatus = ds_urma_post_jetty_send_wr(permit.Raw(), first, &badWr);
+        }
+    }
+    INJECT_POINT_NO_RETURN("UrmaResource.PostSendWr.DropBadWr", [&badWr] {
+        badWr = nullptr;
+        return Status::OK();
+    });
+    result.submittedCount = count;
+    if (result.providerStatus != URMA_SUCCESS) {
+        result.submittedCount = SettleUnacceptedWrSuffix(*jetty, first, badWr, count, tokensEnabled);
+        result.status =
+            Status(K_URMA_ERROR, "URMA provider post failed, status=" + std::to_string(result.providerStatus));
+        // Restore the structured provider code so UrmaWriteFailure classifiers can distinguish a
+        // real provider fault (e.g. port unavailable) from local admission rejections.
+        result.status.WithExtra(std::to_string(static_cast<int>(result.providerStatus)));
+    }
+    return result;
+}
+
+Status UrmaResource::ReserveWrTokens(uint64_t requestId, uint64_t count, WrToken &reservation)
+{
+    if (WrTokenCapacity() == 0) {
+        return Status::OK();
+    }
+    constexpr uint32_t maxAttempts = 3;
+    constexpr int64_t retryBackoffUs = 100;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(wrTokenWaitUs_);
+    auto remainingWaitUs = [&] {
+        return std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::microseconds>(
+                                       end - std::chrono::steady_clock::now()).count());
+    };
+    Status result;
+    for (uint32_t attempt = 0; attempt < maxAttempts; ++attempt) {
+        const auto waitUs = remainingWaitUs();
+        if (attempt != 0 && waitUs == 0) {
+            break;
+        }
+        result = AcquireWrTokens(*wrTokenBucket_, requestId, count, waitUs, reservation);
+        if (result.GetCode() != K_URMA_TRY_AGAIN || count > WrTokenCapacity()
+            || shuttingDown_.load(std::memory_order_acquire) || attempt + 1 == maxAttempts) {
+            break;
+        }
+        const auto remaining = ApiDeadline::Instance().ApiRemainingUs();
+        if (remaining <= 0) {
+            result = Status(K_RPC_DEADLINE_EXCEEDED, "wr_token api_deadline before retry");
+            break;
+        }
+        const auto retryBudgetUs = std::min(remaining, remainingWaitUs());
+        if (retryBudgetUs <= retryBackoffUs * (attempt + 1)) {
+            break;
+        }
+        INJECT_POINT_NO_RETURN("UrmaResource.BeforeAdmissionRetry");
+        bthread_usleep(std::min<int64_t>(retryBackoffUs * (attempt + 1), retryBudgetUs));
+    }
+    return result;
+}
+UrmaPostResult UrmaResource::PostSendWrWithAdmissionRetry(const std::shared_ptr<UrmaJetty> &jetty, urma_jfs_wr_t *first,
+                                                          uint32_t count, const std::shared_ptr<void> &localBufferOwner)
+{
+    UrmaPostResult result;
+    if (jetty == nullptr || !ValidWrChain(first, count)) {
+        result.status = Status(K_INVALID, "wr_token invalid submission chain");
+        return result;
+    }
+    WrToken reservation;
+    result.status = ReserveWrTokens(first->user_ctx, count, reservation);
+    if (result.status.IsError()) {
+        result.admissionRejected = result.status.GetCode() == K_URMA_TRY_AGAIN;
+        return result;
+    }
+    return PostReservedWr(jetty, first, count, std::move(reservation), localBufferOwner);
 }
 
 size_t UrmaResource::GetSendJettyPoolRefillDeficit(SendJettyPool::Stats &poolStats)
@@ -2023,12 +2405,28 @@ size_t UrmaResource::GetRetiringOrPendingJettyCount()
 
 Status UrmaResource::RetireJetty(const std::shared_ptr<UrmaJetty> &jetty)
 {
-    return RetireJettyInternal(jetty);
+    return RetireJettyInternal(jetty, std::nullopt);
 }
 
-Status UrmaResource::RetireJettyInternal(const std::shared_ptr<UrmaJetty> &jetty)
+Status UrmaResource::RetireStalledJetty(const std::shared_ptr<UrmaJetty> &jetty, uint64_t decisionEpoch)
+{
+    return RetireJettyInternal(jetty, decisionEpoch);
+}
+
+Status UrmaResource::RetireJettyInternal(const std::shared_ptr<UrmaJetty> &jetty,
+                                         const std::optional<uint64_t> &decisionEpoch)
 {
     if (jetty == nullptr || !jetty->BeginRetire()) {
+        return Status::OK();
+    }
+    // A stalled-scan retire carries the expiry decision's epoch. A diverging removal epoch means a
+    // completion already removed the stalled entries (and the pool may have handed this Jetty to a
+    // new request); retiring now could destroy a healthy new transfer, so reopen admission instead.
+    if (decisionEpoch.has_value() && jetty->WrRemovalEpoch() != *decisionEpoch) {
+        if (jetty->AbortRetire()) {
+            return Status::OK();
+        }
+        // Another thread started a destructive retire concurrently; that path owns the Jetty now.
         return Status::OK();
     }
     const auto jettyId = jetty->GetJettyId();
@@ -2036,12 +2434,25 @@ Status UrmaResource::RetireJettyInternal(const std::shared_ptr<UrmaJetty> &jetty
         // BeginRetire closes post admission before this lookup. Serializing the terminal lease transition with
         // registration prevents an AE from missing a just-released lane and then leaving a newly registered lane
         // attached to the same failed Jetty.
+        bool releasePeerSlot = false;
+        std::shared_ptr<UrmaSendLaneLease> retiredLease;
         {
             std::lock_guard<std::mutex> lock(activeSendLaneMutex_);
             const auto activeIter = activeSendLanes_.find(jettyId);
             if (activeIter != activeSendLanes_.end() && activeIter->second->GetJetty().get() == jetty.get()) {
-                (void)activeIter->second->Retire();
+                releasePeerSlot = activeIter->second->Retire() == UrmaSendLaneLease::SettleAction::RETIRE;
+                // Keep the lease alive until the peer slot is settled: events and the Jetty only hold weak
+                // references to the connection, so this map can hold the last strong lease reference.
+                retiredLease = std::move(activeIter->second);
                 activeSendLanes_.erase(activeIter);
+            }
+        }
+        if (releasePeerSlot) {
+            auto connection =
+                retiredLease != nullptr ? retiredLease->GetConnection() : jetty->GetConnection().lock();
+            if (connection != nullptr) {
+                connection->OnTransferFinished(false);
+                connection->ReleaseInflightSlot();
             }
         }
         std::lock_guard<std::mutex> lock(jettyPoolMutex_);
@@ -2071,12 +2482,11 @@ Status UrmaResource::RetireJettyInternal(const std::shared_ptr<UrmaJetty> &jetty
 
 void UrmaResource::BeginShutdown()
 {
+    wrTokenBucket_->Close();
     if (shuttingDown_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    // Prevent a concurrent refill from registering or publishing a fresh ACTIVE Jetty after the
-    // registry snapshot below. RefillSendJettyPool and RegisterJetty recheck shuttingDown_.
-    refillStop_.store(true, std::memory_order_release);
+    // shuttingDown_ prevents new registration/publication. Keep recovery retries alive until Clear.
     refillCV_.notify_all();
     std::vector<std::shared_ptr<UrmaJetty>> jettys;
     {
@@ -2089,7 +2499,7 @@ void UrmaResource::BeginShutdown()
         }
     }
     for (const auto &jetty : jettys) {
-        (void)RetireJettyInternal(jetty);
+        (void)RetireJettyInternal(jetty, std::nullopt);
     }
 }
 
@@ -2106,6 +2516,30 @@ void UrmaResource::WaitForPostPermitsDrained()
         }
         return true;
     });
+}
+
+Status UrmaResource::WaitForRetiredJetties()
+{
+    std::unique_lock<std::mutex> drainLock(postDrainMutex_);
+    const auto drained = postDrainCV_.wait_for(drainLock, std::chrono::milliseconds(wrTokenRecoveryTimeoutMs_), [this] {
+        {
+            // A concurrent retire can close its gate before installing the pending-delete record.
+            std::lock_guard<std::mutex> registryLock(jettyRegistryMutex_);
+            for (const auto &[id, jetty] : jettyRegistry_) {
+                (void)id;
+                if (!jetty.expired()) {
+                    return false;
+                }
+            }
+        }
+        std::lock_guard<std::mutex> pendingLock(pendingDeleteMutex_);
+        return pendingDeleteJettys_.empty() && quarantinedJettys_.empty();
+    });
+    CHECK_FAIL_RETURN_STATUS(drained, K_RPC_DEADLINE_EXCEEDED,
+                             FormatString("URMA shutdown drain exceeded %u ms; retaining unproven resources, "
+                                          "outstanding_wr=%u",
+                                          wrTokenRecoveryTimeoutMs_, wrTokenBucket_->Outstanding()));
+    return Status::OK();
 }
 
 void UrmaResource::NotifyPostPermitReleased()

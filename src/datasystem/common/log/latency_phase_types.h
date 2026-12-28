@@ -64,6 +64,9 @@ enum class LatencySummaryPhase : uint32_t {
     CLIENT_RPC_CREATE_TOTAL = 29,
     CLIENT_RPC_PUBLISH_TOTAL = 30,
 
+    // Sum of local and downstream WR admission waits, including failed attempts. This overlaps transport totals.
+    URMA_WR_TOKEN_WAIT = 31,
+
     // The routed client total phases include remote Worker execution. All other *_RPC_* phases hold RPC
     // communication time (network + RPC framework), excluding remote business execution and remote queue wait
     // (issue #862). Communication phases are populated by the
@@ -73,7 +76,7 @@ enum class LatencySummaryPhase : uint32_t {
     // per-leg comm with MAX to avoid false "slow RPC" reports from summed fast legs.
 };
 
-constexpr uint16_t LATENCY_SUMMARY_PHASE_MAX = 30;
+constexpr uint16_t LATENCY_SUMMARY_PHASE_MAX = 31;
 
 constexpr uint64_t NS_PER_US = 1000UL;
 constexpr size_t PHASE_PAIR_SIZE = 2;

@@ -129,7 +129,10 @@ bash tests/test_standalone_mode.sh
     "fast_transport_mem_size": "512MB"
   },
   "client_config": {
-    "urma_send_lane_count_per_peer": 8
+    "urma_send_lane_count_per_peer": 8,
+    "urma_wr_token_capacity": 100,
+    "urma_wr_token_wait_us": 5000,
+    "urma_wr_token_recovery_timeout_ms": 5000
   },
   "data_sizes": ["1MB"],
   "set_param": {"ttl_second": 0},
@@ -163,6 +166,9 @@ bash tests/test_standalone_mode.sh
 | `connect_options.data_placement_policy` | string | "PREFERRED_META_OWNER" | Set/MSet 数据放置策略 |
 | `connect_options.fast_transport_mem_size` | string | "512MB" | 快速传输内存大小，支持 KB/MB/GB 后缀 |
 | `client_config.urma_send_lane_count_per_peer` | uint | SDK 默认值 8 | 单个远端 peer 可并发占用的 URMA send lane 上限，必须大于 0；实际值不超过 SDK 进程级 lane 池。省略 `client_config` 时不覆盖 SDK 配置。 |
+| `client_config.urma_wr_token_capacity` | uint | SDK 默认值 100 | client 进程级 outstanding WR 额度，范围 [0, 65536]，0 关闭 WR 准入；首次 KVClient Init 固化。gen-config 对应 `--urma-wr-token-capacity`。 |
+| `client_config.urma_wr_token_wait_us` | uint | SDK 默认值 5000 | 一次逻辑传输准入等待预算（微秒），范围 [0, 60000]；首次 KVClient Init 固化。gen-config 对应 `--urma-wr-token-wait-us`。 |
+| `client_config.urma_wr_token_recovery_timeout_ms` | uint | SDK 默认值 5000 | WR 超龄回收阈值/隔离重试间隔/关闭排空预算（毫秒），范围 [1, 60000]；首次 KVClient Init 固化。gen-config 对应 `--urma-wr-token-recovery-timeout-ms`。 |
 | `data_sizes` | string[] | ["1MB"] | 数据大小列表，支持 KB/MB/GB 后缀，随机选取 |
 | `set_param.ttl_second` | uint | 0 | Set 操作 TTL（秒），0 = 永不过期。所有模式通用 |
 | `num_threads` | int | 4 | Pipeline 写线程数 / Benchmark 并发线程数 / Cache 工作线程数 |

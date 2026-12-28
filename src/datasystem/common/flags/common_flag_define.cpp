@@ -82,6 +82,12 @@ DS_DEFINE_bool(enable_rdma, false, "Option to turn on rdma for OC worker to work
 DS_DEFINE_uint32(urma_log_threshold_us, DEFAULT_URMA_LOG_THRESHOLD_US,
                  "URMA polling-mode INFO log threshold in microseconds. "
                  "Valid range [1, UINT32_MAX]. Default 500; restart required.");
+DS_DEFINE_uint32(urma_wr_token_capacity, 100,
+                 "Process-wide outstanding URMA WR limit. Startup only; 0 disables admission. Range [0, 65536].");
+DS_DEFINE_uint32(urma_wr_token_wait_us, 5000,
+                 "Maximum URMA WR admission wait in microseconds, also bounded by the API deadline. Range [0, 60000].");
+DS_DEFINE_uint32(urma_wr_token_recovery_timeout_ms, 5000,
+                 "Retire a Jetty with an unsettled WR older than this many milliseconds. Range [1, 60000].");
 DS_DEFINE_uint32(urma_send_jetty_lane_pool_size, 200,
                  "Process-level target number of reusable URMA send Jetty lanes. Each lane is leased by one logical "
                  "transfer and may carry multiple chunk WRs until that transfer settles.");

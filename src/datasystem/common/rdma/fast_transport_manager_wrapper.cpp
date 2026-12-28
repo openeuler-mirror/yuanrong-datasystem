@@ -254,9 +254,9 @@ void GetSegmentInfoFromShmUnit(std::shared_ptr<ShmUnit> shmUnit, uint64_t memory
 Status UrmaWritePayload(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress, const uint64_t &localSegSize,
                         const uint64_t &localObjectAddress, const uint64_t &readOffset, const uint64_t &readSize,
                         const uint64_t &metaDataSize, uint8_t srcChipId, uint8_t dstChipId, bool blocking,
-                        std::vector<uint64_t> &eventKeys,
-                        std::shared_ptr<EventWaiter> waiter, UrmaWriteFailure *failure,
-                        std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                        std::vector<uint64_t> &eventKeys, std::shared_ptr<EventWaiter> waiter,
+                        UrmaWriteFailure *failure, std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                        std::shared_ptr<void> localBufferOwner)
 {
     (void)urmaInfo;
     (void)localSegAddress;
@@ -271,13 +271,15 @@ Status UrmaWritePayload(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localS
     (void)eventKeys;
     (void)waiter;
     (void)lateCompletionContext;
+    (void)localBufferOwner;
     if (failure != nullptr) {
         *failure = {};
     }
 #ifdef USE_URMA
-    return UrmaManager::Instance().UrmaWritePayload(urmaInfo, localSegAddress, localSegSize, localObjectAddress,
-                                                    readOffset, readSize, metaDataSize, srcChipId, dstChipId, blocking,
-                                                    eventKeys, waiter, failure, std::move(lateCompletionContext));
+    return UrmaManager::Instance().UrmaWritePayload(
+        urmaInfo, localSegAddress, localSegSize, localObjectAddress, readOffset, readSize, metaDataSize, srcChipId,
+        dstChipId, blocking, eventKeys, waiter, failure, std::move(lateCompletionContext),
+        std::move(localBufferOwner));
 #else
     RETURN_STATUS(K_NOT_SUPPORTED, "URMA write is unavailable in this build");
 #endif
@@ -305,11 +307,11 @@ Status SealUrmaSendLaneLease(const std::shared_ptr<UrmaSendLaneLease> &laneLease
 Status UrmaWritePayloadWithLane(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress,
                                 const uint64_t &localSegSize, const uint64_t &localObjectAddress,
                                 const uint64_t &readOffset, const uint64_t &readSize, const uint64_t &metaDataSize,
-                                uint8_t srcChipId, uint8_t dstChipId, bool blocking,
-                                std::vector<uint64_t> &eventKeys,
+                                uint8_t srcChipId, uint8_t dstChipId, bool blocking, std::vector<uint64_t> &eventKeys,
                                 const std::shared_ptr<UrmaSendLaneLease> &laneLease,
                                 std::shared_ptr<EventWaiter> waiter, UrmaWriteFailure *failure,
-                                std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                                std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                                std::shared_ptr<void> localBufferOwner)
 {
     (void)urmaInfo;
     (void)localSegAddress;
@@ -325,20 +327,22 @@ Status UrmaWritePayloadWithLane(const UrmaRemoteAddrPb &urmaInfo, const uint64_t
     (void)laneLease;
     (void)waiter;
     (void)lateCompletionContext;
+    (void)localBufferOwner;
     if (failure != nullptr) {
         *failure = {};
     }
 #ifdef USE_URMA
     RETURN_IF_NOT_OK(UrmaManager::Instance().UrmaWritePayloadWithLane(
         urmaInfo, localSegAddress, localSegSize, localObjectAddress, readOffset, readSize, metaDataSize, srcChipId,
-        dstChipId, blocking, eventKeys, laneLease, waiter, failure, std::move(lateCompletionContext)));
+        dstChipId, blocking, eventKeys, laneLease, waiter, failure, std::move(lateCompletionContext),
+        std::move(localBufferOwner)));
 #endif
     return Status::OK();
 }
 
 Status UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress, const uint64_t &localSegSize,
                 const uint64_t &localObjectAddress, const uint64_t &dataSize, const uint64_t &metaSize,
-                std::vector<uint64_t> &keys)
+                std::vector<uint64_t> &keys, std::shared_ptr<void> localBufferOwner)
 {
     (void)urmaInfo;
     (void)localSegAddress;
@@ -347,9 +351,10 @@ Status UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddres
     (void)dataSize;
     (void)metaSize;
     (void)keys;
+    (void)localBufferOwner;
 #ifdef USE_URMA
     RETURN_IF_NOT_OK(UrmaManager::Instance().UrmaRead(urmaInfo, localSegAddress, localSegSize, localObjectAddress,
-                                                      dataSize, metaSize, keys));
+                                                      dataSize, metaSize, keys, std::move(localBufferOwner)));
 #endif
     return Status::OK();
 }
@@ -357,7 +362,7 @@ Status UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddres
 Status UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos, bool blocking,
                        std::vector<uint64_t> &eventKeys,
                        std::optional<UrmaLateCompletionContext> lateCompletionContext,
-                       const UrmaRemoteAddrPb *urmaInfo)
+                       const UrmaRemoteAddrPb *urmaInfo, std::shared_ptr<void> localBufferOwner)
 {
     (void)remoteInfo;
     (void)objInfos;
@@ -365,9 +370,11 @@ Status UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalS
     (void)eventKeys;
     (void)lateCompletionContext;
     (void)urmaInfo;
+    (void)localBufferOwner;
 #ifdef USE_URMA
     RETURN_IF_NOT_OK(UrmaManager::Instance().UrmaGatherWrite(remoteInfo, objInfos, blocking, eventKeys,
-                                                             std::move(lateCompletionContext), urmaInfo));
+                                                             std::move(lateCompletionContext), urmaInfo,
+                                                             std::move(localBufferOwner)));
 #endif
     return Status::OK();
 }
@@ -375,7 +382,8 @@ Status UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalS
 Status UrmaGatherWriteWithLane(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
                                bool blocking, std::vector<uint64_t> &eventKeys,
                                const std::shared_ptr<UrmaSendLaneLease> &laneLease,
-                               std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                               std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                               std::shared_ptr<void> localBufferOwner)
 {
     (void)remoteInfo;
     (void)objInfos;
@@ -383,10 +391,11 @@ Status UrmaGatherWriteWithLane(const RemoteSegInfo &remoteInfo, const std::vecto
     (void)eventKeys;
     (void)laneLease;
     (void)lateCompletionContext;
+    (void)localBufferOwner;
 #ifdef USE_URMA
     RETURN_IF_NOT_OK(UrmaManager::Instance().UrmaGatherWriteWithLane(remoteInfo, objInfos, blocking, eventKeys,
-                                                                     laneLease,
-                                                                     std::move(lateCompletionContext)));
+                                                                     laneLease, std::move(lateCompletionContext),
+                                                                     std::move(localBufferOwner)));
 #endif
     return Status::OK();
 }

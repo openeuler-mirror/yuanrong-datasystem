@@ -219,6 +219,9 @@ spec:
         - -pipeline_h2d_thread_num={{ $.Values.global.performance.pipelineH2dThreadNum }}
         - -shared_memory_distribution_policy={{ $.Values.global.performance.sharedMemoryDistributionPolicy }}
         - -urma_log_threshold_us={{ $.Values.global.performance.urmaLogThresholdUs | int64 }}
+        - -urma_wr_token_capacity={{ $.Values.global.performance.urmaWrTokenCapacity }}
+        - -urma_wr_token_wait_us={{ $.Values.global.performance.urmaWrTokenWaitUs }}
+        - -urma_wr_token_recovery_timeout_ms={{ $.Values.global.performance.urmaWrTokenRecoveryTimeoutMs }}
         - -urma_register_whole_arena={{ $.Values.global.performance.urmaRegisterWholeArena }}
         - -urma_event_mode={{ $.Values.global.performance.urmaEventMode }}
         - -enable_transport_fallback={{ $.Values.global.performance.enableTransportFallback }}

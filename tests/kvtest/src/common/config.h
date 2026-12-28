@@ -102,6 +102,9 @@ struct Config {
     bool enableJitter = true;               // randomize sleep to stagger requests
     bool enableLocalCache = false;          // enable SDK client local cache, default false
     std::optional<uint32_t> urmaSendLaneCountPerPeer;
+    std::optional<uint32_t> urmaWrTokenCapacity;
+    std::optional<uint32_t> urmaWrTokenWaitUs;
+    std::optional<uint32_t> urmaWrTokenRecoveryTimeoutMs;
     datasystem::DataPlacementPolicy dataPlacementPolicy = datasystem::DataPlacementPolicy::PREFERRED_META_OWNER;
     int batchKeysCount = 1;  // batch 操作的 key 数量，1 = 单 key 兼容
     int msetBatchSize = 8;   // keys per MSet call

@@ -292,11 +292,16 @@ Status UrmaManager::Stop()
         portHealthMonitor->Stop();
     }
     clientPortHealthAdmissionState_.store(0, std::memory_order_release);
+    Status drainStatus;
     // Close every admission gate while poll is still alive. We deliberately fail closed during
     // teardown if a provider flush cannot be observed; deleting a possibly live Jetty is unsafe.
     if (urmaResource_ != nullptr) {
         urmaResource_->BeginShutdown();
         urmaResource_->WaitForPostPermitsDrained();
+        if (serverEventThread_ && serverEventThread_->joinable()) {
+            drainStatus = urmaResource_->WaitForRetiredJetties();
+            LOG_IF(ERROR, drainStatus.IsError()) << drainStatus.ToString();
+        }
     }
     {
         std::lock_guard<std::mutex> lock(orphanSweepMutex_);
@@ -319,7 +324,7 @@ Status UrmaManager::Stop()
     }
     aeHandler_.Stop();
     ClearRetainedTimeoutEvents();
-    return Status::OK();
+    return drainStatus;
 }
 
 void UrmaManager::StartOrphanSweepThread(std::chrono::seconds interval)
@@ -603,6 +608,7 @@ void UrmaManager::BuildTransportRegFunc(AllocatorFuncRegister &regFunc)
     };
     regFunc.destroyFunc = [](void *, size_t) { return Status::OK(); };
 }
+
 
 Status UrmaManager::BindClientTransportMemory(void *pointer, size_t size)
 {
@@ -1761,6 +1767,14 @@ void UrmaManager::LogUrmaWaitToFinishElapsed(uint64_t requestId, const std::shar
                                              bool isWaitTimeout) const
 {
     auto config = GetServerLatencyTraceConfig();
+    auto formatWrTokenSnapshot = [this] {
+        if (urmaResource_->WrTokenCapacity() == 0) {
+            return std::string("{outstanding:0,capacity:0,waiting:0,peak:0}");
+        }
+        const auto snapshot = urmaResource_->GetWrTokenSnapshot();
+        return FormatString("{outstanding:%u,capacity:%u,waiting:%zu,peak:%u}", snapshot.outstanding,
+                            snapshot.capacity, snapshot.waiting, snapshot.peak);
+    };
     UrmaWriteTrace trace;
     if (!isWaitTimeout) {
         trace = event->GetWriteTrace();
@@ -1796,6 +1810,8 @@ void UrmaManager::LogUrmaWaitToFinishElapsed(uint64_t requestId, const std::shar
             << ", cqe_status:"
             << (isWaitTimeout ? URMA_TIMEOUT_LOG_INVALID_CQE_STATUS : event->GetStatusCode())
             << ", inflight_wr_cnt: " << tbbEventMap_.size()
+            << ", urma_event_map_size:" << tbbEventMap_.size()
+            << ", wr_token:" << formatWrTokenSnapshot()
             << ", wake_delay:" << wakeSchedLatencyUs
             << ", observe_delay:" << completionObservationLatencyUs
             << ", chain_delay:" << eventProcessingAndWaitLatencyUs
@@ -1821,12 +1837,32 @@ Status UrmaManager::CreateUrmaWaitTimeoutStatus(uint64_t requestId, const std::s
                                                 double elapsedMs, const std::string &reason) const
 {
     const auto srcAddress = localUrmaInfo_.localAddress.ToString();
+    uint32_t jettyId = 0;
+    uint32_t pendingWrs = 0;
+    uint32_t orphanWrs = 0;
+    if (auto laneLease = event->GetLaneLease().lock(); laneLease != nullptr) {
+        if (auto jetty = laneLease->GetJetty(); jetty != nullptr) {
+            jettyId = jetty->GetJettyId();
+            pendingWrs = laneLease->GetPendingWrCount();
+            orphanWrs = jetty->GetOrphanWrCount();
+        }
+    }
+    const auto formatWrTokenSnapshot = [this] {
+        if (urmaResource_->WrTokenCapacity() == 0) {
+            return std::string("{outstanding:0,capacity:0,waiting:0,peak:0}");
+        }
+        const auto snapshot = urmaResource_->GetWrTokenSnapshot();
+        return FormatString("{outstanding:%u,capacity:%u,waiting:%zu,peak:%u}", snapshot.outstanding,
+                            snapshot.capacity, snapshot.waiting, snapshot.peak);
+    };
     const auto message = FormatString(
         "[URMA_WAIT_TIMEOUT] [urma_request_id:%zu] timedout waiting, elapsedMs=%f, srcAddress=%s, "
-        "targetAddress=%s, remoteInstanceId=%s, dataSize=%zu, op=%s, reason=%s",
+        "targetAddress=%s, remoteInstanceId=%s, dataSize=%zu, op=%s, reason=%s, event_map_size=%zu, "
+        "retained_timeout=%d, jetty_id=%u, pending_wrs=%u, orphan_wrs=%u, wr_token=%s",
         requestId, elapsedMs, srcAddress.c_str(), event->GetRemoteAddress().c_str(),
         event->GetRemoteInstanceId().c_str(), static_cast<size_t>(event->GetDataSize()),
-        UrmaEvent::OperationTypeName(event->GetOperationType()), reason.c_str());
+        UrmaEvent::OperationTypeName(event->GetOperationType()), reason.c_str(), tbbEventMap_.size(),
+        event->IsTimedOutRetained(), jettyId, pendingWrs, orphanWrs, formatWrTokenSnapshot());
     // Message also propagates inside the returned Status.
     LOG(WARNING) << message;
     return Status(K_URMA_WAIT_TIMEOUT, message);
@@ -2093,6 +2129,12 @@ Status UrmaManager::CheckCompletionRecordStatus(urma_cr_t completeRecords[], int
                       << "] Event is missing, dropping request, port_id=" << portId;
         }
 
+        if (urmaResource_->WrTokenCapacity() != 0) {
+            std::shared_ptr<UrmaJetty> completedJetty;
+            if (urmaResource_->GetJettyById(jettyId, completedJetty).IsOk()) {
+                completedJetty->CompleteWr(userCtx);
+            }
+        }
         // Settle transport ownership by Jetty identity and request generation before notifying
         // the business request. This prevents an old CQE from consuming a reused lane's WR count.
         if (crStatus == URMA_CR_SUCCESS
@@ -2571,54 +2613,45 @@ uint64_t UrmaManager::GenerateReqId()
     return requestId_.fetch_add(1) & URMA_EFFECTIVE_REQUEST_ID_MASK;
 }
 
-static urma_status_t PostJettyRw(const std::shared_ptr<UrmaJetty> &jetty, urma_opcode_t opcode,
-                                 urma_target_jetty_t *targetJetty, urma_target_seg_t *remoteSeg,
-                                 urma_target_seg_t *localSeg, uint64_t remoteAddress, uint64_t localAddress,
-                                 uint64_t length, urma_jfs_wr_flag_t flag, uint64_t userCtx, bool useNumaAffinity,
-                                 uint32_t src_chip_id, uint32_t dst_chip_id)
-{
-    auto permit = jetty == nullptr ? UrmaJetty::PostPermit{} : jetty->TryAcquirePostPermit();
-    if (!permit) {
-        // Real UMDK defines URMA_EAGAIN as EAGAIN. Use the errno value directly so the
-        // production gate does not require changes to the repository's separate mock ABI.
-        return static_cast<urma_status_t>(EAGAIN);
-    }
+struct UrmaRwRequest {
     urma_sge_t localSge{};
-    localSge.addr = localAddress;
-    localSge.len = static_cast<uint32_t>(length);
-    localSge.tseg = localSeg;
-    localSge.user_tseg = nullptr;
     urma_sge_t remoteSge{};
-    remoteSge.addr = remoteAddress;
-    remoteSge.len = static_cast<uint32_t>(length);
-    remoteSge.tseg = remoteSeg;
-    remoteSge.user_tseg = nullptr;
+    urma_opcode_t opcode = URMA_OPC_WRITE;
+    urma_target_jetty_t *targetJetty = nullptr;
+    urma_jfs_wr_flag_t flag{};
+    uint64_t requestId = 0;
+    bool useNumaAffinity = false;
+    uint32_t srcChipId = INVALID_CHIP_ID;
+    uint32_t dstChipId = INVALID_CHIP_ID;
+};
 
+static UrmaPostResult PostJettyRw(UrmaResource &resource, const std::shared_ptr<UrmaJetty> &jetty,
+                                  UrmaRwRequest &request, const std::shared_ptr<void> &localBufferOwner,
+                                  WrToken reservation)
+{
     urma_sg_t src{};
     urma_sg_t dst{};
-    if (opcode == URMA_OPC_READ) {
-        src = { .sge = &remoteSge, .num_sge = 1 };
-        dst = { .sge = &localSge, .num_sge = 1 };
+    if (request.opcode == URMA_OPC_READ) {
+        src = { .sge = &request.remoteSge, .num_sge = 1 };
+        dst = { .sge = &request.localSge, .num_sge = 1 };
     } else {
-        src = { .sge = &localSge, .num_sge = 1 };
-        dst = { .sge = &remoteSge, .num_sge = 1 };
+        src = { .sge = &request.localSge, .num_sge = 1 };
+        dst = { .sge = &request.remoteSge, .num_sge = 1 };
     }
 
-    bondp_jfs_wr_t bondp_wr{};
-    urma_jfs_wr_t *base = &bondp_wr.base;
-    base->opcode = opcode;
-    base->flag = flag;
-    base->flag.bs.has_drv_ext = useNumaAffinity ? 1 : 0;
-    base->tjetty = targetJetty;
-    base->user_ctx = userCtx;
+    bondp_jfs_wr_t bondpWr{};
+    urma_jfs_wr_t *base = &bondpWr.base;
+    base->opcode = request.opcode;
+    base->flag = request.flag;
+    base->flag.bs.has_drv_ext = request.useNumaAffinity ? 1 : 0;
+    base->tjetty = request.targetJetty;
+    base->user_ctx = request.requestId;
     base->rw = { .src = src, .dst = dst, .target_hint = 0, .notify_data = 0 };
     base->next = nullptr;
-    bondp_wr.src_chip_id = src_chip_id;
-    bondp_wr.dst_chip_id = dst_chip_id;
+    bondpWr.src_chip_id = request.srcChipId;
+    bondpWr.dst_chip_id = request.dstChipId;
 
-    urma_jfs_wr_t *badWr = nullptr;
-    INJECT_POINT_NO_RETURN("UrmaManager.PostJettyRwWithPermit");
-    return ds_urma_post_jetty_send_wr(permit.Raw(), base, &badWr);
+    return resource.PostReservedWr(jetty, base, 1, std::move(reservation), localBufferOwner);
 }
 
 Status UrmaManager::UrmaWriteImpl(const UrmaWriteArgs &args, std::vector<uint64_t> &eventKeys,
@@ -2709,6 +2742,15 @@ Status UrmaManager::UrmaWriteImpl(const UrmaWriteArgs &args, std::vector<uint64_
                      "Failed to cleanup submitted URMA write events");
         eventKeys.clear();
     };
+    WrToken reservation;
+    const auto firstRequestId = GenerateReqId();
+    const auto reserveRc = urmaResource_->ReserveWrTokens(firstRequestId, writeChunkCount, reservation);
+    if (reserveRc.IsError()) {
+        if (ownsLaneLease) {
+            laneLease->MarkLocalRejection();
+        }
+        return reserveRc;
+    }
     while (remainSize > 0) {
         const auto numaConfig = ResolveNumaPostConfig(transmittedSrcChipId, args.dstChipId, writeChunkIndex == 0,
                                                       srcChipId, writeChunkCount);
@@ -2717,7 +2759,7 @@ Status UrmaManager::UrmaWriteImpl(const UrmaWriteArgs &args, std::vector<uint64_
         auto *srcChipInflightCounter = numaConfig.inflightCounter;
         const uint64_t writeSize = std::min(remainSize, balancedWriteChunkSize);
         ++writeChunkIndex;
-        const uint64_t key = GenerateReqId();
+        const uint64_t key = writeChunkIndex == 1 ? firstRequestId : GenerateReqId();
         const uint64_t remoteAddress = args.remoteDataAddress + writtenSize;
         const uint64_t localAddress = args.localDataAddress + writtenSize;
         PerfPoint pointWrite(PerfKey::URMA_WRITE_SINGLE);
@@ -2750,7 +2792,6 @@ Status UrmaManager::UrmaWriteImpl(const UrmaWriteArgs &args, std::vector<uint64_
         event->SetSendChipId(srcChipId);
         event->SetDstChipId(args.dstChipId);
         laneLease->AddWr();
-        urma_status_t ret;
         Timer t;
         event->SetWritePostTimeUs(t.GetStartTimeStampUs());
         METRIC_TIMER(metrics::KvMetricId::URMA_WRITE_LATENCY);
@@ -2783,29 +2824,50 @@ Status UrmaManager::UrmaWriteImpl(const UrmaWriteArgs &args, std::vector<uint64_
                 return numaInjectRc;
             }
         }
-        ret = PostJettyRw(jetty, URMA_OPC_WRITE, targetJetty, args.remoteSeg, args.localSeg, remoteAddress,
-                          localAddress, writeSize, flag, key, useNumaAffinity, srcChipId, args.dstChipId);
-        if (ret != URMA_SUCCESS) {
-            if (failure != nullptr && !failure->providerStatus.has_value()) {
-                failure->providerStatus = static_cast<int>(ret);
+        UrmaRwRequest request;
+        request.localSge.addr = localAddress;
+        request.localSge.len = static_cast<uint32_t>(writeSize);
+        request.localSge.tseg = args.localSeg;
+        request.remoteSge.addr = remoteAddress;
+        request.remoteSge.len = static_cast<uint32_t>(writeSize);
+        request.remoteSge.tseg = args.remoteSeg;
+        request.opcode = URMA_OPC_WRITE;
+        request.targetJetty = targetJetty;
+        request.flag = flag;
+        request.requestId = key;
+        request.useNumaAffinity = useNumaAffinity;
+        request.srcChipId = srcChipId;
+        request.dstChipId = args.dstChipId;
+        const auto post = PostJettyRw(*urmaResource_, jetty, request, args.localBufferOwner, reservation.TakeOne());
+        if (post.status.IsError()) {
+            if (failure != nullptr && !failure->providerStatus.has_value() && post.providerStatus != URMA_SUCCESS) {
+                failure->providerStatus = static_cast<int>(post.providerStatus);
             }
-            LOG_IF_ERROR(urmaResource_->CancelActiveSendLane(laneLease), "Failed to cancel unaccepted URMA write WR");
-            DeleteEvent(key);
+            if (post.submittedCount == 0) {
+                LOG_IF_ERROR(urmaResource_->CancelActiveSendLane(laneLease),
+                             "Failed to cancel unaccepted URMA write WR");
+                DeleteEvent(key);
+            } else {
+                eventKeys.emplace_back(key);
+            }
             cleanupSubmittedEvents();
+            if (post.providerStatus == URMA_SUCCESS) {
+                return post.status;
+            }
+            INJECT_POINT_NO_RETURN("UrmaManager.ProviderPostFailure");
             const auto srcAddress = localUrmaInfo_.localAddress.ToString();
             const auto remoteInstanceId =
                 args.connection == nullptr ? "" : args.connection->GetUrmaJfrInfo().uniqueInstanceId.c_str();
-            // Failure storms repeat per WR; the returned Status still reaches every caller, so only
-            // the 1st and every 100th occurrence is logged here.
-            const std::string writeErrMsg = FormatString(
+            const auto message = FormatString(
                 "[URMA_WRITE]: [urma_request_id:%zu] call urma_post_jetty_send_wr failed, "
                 "ret: %d, srcAddress=%s, targetAddress=%s, remoteInstanceId=%s, "
-                "dataSize=%zu, srcChipId=%u, dstChipId=%u, useNumaAffinity=%s, suggest: %s",
-                key, ret, srcAddress.c_str(), args.remoteAddress.c_str(), remoteInstanceId,
-                static_cast<size_t>(writeSize), static_cast<uint32_t>(srcChipId),
-                static_cast<uint32_t>(args.dstChipId), useNumaAffinity ? "true" : "false", URMA_ERROR_SUGGEST);
-            LOG_EVERY_N(ERROR, FAILURE_LOG_RATE) << writeErrMsg;
-            return Status(K_URMA_ERROR, std::move(writeErrMsg));
+                "dataSize=%zu, srcChipId=%u, dstChipId=%u, useNumaAffinity=%s, "
+                "suggest: %s",
+                key, post.providerStatus, srcAddress.c_str(), args.remoteAddress.c_str(), remoteInstanceId,
+                static_cast<size_t>(writeSize), static_cast<uint32_t>(srcChipId), static_cast<uint32_t>(args.dstChipId),
+                useNumaAffinity ? "true" : "false", post.status.ToString().c_str());
+            LOG_EVERY_N(ERROR, FAILURE_LOG_RATE) << message;
+            return Status(post.status.GetCode(), message);
         }
         event->SetPostSrcChipInflight(GetSrcChipInflightWrCountsString());
         t.Stop();
@@ -2866,21 +2928,20 @@ Status UrmaManager::UrmaWritePayload(const UrmaRemoteAddrPb &urmaInfo, const uin
                                      uint8_t srcChipId, uint8_t dstChipId, bool blocking,
                                      std::vector<uint64_t> &eventKeys, std::shared_ptr<EventWaiter> waiter,
                                      UrmaWriteFailure *failure,
-                                     std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                                     std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                                     std::shared_ptr<void> localBufferOwner)
 {
     return UrmaWritePayloadImpl(urmaInfo, localSegAddress, localSegSize, localObjectAddress, readOffset, readSize,
                                 metaDataSize, srcChipId, dstChipId, blocking, eventKeys, nullptr, waiter, failure,
-                                std::move(lateCompletionContext));
+                                std::move(lateCompletionContext), std::move(localBufferOwner));
 }
 
-Status UrmaManager::UrmaWritePayloadWithLane(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress,
-                                             const uint64_t &localSegSize, const uint64_t &localObjectAddress,
-                                             const uint64_t &readOffset, const uint64_t &readSize,
-                                             const uint64_t &metaDataSize, uint8_t srcChipId, uint8_t dstChipId,
-                                             bool blocking, std::vector<uint64_t> &eventKeys,
-                                             const std::shared_ptr<UrmaSendLaneLease> &laneLease,
-                                             std::shared_ptr<EventWaiter> waiter, UrmaWriteFailure *failure,
-                                             std::optional<UrmaLateCompletionContext> lateCompletionContext)
+Status UrmaManager::UrmaWritePayloadWithLane(
+    const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress, const uint64_t &localSegSize,
+    const uint64_t &localObjectAddress, const uint64_t &readOffset, const uint64_t &readSize,
+    const uint64_t &metaDataSize, uint8_t srcChipId, uint8_t dstChipId, bool blocking, std::vector<uint64_t> &eventKeys,
+    const std::shared_ptr<UrmaSendLaneLease> &laneLease, std::shared_ptr<EventWaiter> waiter, UrmaWriteFailure *failure,
+    std::optional<UrmaLateCompletionContext> lateCompletionContext, std::shared_ptr<void> localBufferOwner)
 {
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
         laneLease != nullptr, K_RUNTIME_ERROR,
@@ -2891,7 +2952,7 @@ Status UrmaManager::UrmaWritePayloadWithLane(const UrmaRemoteAddrPb &urmaInfo, c
                      urmaInfo.client_id()));
     return UrmaWritePayloadImpl(urmaInfo, localSegAddress, localSegSize, localObjectAddress, readOffset, readSize,
                                 metaDataSize, srcChipId, dstChipId, blocking, eventKeys, laneLease, waiter, failure,
-                                std::move(lateCompletionContext));
+                                std::move(lateCompletionContext), std::move(localBufferOwner));
 }
 
 Status UrmaManager::UrmaWritePayloadImpl(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress,
@@ -2901,9 +2962,12 @@ Status UrmaManager::UrmaWritePayloadImpl(const UrmaRemoteAddrPb &urmaInfo, const
                                          bool blocking, std::vector<uint64_t> &eventKeys,
                                          const std::shared_ptr<UrmaSendLaneLease> &externalLaneLease,
                                          std::shared_ptr<EventWaiter> waiter, UrmaWriteFailure *failure,
-                                         std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                                         std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                                         std::shared_ptr<void> localBufferOwner)
 {
     eventKeys.clear();
+    CHECK_FAIL_RETURN_STATUS(!urmaInfo.has_pipeline_rh2d_req_id() || urmaResource_->WrTokenCapacity() == 0,
+                             K_NOT_SUPPORTED, "Pipeline H2D does not support outstanding WR admission");
     const auto startUs = static_cast<uint64_t>(GetSteadyClockTimeStampUs());
     PerfPoint point(PerfKey::URMA_WRITE_TOTAL);
     const uint64_t segVa = urmaInfo.seg_va();
@@ -3030,6 +3094,7 @@ Status UrmaManager::UrmaWritePayloadImpl(const UrmaRemoteAddrPb &urmaInfo, const
     }
 
     UrmaWriteArgs writeLoopArgs;
+    writeLoopArgs.localBufferOwner = std::move(localBufferOwner);
     writeLoopArgs.connection = connection;
     writeLoopArgs.waiter = waiter;
     writeLoopArgs.remoteAddress = remoteAddress;
@@ -3076,7 +3141,8 @@ Status UrmaManager::UrmaWritePayloadImpl(const UrmaRemoteAddrPb &urmaInfo, const
 
 Status UrmaManager::UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &localSegAddress,
                              const uint64_t &localSegSize, const uint64_t &localObjectAddress, const uint64_t &dataSize,
-                             const uint64_t &metaDataSize, std::vector<uint64_t> &keys)
+                             const uint64_t &metaDataSize, std::vector<uint64_t> &keys,
+                             std::shared_ptr<void> localBufferOwner)
 {
     keys.clear();
     if (dataSize == 0) {
@@ -3143,9 +3209,19 @@ Status UrmaManager::UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &l
                      "Failed to cleanup submitted URMA read events");
         keys.clear();
     };
+    const auto maxReadSize = urmaResource_->GetMaxReadSize();
+    CHECK_FAIL_RETURN_STATUS(maxReadSize > 0, K_RUNTIME_ERROR, "URMA max read size is zero");
+    WrToken reservation;
+    const auto firstRequestId = GenerateReqId();
+    const auto reserveRc = urmaResource_->ReserveWrTokens(
+        firstRequestId, dataSize / maxReadSize + (dataSize % maxReadSize != 0), reservation);
+    if (reserveRc.IsError()) {
+        laneLease->MarkLocalRejection();
+        return reserveRc;
+    }
     while (remainSize > 0) {
         const uint64_t readSize = std::min(remainSize, urmaResource_->GetMaxReadSize());
-        const uint64_t key = GenerateReqId();
+        const uint64_t key = readOffset == 0 ? firstRequestId : GenerateReqId();
         CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(localSegAccessor->second != nullptr, K_RUNTIME_ERROR,
                                              "Local segment is null");
         std::shared_ptr<UrmaEvent> event;
@@ -3157,22 +3233,40 @@ Status UrmaManager::UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &l
         }
         event->SetDstChipId(static_cast<uint8_t>(urmaInfo.chip_id()));
         laneLease->AddWr();
-        urma_status_t ret = PostJettyRw(
-            jetty, URMA_OPC_READ, targetJetty, remoteSegAccessor->second->Raw(), localSegAccessor->second->Raw(),
-            segVa + urmaInfo.seg_data_offset() + readOffset, localObjectAddress + metaDataSize + readOffset, readSize,
-            flag, key, false, INVALID_CHIP_ID, INVALID_CHIP_ID);
-        if (ret != URMA_SUCCESS) {
-            LOG_IF_ERROR(urmaResource_->CancelActiveSendLane(laneLease), "Failed to cancel unaccepted URMA read WR");
-            DeleteEvent(key);
+        UrmaRwRequest request;
+        request.localSge.addr = localObjectAddress + metaDataSize + readOffset;
+        request.localSge.len = static_cast<uint32_t>(readSize);
+        request.localSge.tseg = localSegAccessor->second->Raw();
+        request.remoteSge.addr = segVa + urmaInfo.seg_data_offset() + readOffset;
+        request.remoteSge.len = static_cast<uint32_t>(readSize);
+        request.remoteSge.tseg = remoteSegAccessor->second->Raw();
+        request.opcode = URMA_OPC_READ;
+        request.targetJetty = targetJetty;
+        request.flag = flag;
+        request.requestId = key;
+        const auto post = PostJettyRw(*urmaResource_, jetty, request, localBufferOwner, reservation.TakeOne());
+        if (post.status.IsError()) {
+            if (post.submittedCount == 0) {
+                LOG_IF_ERROR(urmaResource_->CancelActiveSendLane(laneLease),
+                             "Failed to cancel unaccepted URMA read WR");
+                DeleteEvent(key);
+            } else {
+                keys.emplace_back(key);
+            }
             cleanupSubmittedEvents();
+            if (post.providerStatus == URMA_SUCCESS) {
+                return post.status;
+            }
+            INJECT_POINT_NO_RETURN("UrmaManager.ProviderPostFailure");
             const auto srcAddress = localUrmaInfo_.localAddress.ToString();
-            const std::string readErrMsg = FormatString(
+            const auto message = FormatString(
                 "[URMA_READ]: [urma_request_id:%zu] call urma_post_jetty_send_wr failed, "
-                "ret: %d, srcAddress=%s, targetAddress=%s, dataSize=%zu, suggest: %s",
-                key, ret, srcAddress.c_str(), remoteAddress.c_str(), static_cast<size_t>(readSize),
-                URMA_ERROR_SUGGEST);
-            LOG_EVERY_N(ERROR, FAILURE_LOG_RATE) << readErrMsg;
-            return Status(K_URMA_ERROR, std::move(readErrMsg));
+                "ret: %d, srcAddress=%s, targetAddress=%s, dataSize=%zu, "
+                "suggest: %s",
+                key, post.providerStatus, srcAddress.c_str(), remoteAddress.c_str(), static_cast<size_t>(readSize),
+                post.status.ToString().c_str());
+            LOG_EVERY_N(ERROR, FAILURE_LOG_RATE) << message;
+            return Status(post.status.GetCode(), message);
         }
 
         remainSize -= readSize;
@@ -3186,24 +3280,24 @@ Status UrmaManager::UrmaRead(const UrmaRemoteAddrPb &urmaInfo, const uint64_t &l
 Status UrmaManager::UrmaGatherWrite(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
                                     bool blocking, std::vector<uint64_t> &eventKeys,
                                     std::optional<UrmaLateCompletionContext> lateCompletionContext,
-                                    const UrmaRemoteAddrPb *urmaInfo)
+                                    const UrmaRemoteAddrPb *urmaInfo, std::shared_ptr<void> localBufferOwner)
 {
-    return UrmaGatherWriteImpl(remoteInfo, objInfos, blocking, eventKeys, nullptr,
-                               std::move(lateCompletionContext), urmaInfo);
+    return UrmaGatherWriteImpl(remoteInfo, objInfos, blocking, eventKeys, nullptr, std::move(lateCompletionContext),
+                               urmaInfo, std::move(localBufferOwner));
 }
 
-Status UrmaManager::UrmaGatherWriteWithLane(const RemoteSegInfo &remoteInfo,
-                                            const std::vector<LocalSgeInfo> &objInfos, bool blocking,
-                                            std::vector<uint64_t> &eventKeys,
+Status UrmaManager::UrmaGatherWriteWithLane(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
+                                            bool blocking, std::vector<uint64_t> &eventKeys,
                                             const std::shared_ptr<UrmaSendLaneLease> &laneLease,
-                                            std::optional<UrmaLateCompletionContext> lateCompletionContext)
+                                            std::optional<UrmaLateCompletionContext> lateCompletionContext,
+                                            std::shared_ptr<void> localBufferOwner)
 {
     CHECK_FAIL_RETURN_STATUS_PRINT_ERROR(
         laneLease != nullptr, K_RUNTIME_ERROR,
         FormatString("Batch Get URMA send lane lease is null, remoteAddress=%s",
                      remoteInfo.host.empty() ? "unknown" : HostPort(remoteInfo.host, remoteInfo.port).ToString()));
-    return UrmaGatherWriteImpl(remoteInfo, objInfos, blocking, eventKeys, laneLease,
-                               std::move(lateCompletionContext));
+    return UrmaGatherWriteImpl(remoteInfo, objInfos, blocking, eventKeys, laneLease, std::move(lateCompletionContext),
+                               nullptr, std::move(localBufferOwner));
 }
 
 Status UrmaManager::ResolveGatherWriteConnection(const UrmaRemoteAddrPb *urmaInfo, UrmaGatherWriteContext &context)
@@ -3451,87 +3545,46 @@ void UrmaManager::CleanupGatherWriteEvents(UrmaGatherWriteContext &context, size
     context.submittedEventKeys.clear();
 }
 
-size_t UrmaManager::ResolveSubmittedGatherWriteCount(const RemoteSegInfo &remoteInfo, const urma_jfs_wr_t *badWr,
-                                                     const UrmaGatherWriteContext &context) const
-{
-    if (badWr != nullptr) {
-        for (size_t i = 0; i < context.wrList.size(); ++i) {
-            if (badWr == &context.wrList[i].base) {
-                return i;
-            }
-        }
-    }
-    const auto srcAddress = localUrmaInfo_.localAddress.ToString();
-    if (badWr == nullptr) {
-        LOG(WARNING) << "[URMA_WRITE]: provider post failed without bad_wr; treating all gather-write events as "
-                        "potentially accepted, srcAddress="
-                     << srcAddress << ", targetAddress=" << context.remoteAddress
-                     << ", dataSize=" << static_cast<size_t>(context.totalWriteSize)
-                     << ", dstChipId=" << static_cast<uint32_t>(remoteInfo.dstChipId);
-    } else {
-        LOG(WARNING) << "[URMA_WRITE]: provider returned a bad_wr outside the submitted WR chain; "
-                     << "treating all gather-write events as potentially accepted, srcAddress=" << srcAddress
-                     << ", targetAddress=" << context.remoteAddress
-                     << ", dataSize=" << static_cast<size_t>(context.totalWriteSize)
-                     << ", dstChipId=" << static_cast<uint32_t>(remoteInfo.dstChipId);
-    }
-    return context.createdEventKeys.size();
-}
-
 Status UrmaManager::PostGatherWriteRequests(const RemoteSegInfo &remoteInfo, UrmaGatherWriteContext &context)
 {
-    auto gatherPermit = context.jetty->TryAcquirePostPermit();
-    if (!gatherPermit) {
-        CleanupGatherWriteEvents(context, 0);
-        RETURN_STATUS(K_URMA_TRY_AGAIN, "URMA gather-write Jetty is closing");
-    }
-    urma_jfs_wr_t *badWr = nullptr;
+    (void)remoteInfo;
     Timer timer;
-    auto ret = ds_urma_post_jetty_send_wr(gatherPermit.Raw(), &context.wrList[0].base, &badWr);
-    GetWorkerTimeCost().Append("Urma gather write.", timer.ElapsedMilliSecond());
-    if (ret == URMA_SUCCESS) {
-        for (size_t i = 0; i < context.wrList.size(); ++i) {
-            const auto &wr = context.wrList[i];
-            RecordNumaWriteChipCounts(wr.src_chip_id, wr.dst_chip_id);
-            if (wr.base.flag.bs.has_drv_ext != 0) {
-                RecordNumaWriteSourceSwitchCount(context.transmittedSrcChipIds[i], wr.src_chip_id);
-            }
-        }
+    if (context.wrList.empty()) {
         return Status::OK();
     }
-    const size_t submittedCount = ResolveSubmittedGatherWriteCount(remoteInfo, badWr, context);
-    for (size_t i = 0; i < submittedCount; ++i) {
+    const auto post = urmaResource_->PostSendWrWithAdmissionRetry(context.jetty, &context.wrList.front().base,
+                                                                  static_cast<uint32_t>(context.wrList.size()),
+                                                                  context.localBufferOwner);
+    for (size_t i = 0; i < post.submittedCount; ++i) {
         const auto &wr = context.wrList[i];
         RecordNumaWriteChipCounts(wr.src_chip_id, wr.dst_chip_id);
         if (wr.base.flag.bs.has_drv_ext != 0) {
             RecordNumaWriteSourceSwitchCount(context.transmittedSrcChipIds[i], wr.src_chip_id);
         }
     }
-    CleanupGatherWriteEvents(context, submittedCount);
-    const auto srcAddress = localUrmaInfo_.localAddress.ToString();
-    auto message = FormatString("[URMA_WRITE]: call urma_post_jetty_send_wr failed, ret: %d, "
-                                "srcAddress=%s, targetAddress=%s, dataSize=%zu, dstChipId=%u, suggest: %s",
-                                ret, srcAddress.c_str(), context.remoteAddress.c_str(),
-                                static_cast<size_t>(context.totalWriteSize),
-                                static_cast<uint32_t>(remoteInfo.dstChipId), URMA_ERROR_SUGGEST);
-    Status rc(K_URMA_ERROR, __LINE__, __FILE__, std::move(message));
-    rc.WithExtra(std::to_string(static_cast<int>(ret)));
-    LOG(ERROR) << rc.ToString();
-    return rc;
+    if (post.status.IsError()) {
+        CleanupGatherWriteEvents(context, post.submittedCount);
+        if (post.admissionRejected && post.submittedCount == 0 && context.laneLease != nullptr) {
+            context.laneLease->MarkLocalRejection();
+        }
+        return post.status;
+    }
+    GetWorkerTimeCost().Append("Urma gather write.", timer.ElapsedMilliSecond());
+    return Status::OK();
 }
 
-Status UrmaManager::UrmaGatherWriteImpl(const RemoteSegInfo &remoteInfo,
-                                        const std::vector<LocalSgeInfo> &objInfos, bool blocking,
-                                        std::vector<uint64_t> &eventKeys,
+Status UrmaManager::UrmaGatherWriteImpl(const RemoteSegInfo &remoteInfo, const std::vector<LocalSgeInfo> &objInfos,
+                                        bool blocking, std::vector<uint64_t> &eventKeys,
                                         const std::shared_ptr<UrmaSendLaneLease> &externalLaneLease,
                                         std::optional<UrmaLateCompletionContext> lateCompletionContext,
-                                        const UrmaRemoteAddrPb *urmaInfo)
+                                        const UrmaRemoteAddrPb *urmaInfo, std::shared_ptr<void> localBufferOwner)
 {
     eventKeys.clear();
     if (objInfos.empty()) {
         return Status::OK();
     }
     UrmaGatherWriteContext context;
+    context.localBufferOwner = std::move(localBufferOwner);
     RETURN_IF_NOT_OK(InitGatherWriteContext(remoteInfo, objInfos.size(), externalLaneLease, context, urmaInfo));
     Raii sealOnExit([this, &context]() {
         if (context.ownsLaneLease) {

@@ -1497,6 +1497,35 @@ def _build_config(mode, args):
             'fast_transport_mem_size': '512MB',
         },
     }
+    # KVClientConfig fields: only emit keys the user explicitly provided so an
+    # omitted value keeps the SDK process default. Ranges mirror
+    # tests/kvtest/src/common/config.cpp client_config parsing.
+    client_config = {}
+    wr_token_specs = (
+        ('urma_wr_token_capacity', args.urma_wr_token_capacity, 0, 65536,
+         'urma_wr_token_capacity'),
+        ('urma_wr_token_wait_us', args.urma_wr_token_wait_us, 0, 60000,
+         'urma_wr_token_wait_us'),
+        ('urma_wr_token_recovery_timeout_ms', args.urma_wr_token_recovery_timeout_ms, 1, 60000,
+         'urma_wr_token_recovery_timeout_ms'),
+    )
+    for _, value, min_value, max_value, key in wr_token_specs:
+        if value is not None:
+            if not min_value <= value <= max_value:
+                log_error(
+                    f'ERROR: --{key.replace("_", "-")} must be in [{min_value}, {max_value}], '
+                    f'got {value}')
+                sys.exit(1)
+            client_config[key] = value
+    if args.urma_send_lane_count_per_peer is not None:
+        if args.urma_send_lane_count_per_peer < 1:
+            log_error(
+                'ERROR: --urma-send-lane-count-per-peer must be >= 1, got '
+                f'{args.urma_send_lane_count_per_peer}')
+            sys.exit(1)
+        client_config['urma_send_lane_count_per_peer'] = args.urma_send_lane_count_per_peer
+    if client_config:
+        cfg['client_config'] = client_config
     if mode == 'pipeline':
         cfg['cuda'] = {
             'transfer_enabled': getattr(args, 'cuda_transfer', False),
@@ -2076,6 +2105,23 @@ def _add_gen_config_args(p):
                    help='Set/MSet data placement policy (default: PREFERRED_META_OWNER).')
     p.add_argument('--request-timeout-ms', type=int, default=20,
                    help='Client request timeout in ms (default: 20)')
+    # KVClientConfig (client_config) options. Omitted values are left out of the
+    # generated config.json so the SDK keeps its process-level defaults.
+    p.add_argument('--urma-wr-token-capacity', type=int, default=None, dest='urma_wr_token_capacity',
+                   help='URMA WR token capacity in [0, 65536] for the client process '
+                        '(0 disables WR token admission; SDK default 100). Only set in '
+                        'config.json client_config when provided.')
+    p.add_argument('--urma-wr-token-wait-us', type=int, default=None, dest='urma_wr_token_wait_us',
+                   help='URMA WR token admission wait budget in microseconds, [0, 60000] '
+                        '(SDK default 5000). Only set in config.json client_config when provided.')
+    p.add_argument('--urma-wr-token-recovery-timeout-ms', type=int, default=None,
+                   dest='urma_wr_token_recovery_timeout_ms',
+                   help='URMA WR token recovery timeout in milliseconds, [1, 60000] '
+                        '(SDK default 5000). Only set in config.json client_config when provided.')
+    p.add_argument('--urma-send-lane-count-per-peer', type=int, default=None,
+                   dest='urma_send_lane_count_per_peer',
+                   help='Concurrent URMA send lanes per remote peer, >= 1 (SDK default 8). '
+                        'Only set in config.json client_config when provided.')
     # CPU / NUMA affinity
     p.add_argument('--cpu-affinity', default='',
                    help='CPU affinity, e.g. "0-7" or "0,2,4,6" (default: auto-detect)')

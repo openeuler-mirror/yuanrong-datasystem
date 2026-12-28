@@ -142,6 +142,41 @@ TEST(LoadConfig_ClientUrmaSendLaneCountPerPeer) {
     std::remove(path.c_str());
 }
 
+TEST(LoadConfig_ClientUrmaWrToken) {
+    auto path = WriteTempConfig(R"({
+        "etcd_address":"x:1","listen_port":9000,
+        "client_config":{
+            "urma_wr_token_capacity":150,
+            "urma_wr_token_wait_us":2000,
+            "urma_wr_token_recovery_timeout_ms":10000
+        }
+    })");
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_TRUE(cfg.urmaWrTokenCapacity.has_value());
+    ASSERT_EQ(cfg.urmaWrTokenCapacity.value(), 150u);
+    ASSERT_TRUE(cfg.urmaWrTokenWaitUs.has_value());
+    ASSERT_EQ(cfg.urmaWrTokenWaitUs.value(), 2000u);
+    ASSERT_TRUE(cfg.urmaWrTokenRecoveryTimeoutMs.has_value());
+    ASSERT_EQ(cfg.urmaWrTokenRecoveryTimeoutMs.value(), 10000u);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(LoadConfig_RejectsInvalidClientUrmaWrToken) {
+    for (const auto &clientConfig : { R"({"urma_wr_token_capacity":65537})",
+                                      R"({"urma_wr_token_wait_us":60001})",
+                                      R"({"urma_wr_token_recovery_timeout_ms":0})",
+                                      R"({"urma_wr_token_capacity":-1})",
+                                      R"({"urma_wr_token_capacity":"100"})" }) {
+        auto path = WriteTempConfig("{\"etcd_address\":\"x:1\",\"listen_port\":9000,\"client_config\":"
+                                    + std::string(clientConfig) + "}");
+        Config cfg;
+        ASSERT_FALSE(LoadConfig(path, cfg)) << clientConfig;
+        std::remove(path.c_str());
+    }
+}
+
 TEST(LoadConfig_RejectsInvalidClientConfig) {
     for (const auto &clientConfig : { "[]", R"({"urma_send_lane_count_per_peer":0})",
                                       R"({"urma_send_lane_count_per_peer":-1})",

@@ -29,6 +29,40 @@ namespace datasystem {
 namespace ut {
 class LatencyPhaseTest : public CommonTest {};
 
+TEST_F(LatencyPhaseTest, WrWaitAggregatesAcrossWrAndDownstreamWithoutDoubleSubtracting)
+{
+    auto guard = Trace::Instance().SetTraceNewID("wr-summary-propagation");
+    constexpr uint64_t firstWaitUs = 100;
+    constexpr uint64_t secondWaitUs = 200;
+    Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, firstWaitUs);
+    Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, secondWaitUs);
+    PhaseDurationResult worker;
+    MergeDownstreamPhases(worker);
+    ASSERT_EQ(worker.count, 1u);
+    EXPECT_EQ(worker.entries[0].durationUs, firstWaitUs + secondWaitUs);
+    std::vector<uint32_t> packed;
+    AppendPhasePair(packed, worker.entries[0].phase, worker.entries[0].durationUs);
+    Trace::Instance().ClearDownstreamPhases();
+    MergeDecodedPhasesToTrace(packed, 0);
+    // A local client-side wait adds to the worker's contribution, without another tick or slot per WR.
+    Trace::Instance().AddDownstreamPhase(LatencySummaryPhase::URMA_WR_TOKEN_WAIT, firstWaitUs);
+    PhaseDurationResult client;
+    MergeDownstreamPhases(client);
+    const auto *wait = client.Find(LatencySummaryPhase::URMA_WR_TOKEN_WAIT);
+    ASSERT_NE(wait, nullptr);
+    EXPECT_EQ(wait->durationUs, firstWaitUs + secondWaitUs + firstWaitUs);
+    EXPECT_EQ(client.phaseDroppedCount, 0u);
+    LatencyTick ticks[] = {
+        { LatencyTickKey::CLIENT_GET_START, 1000000u },
+        { LatencyTickKey::CLIENT_GET_END, 2000000u },
+    };
+    client.Add(LatencySummaryPhase::WORKER_URMA_URMA_TOTAL, 600);
+    ComputeDerivedPhases(ticks, 2, client);
+    ASSERT_NE(client.Find(LatencySummaryPhase::CLIENT_PROCESS_GET), nullptr);
+    EXPECT_EQ(client.Find(LatencySummaryPhase::CLIENT_PROCESS_GET)->durationUs, 400u);
+    EXPECT_NE(FormatLatencySummary(client).find("urma.wr_token_wait:400"), std::string::npos);
+}
+
 TEST_F(LatencyPhaseTest, ComputePhaseDurationsDirectAndDerived)
 {
     // In B (issue #862), *_RPC_* phases hold comm (network + RPC framework),
@@ -615,6 +649,7 @@ TEST_F(LatencyPhaseTest, FormatLatencySummaryManyPhasesWithLargeValues)
         LatencySummaryPhase::CLIENT_PROCESS_DIRECT_MATERIALIZE,
         LatencySummaryPhase::CLIENT_RPC_CREATE_TOTAL,
         LatencySummaryPhase::CLIENT_RPC_PUBLISH_TOTAL,
+        LatencySummaryPhase::URMA_WR_TOKEN_WAIT,
     };
     for (auto phase : phases) {
         result.Add(phase, std::numeric_limits<uint64_t>::max());

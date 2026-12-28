@@ -34,6 +34,15 @@ inline datasystem::Status InitKvtestClient(const Config &cfg, datasystem::KVClie
     if (cfg.urmaSendLaneCountPerPeer.has_value()) {
         builder.UrmaSendLaneCountPerPeer(cfg.urmaSendLaneCountPerPeer.value());
     }
+    if (cfg.urmaWrTokenCapacity.has_value()) {
+        builder.UrmaWrTokenCapacity(cfg.urmaWrTokenCapacity.value());
+    }
+    if (cfg.urmaWrTokenWaitUs.has_value()) {
+        builder.UrmaWrTokenWaitUs(cfg.urmaWrTokenWaitUs.value());
+    }
+    if (cfg.urmaWrTokenRecoveryTimeoutMs.has_value()) {
+        builder.UrmaWrTokenRecoveryTimeoutMs(cfg.urmaWrTokenRecoveryTimeoutMs.value());
+    }
     datasystem::KVClientConfig clientConfig;
     auto status = builder.Build(clientConfig);
     if (!status.IsOk()) {

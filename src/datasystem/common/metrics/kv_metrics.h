@@ -194,7 +194,9 @@ enum class KvMetricId : uint16_t {
     HIXL_RH2D_READ_ERROR_TOTAL = 155,
     HIXL_RH2D_READ_SUCCESS_BYTES = 156,
     HIXL_RH2D_READ_LATENCY = 157,
-    KV_METRIC_END = 158,
+    WR_TOKEN_WAIT_US = 158,
+    WR_TOKEN_WAIT_FAILED_TOTAL = 159,
+    KV_METRIC_END = 160,
 };
 
 Status InitKvMetrics();
