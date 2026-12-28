@@ -596,6 +596,8 @@ ds_cc_library(
         "//src/datasystem/common/util:timer",
         "//src/datasystem/common/util:uuid_generator",
         "//src/datasystem/common/util:validator",
+        "@com_github_apache_brpc//:brpc",
+        "//src/datasystem/common/util:wait_post",
         "//src/datasystem/common/flags:eviction_watermark",
         "//src/datasystem/common:common_constants",
         "//src/datasystem/protos:utils_cc_proto",

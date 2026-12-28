@@ -752,9 +752,15 @@ static bool FitsSpillReadWindow(uint64_t pendingBytes, uint64_t nextBytes)
     return pendingBytes < limit && nextBytes <= limit - pendingBytes;
 }
 
+static bool NeedsLocalSpillRead(SafeObjType &entry)
+{
+    return entry.Get() != nullptr && !entry->IsAppend() && entry->IsBinary() && entry->IsPublished()
+           && !entry->stateInfo.IsCacheInvalid() && entry->IsSpilled() && !entry->IsShmUnitExistsAndComplete();
+}
+
 WorkerOcServiceGetImpl::LocalSpillReadResult WorkerOcServiceGetImpl::TryPrepareLocalGet(
     const std::string &key, GetObjInfo &info, std::unique_ptr<PendingLocalSpillRead> &pending, uint64_t pendingBytes,
-    uint64_t &allocationBytes)
+    uint64_t &allocationBytes, bool admitted)
 {
     std::shared_ptr<SafeObjType> entry;
     INJECT_POINT_NO_RETURN("worker.SpillReadBatch.lookup");
@@ -778,7 +784,6 @@ WorkerOcServiceGetImpl::LocalSpillReadResult WorkerOcServiceGetImpl::TryPrepareL
                 return LocalSpillReadResult::DEFERRED;
             }
             info.params = GetObjEntryParams::Create(key, *entry);
-            CacheHitInfo::Instance().IncMemHit(1);
             return LocalSpillReadResult::READY;
         }
     }
@@ -787,10 +792,11 @@ WorkerOcServiceGetImpl::LocalSpillReadResult WorkerOcServiceGetImpl::TryPrepareL
         return LocalSpillReadResult::DEFERRED;
     }
     read->entry = entry;
-    if (entry->Get() == nullptr || (*entry)->IsAppend() || !(*entry)->IsBinary() || !(*entry)->IsPublished()
-        || (*entry)->stateInfo.IsCacheInvalid() || !(*entry)->IsSpilled()
-        || (*entry)->IsShmUnitExistsAndComplete()) {
+    if (!NeedsLocalSpillRead(*entry)) {
         return LocalSpillReadResult::DEFERRED;
+    }
+    if (!admitted) {
+        return LocalSpillReadResult::NEEDS_ADMISSION;
     }
     read->memoryBytes = (*entry)->GetDataSize() + (*entry)->GetMetadataSize();
     if (!FitsSpillReadWindow(pendingBytes, read->memoryBytes)) {
@@ -834,22 +840,21 @@ void WorkerOcServiceGetImpl::FinishLocalSpillRead(PendingLocalSpillRead &pending
 Status WorkerOcServiceGetImpl::ProcessLocalGetObject(const std::shared_ptr<GetRequest> &request,
                                                      const std::string &objectKey, GetObjInfo &objectInfo,
                                                      std::set<ReadKey> &remoteObjectKeys,
-                                                     std::vector<EvictionTouch> &needEvictKeys, LocalGetMode mode)
+                                                     std::vector<EvictionTouch> &needEvictKeys,
+                                                     LocalSpillReadBatch *batch)
 {
     Status status;
     if (objectInfo.isRollBack) {
         objectInfo.rc = Status(K_NOT_FOUND, FormatString("ObjectKey %s in rollback", objectKey));
     } else {
         ReadKey readKey(objectKey, objectInfo.offsetInfo);
-        status = mode == LocalGetMode::PREPARED
-                     ? objectInfo.rc
-                     : PreProcessGetObject(readKey, objectInfo, remoteObjectKeys, !request->RequiresPerReaderFetch(),
-                                           request.get(), mode == LocalGetMode::NORMAL);
+        status = PreProcessGetObject(readKey, objectInfo, remoteObjectKeys, !request->RequiresPerReaderFetch(),
+                                     request.get(), batch);
         if (status.IsError()) {
             objectInfo.rc = status;
             LOG(ERROR) << "PreProcessGetObject failed:" << status.GetMsg();
         }
-        if (objectInfo.params != nullptr) {
+        if (batch == nullptr && objectInfo.params != nullptr) {
             needEvictKeys.emplace_back(objectKey, objectInfo.params->version);
             // submit local pipeline rh2d step2
             if (remoteObjectKeys.find(readKey) == remoteObjectKeys.end()) {
@@ -866,6 +871,7 @@ struct WorkerOcServiceGetImpl::LocalSpillReadBatch {
     WorkerOcServiceGetImpl &owner;
     const std::shared_ptr<GetRequest> &request;
     std::set<ReadKey> &remoteObjectKeys;
+    std::vector<EvictionTouch> memoryHits;
     std::vector<EvictionTouch> needEvictKeys;
     struct Completions {
         using Result = std::pair<PendingLocalSpillRead *, Status>;
@@ -908,7 +914,9 @@ struct WorkerOcServiceGetImpl::LocalSpillReadBatch {
     PendingLocalSpillRead::List pendingReads;
     using DeferredRead = std::pair<const std::string *, GetObjInfo *>;
     std::vector<DeferredRead> deferredReads;
+    std::vector<DeferredRead> discardedHits;
     std::vector<DeferredRead> capacityRetries;
+    size_t reservedSlots = 0;
     uint64_t pendingBytes = 0;
     uint64_t allocationBytes = 0;
     std::chrono::steady_clock::time_point pressureDeadline{};
@@ -920,6 +928,14 @@ struct WorkerOcServiceGetImpl::LocalSpillReadBatch {
         : owner(impl), request(req), remoteObjectKeys(remoteKeys)
     {
     }
+    ~LocalSpillReadBatch()
+    {
+        ReleaseSlots();
+    }
+    void ReleaseSlots();
+    void DeferMemoryHits();
+    bool Admit(size_t count);
+    Status AdmitFallback(const ReadKey &key, std::shared_ptr<SafeObjType> &entry);
     void Expire();
     bool CheckDeadline();
     void Start(std::unique_ptr<PendingLocalSpillRead> read);
@@ -935,6 +951,126 @@ struct WorkerOcServiceGetImpl::LocalSpillReadBatch {
     void DrainPending();
     void Drain();
 };
+
+void WorkerOcServiceGetImpl::WakeNextSpillBatchLocked()
+{
+    if (!spillBatchWaiters_.empty()) {
+        auto *head = spillBatchWaiters_.head()->value();
+        if (activeSpillSlots_ <= head->maxActiveSlots) {
+            head->changed.notify_one();
+        }
+    }
+}
+
+void WorkerOcServiceGetImpl::LocalSpillReadBatch::ReleaseSlots()
+{
+    if (reservedSlots == 0) {
+        return;
+    }
+    std::lock_guard<bthread::Mutex> lock(owner.spillBatchMutex_);
+    owner.activeSpillSlots_ -= reservedSlots;
+    reservedSlots = 0;
+    owner.WakeNextSpillBatchLocked();
+}
+
+void WorkerOcServiceGetImpl::LocalSpillReadBatch::DeferMemoryHits()
+{
+    // Only provisional memory hits are replayable. Completed disk and remote reads are already committed.
+    auto &objects = request->GetObjects();
+    for (const auto &hit : memoryHits) {
+        auto it = objects.find(hit.first);
+        if (it != objects.end()) {
+            it->second.params.reset();
+            discardedHits.emplace_back(&it->first, &it->second);
+        }
+    }
+    memoryHits.clear();
+}
+
+bool WorkerOcServiceGetImpl::LocalSpillReadBatch::Admit(size_t count)
+{
+    // Reserve one request window before allocating its first refill. Waiting with partially
+    // filled batches can pin all available shared memory before any request can finish.
+    const size_t capacity = WorkerOcSpill::Instance()->GetAsyncRequestCapacity();
+    const size_t slots = std::min({ capacity, MAX_PENDING_SPILL_READS_PER_GET, count });
+    std::unique_lock<bthread::Mutex> lock(owner.spillBatchMutex_);
+    auto &waiters = owner.spillBatchWaiters_;
+    if (!waiters.empty() || owner.activeSpillSlots_ > capacity - slots) {
+        if (!memoryHits.empty()) {
+            lock.unlock();
+            DeferMemoryHits();
+            lock.lock();
+        }
+        // Waiters live on the calling bthread's stack. Unlink under the same mutex on timeout
+        // and success, and pass admission to the next eligible batch without waking the whole queue.
+        SpillBatchWaiter waiter(capacity - slots);
+        waiters.Append(&waiter);
+        while (waiters.head() != &waiter || owner.activeSpillSlots_ > waiter.maxActiveSlots) {
+            const auto remainingUs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
+            if (remainingUs <= 0 || waiter.changed.wait_for(lock, remainingUs) == ETIMEDOUT) {
+                waiter.RemoveFromList();
+                owner.WakeNextSpillBatchLocked();
+                return false;
+            }
+        }
+        waiter.RemoveFromList();
+    }
+    reservedSlots = slots;
+    owner.activeSpillSlots_ += slots;
+    owner.WakeNextSpillBatchLocked();
+    return true;
+}
+
+// A timed bthread rwlock wait can leave reader accounting behind on timeout.
+// Retry without registering a waiter so the same object remains lockable after the deadline.
+template <typename TryLock>
+static Status LockSpillObject(TimeoutDuration &budget, TryLock tryLock)
+{
+    using Clock = std::chrono::steady_clock;
+    using Micros = std::chrono::microseconds;
+    const auto start = Clock::now();
+    const auto deadline = start + Micros(budget.CalcRealRemainingTimeUs());
+    constexpr Micros maxDelay{ 1000 };
+    Micros delay{ 50 };
+    while (Clock::now() < deadline) {
+        auto rc = tryLock();
+        if (rc.GetCode() != K_TRY_AGAIN) {
+            return rc;
+        }
+        SleepCurrentFor(std::min(delay, std::chrono::duration_cast<Micros>(deadline - Clock::now())));
+        delay = std::min(maxDelay, delay + delay);
+    }
+    return Status(K_RPC_DEADLINE_EXCEEDED, "Get deadline exceeded waiting for spill object lock");
+}
+
+Status WorkerOcServiceGetImpl::LocalSpillReadBatch::AdmitFallback(const ReadKey &key,
+                                                                 std::shared_ptr<SafeObjType> &entry)
+{
+    // Enter and return with the object write locked on success. Never wait for a slot under that lock,
+    // or keep a slot while blocking on a concurrent refill of the same key.
+    while (NeedsLocalSpillRead(*entry)) {
+        entry->WUnlock();
+        entry.reset();
+        if (!Admit(1)) {
+            Expire();
+            return lastRc;
+        }
+        if (!CheckDeadline()) {
+            return lastRc;
+        }
+        RETURN_IF_NOT_OK(owner.objectTable_->Get(key.objectKey, entry));
+        if (entry->TryWLock(true).IsOk()) {
+            if (!NeedsLocalSpillRead(*entry)) {
+                ReleaseSlots();
+            }
+            return Status::OK();
+        }
+        ReleaseSlots();
+        RETURN_IF_NOT_OK(LockSpillObject(GetRequestContext()->reqTimeoutDuration,
+                                         [&entry] { return entry->TryWLock(true); }));
+    }
+    return Status::OK();
+}
 
 void WorkerOcServiceGetImpl::LocalSpillReadBatch::Expire()
 {
@@ -1009,9 +1145,11 @@ bool WorkerOcServiceGetImpl::LocalSpillReadBatch::FinishOne(bool wait)
         return true;
     }
     owner.FinishLocalSpillRead(read, std::move(status), remoteObjectKeys);
-    auto rc = owner.ProcessLocalGetObject(request, read.key.objectKey, read.info, remoteObjectKeys,
-                                          needEvictKeys, LocalGetMode::PREPARED);
-    lastRc = rc.IsError() ? rc : lastRc;
+    // Pipeline reads bypass this batch. OnRefill already recorded the hit under the object lock;
+    // a second asynchronous touch can reinsert the key after its shared memory has been evicted.
+    if (read.info.rc.IsError()) {
+        lastRc = read.info.rc;
+    }
     return true;
 }
 
@@ -1050,7 +1188,7 @@ WorkerOcServiceGetImpl::LocalSpillReadResult WorkerOcServiceGetImpl::LocalSpillR
         INJECT_POINT_NO_RETURN("worker.SpillReadAdmission.beforeWait");
         SleepCurrentFor(std::min({ waitBudget, retryInterval, std::chrono::microseconds(remainingUs) }));
         if (GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs() > 0 && Clock::now() < pressureDeadline) {
-            result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes);
+            result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes, true);
         }
     }
     return result;
@@ -1064,12 +1202,22 @@ void WorkerOcServiceGetImpl::LocalSpillReadBatch::Process(const std::string &key
     std::unique_ptr<PendingLocalSpillRead> read;
     auto result = LocalSpillReadResult::DEFERRED;
     if (!info.isRollBack) {
-        result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes);
+        result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes, reservedSlots != 0);
+        if (result == LocalSpillReadResult::NEEDS_ADMISSION) {
+            if (!Admit(request->GetObjects().size())) {
+                Expire();
+                return;
+            }
+            if (!CheckDeadline()) {
+                return;
+            }
+            result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes, true);
+        }
         while (result == LocalSpillReadResult::WINDOW_FULL) {
             if (!FinishOne() || !CheckDeadline()) {
                 return;
             }
-            result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes);
+            result = owner.TryPrepareLocalGet(key, info, read, pendingBytes, allocationBytes, true);
         }
     }
     if (IsMemoryPressure(result)) {
@@ -1090,8 +1238,12 @@ void WorkerOcServiceGetImpl::LocalSpillReadBatch::Process(const std::string &key
         Start(std::move(read));
         return;
     }
-    auto rc = owner.ProcessLocalGetObject(request, key, info, remoteObjectKeys, needEvictKeys, LocalGetMode::PREPARED);
-    lastRc = rc.IsError() ? rc : lastRc;
+    if (info.params != nullptr) {
+        memoryHits.emplace_back(key, info.params->version);
+    }
+    if (info.rc.IsError()) {
+        lastRc = info.rc;
+    }
 }
 
 void WorkerOcServiceGetImpl::LocalSpillReadBatch::DrainPending()
@@ -1119,17 +1271,27 @@ void WorkerOcServiceGetImpl::LocalSpillReadBatch::DrainPending()
 void WorkerOcServiceGetImpl::LocalSpillReadBatch::Drain()
 {
     DrainPending();
-    if (!CheckDeadline()) {
-        return;
-    }
-    // Blocking lock acquisition and eviction must run after all batch-owned object locks are released.
-    for (auto &deferred : deferredReads) {
-        if (!CheckDeadline()) {
-            break;
+    ReleaseSlots();
+    // Finish deferred reads first so multiple contended refills do not repeatedly replay the same hot keys.
+    std::reverse(deferredReads.begin(), deferredReads.end());
+    while (CheckDeadline() && (!deferredReads.empty() || !discardedHits.empty())) {
+        if (deferredReads.empty()) {
+            deferredReads.swap(discardedHits);
         }
-        auto rc = owner.ProcessLocalGetObject(request, *deferred.first, *deferred.second, remoteObjectKeys,
-                                              needEvictKeys, LocalGetMode::BATCH_FALLBACK);
+        const auto [key, info] = deferredReads.back();
+        deferredReads.pop_back();
+        auto rc = owner.ProcessLocalGetObject(request, *key, *info, remoteObjectKeys, needEvictKeys, this);
+        ReleaseSlots();
         lastRc = rc.IsError() ? rc : lastRc;
+    }
+    if (!memoryHits.empty()) {
+        CacheHitInfo::Instance().IncMemHit(memoryHits.size());
+        if (needEvictKeys.empty()) {
+            needEvictKeys.swap(memoryHits);
+        } else {
+            needEvictKeys.insert(needEvictKeys.end(), std::make_move_iterator(memoryHits.begin()),
+                                 std::make_move_iterator(memoryHits.end()));
+        }
     }
 }
 
@@ -1157,8 +1319,7 @@ Status WorkerOcServiceGetImpl::TryGetObjectFromLocal(std::shared_ptr<GetRequest>
         touches = std::move(batch.needEvictKeys);
     } else {
         for (auto &[objectKey, objectInfo] : request->GetObjects()) {
-            auto rc = ProcessLocalGetObject(request, objectKey, objectInfo, remoteObjectKeys, touches,
-                                            LocalGetMode::NORMAL);
+            auto rc = ProcessLocalGetObject(request, objectKey, objectInfo, remoteObjectKeys, touches);
             if (rc.IsError()) {
                 lastRc = std::move(rc);
             }
@@ -1376,30 +1537,37 @@ void WorkerOcServiceGetImpl::DeleteObjectsMetaUnacked(
 
 Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info,
                                                    std::set<ReadKey> &remoteObjectKeys, bool allowPrimaryRefill,
-                                                   const GetRequest *request, bool retrySpillAllocation)
+                                                   const GetRequest *request, LocalSpillReadBatch *batch)
 {
     INJECT_POINT("worker.PreProcessGetObject.begin");
     // use RLock instead of WLock try get from memory.
     bool objIsValidInMem = true;
     auto preSize = remoteObjectKeys.size();
-    Status memGetRes = RLockGetObjectFromMem(readKey, info, remoteObjectKeys, objIsValidInMem, false, request);
+    auto *deadline = batch == nullptr ? nullptr : &GetRequestContext()->reqTimeoutDuration;
+    auto memGetRes = RLockGetObjectFromMem(readKey, info, remoteObjectKeys, objIsValidInMem, false, request, deadline);
     INJECT_POINT("set.objectIsInvalidInmem", [&objIsValidInMem]() {
         objIsValidInMem = false;
         return Status::OK();
     });
     if (objIsValidInMem) {
-        // if not add readkey to remoteObjectKeys, mem hit
-        if (remoteObjectKeys.size() == preSize) {
+        RETURN_IF_NOT_OK(memGetRes);
+        if (batch != nullptr && info.params != nullptr) {
+            batch->memoryHits.emplace_back(readKey.objectKey, info.params->version);
+        } else if (remoteObjectKeys.size() == preSize) {
             CacheHitInfo::Instance().IncMemHit(1);
         }
-        return memGetRes;
+        return Status::OK();
     }
     std::shared_ptr<SafeObjType> entry;
     auto rc = objectTable_->Get(readKey.objectKey, entry);
     if (rc.IsOk()) {
         INJECT_POINT("worker.PreProcessGetObject.afterTableGetBeforeWLock");
         INJECT_POINT("local.get.sleep");
-        rc = entry->WLock(true);
+        rc = deadline == nullptr ? entry->WLock(true)
+                                 : LockSpillObject(*deadline, [&entry] { return entry->TryWLock(true); });
+        if (rc.IsOk() && batch != nullptr) {
+            rc = batch->AdmitFallback(readKey, entry);
+        }
     }
     RETURN_IF_NOT_OK_EXCEPT(rc, K_NOT_FOUND);
     if (rc.GetCode() == K_NOT_FOUND) {
@@ -1424,7 +1592,12 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
         if (!(*entry)->stateInfo.IsCacheInvalid()) {
             RETURN_IF_NOT_OK_PRINT_ERROR_MSG(objectKV.CheckReadOffset(), "Read offset verify failed");
             // case 1: object exist in local node, and it is the latest version.
-            auto res = KeepObjectDataInMemory(objectKV, retrySpillAllocation);
+            if (batch != nullptr && (*entry)->IsShmUnitExistsAndComplete()) {
+                info.params = GetObjEntryParams::Create(readKey.objectKey, *entry);
+                batch->memoryHits.emplace_back(readKey.objectKey, info.params->version);
+                return Status::OK();
+            }
+            auto res = KeepObjectDataInMemory(objectKV, batch == nullptr);
             if (res.GetCode() == K_RPC_DEADLINE_EXCEEDED) {
                 return res;
             }
@@ -1453,6 +1626,9 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
             }
         }
         info.params = GetObjEntryParams::Create(readKey.objectKey, *entry);
+        if (batch != nullptr) {
+            batch->needEvictKeys.emplace_back(readKey.objectKey, info.params->version);
+        }
     } else {
         // case 3: object didn't exist in local node, is not published yet.
         (void)remoteObjectKeys.emplace(readKey);
@@ -1462,12 +1638,14 @@ Status WorkerOcServiceGetImpl::PreProcessGetObject(const ReadKey &readKey, GetOb
 
 Status WorkerOcServiceGetImpl::RLockGetObjectFromMem(const ReadKey &readKey, GetObjInfo &info,
                                                      std::set<ReadKey> &remoteObjectKeys, bool &objIsValidInMem,
-                                                     bool allowAppend, const GetRequest *request)
+                                                     bool allowAppend, const GetRequest *request,
+                                                     TimeoutDuration *deadline)
 {
     std::shared_ptr<SafeObjType> entry;
     auto rc = objectTable_->Get(readKey.objectKey, entry);
     if (rc.IsOk()) {
-        rc = entry->RLock(true);
+        rc = deadline == nullptr ? entry->RLock(true)
+                                 : LockSpillObject(*deadline, [&entry] { return entry->TryRLock(true); });
     }
     RETURN_IF_NOT_OK_EXCEPT(rc, K_NOT_FOUND);
     if (rc.GetCode() == K_NOT_FOUND) {

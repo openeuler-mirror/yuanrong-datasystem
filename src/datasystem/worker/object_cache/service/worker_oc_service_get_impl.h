@@ -17,6 +17,9 @@
 #ifndef DATASYSTEM_OBJECT_CACHE_WORKER_SERVICE_GET_IMPL_H
 #define DATASYSTEM_OBJECT_CACHE_WORKER_SERVICE_GET_IMPL_H
 
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
+#include <butil/containers/linked_list.h>
 #include <cstdint>
 #include <list>
 #include <memory>
@@ -48,6 +51,7 @@
 
 namespace datasystem {
 class PerfPoint;
+class TimeoutDuration;
 
 namespace object_cache {
 
@@ -473,6 +477,8 @@ private:
      */
     void DeleteObjectsMetaUnacked(const std::unordered_map<std::string, uint64_t> &deleteKeyVersions);
 
+    struct LocalSpillReadBatch;
+
     /**
      * @brief Check for a local hit before resolving missing keys together.
      * @param[in] readKey Requested key and range.
@@ -480,24 +486,22 @@ private:
      * @param[in,out] remoteObjectKeys Misses that need a metadata lookup.
      * @param[in] allowPrimaryRefill Whether to refresh an expired local copy directly from its recorded primary.
      * @param[in] request Session information used only when the local key is Append.
-     * @param[in] retrySpillAllocation Allow the synchronous refill to back off on allocation failure.
+     * @param[in] batch Batch fallback must acquire a slot before allocating a local spill destination.
      */
     Status PreProcessGetObject(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys,
                                bool allowPrimaryRefill, const GetRequest *request = nullptr,
-                               bool retrySpillAllocation = true);
+                               LocalSpillReadBatch *batch = nullptr);
     struct PendingLocalSpillRead;
-    struct LocalSpillReadBatch;
     enum class LocalSpillReadResult {
-        READY, MISS, DEFERRED, WINDOW_FULL, ADMISSION_PRESSURE, ALLOCATION_FAILED, EXTENT_UNAVAILABLE
+        READY, MISS, DEFERRED, NEEDS_ADMISSION, WINDOW_FULL, ADMISSION_PRESSURE, ALLOCATION_FAILED, EXTENT_UNAVAILABLE
     };
-    enum class LocalGetMode { NORMAL, PREPARED, BATCH_FALLBACK };
     using EvictionTouch = std::pair<std::string, uint64_t>;
     Status ProcessLocalGetObject(const std::shared_ptr<GetRequest> &request, const std::string &objectKey,
                                  GetObjInfo &objectInfo, std::set<ReadKey> &remoteObjectKeys,
-                                 std::vector<EvictionTouch> &needEvictKeys, LocalGetMode mode);
+                                 std::vector<EvictionTouch> &needEvictKeys, LocalSpillReadBatch *batch = nullptr);
     LocalSpillReadResult TryPrepareLocalGet(const std::string &key, GetObjInfo &info,
                                             std::unique_ptr<PendingLocalSpillRead> &pending, uint64_t pendingBytes,
-                                            uint64_t &allocationBytes);
+                                            uint64_t &allocationBytes, bool admitted);
     void FinishLocalSpillRead(PendingLocalSpillRead &pending, Status rc, std::set<ReadKey> &remoteObjectKeys);
 
     /**
@@ -508,12 +512,12 @@ private:
      * @param[out] request The request object.
      * @param[out] objectsNeedGetRemote These objects not exist in local.
      * @param[out] objIsValidInMem whether the object is valid in memory.
-     * @param[out] localExistKeys vector of keys which exists in local mem.
+     * @param[in] deadline Optional request budget for the object read lock.
      * @return Status of the call
      */
     Status RLockGetObjectFromMem(const ReadKey &readKey, GetObjInfo &info, std::set<ReadKey> &remoteObjectKeys,
                                  bool &objIsValidInMem, bool allowAppend = false,
-                                 const GetRequest *request = nullptr);
+                                 const GetRequest *request = nullptr, TimeoutDuration *deadline = nullptr);
 
     /**
      * @brief Try to get object from primary copy worker.
@@ -1235,6 +1239,17 @@ private:
                                  const std::string &learnedFrom) const;
     Status ProcessRemoteReadResponse(const std::string &address, const GetObjectRemoteRspPb &response,
                                      const std::string &learnedFrom) const;
+
+    struct SpillBatchWaiter : public butil::LinkNode<SpillBatchWaiter> {
+        explicit SpillBatchWaiter(size_t limit) : maxActiveSlots(limit) {}
+        const size_t maxActiveSlots;
+        bthread::ConditionVariable changed;
+    };
+    void WakeNextSpillBatchLocked();
+
+    bthread::Mutex spillBatchMutex_;
+    butil::LinkedList<SpillBatchWaiter> spillBatchWaiters_;
+    size_t activeSpillSlots_ = 0;
 
     std::shared_ptr<ThreadPool> memCpyThreadPool_{ nullptr };
 

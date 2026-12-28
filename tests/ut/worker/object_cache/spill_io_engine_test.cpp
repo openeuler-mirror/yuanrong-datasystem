@@ -27,6 +27,8 @@
 
 #include <gtest/gtest.h>
 
+#include "ut/bthread_test_helper.h"
+
 #include "datasystem/common/util/request_context.h"
 
 #include "datasystem/common/inject/inject_point.h"
@@ -204,6 +206,48 @@ void CheckCancellation(CancellationTrigger trigger)
     EXPECT_EQ(done.get().GetCode(), trigger == CancellationTrigger::SHUTDOWN ? K_INTERRUPTED : K_IO_ERROR);
     EXPECT_EQ(engine.GetSnapshot().outstandingBytes, 0u);
     EXPECT_EQ(engine.GetSnapshot().readErrors, 1u);
+}
+
+TEST(SpillIoEngineTest, FullReadQueueKeepsBthreadWorkersRunnable)
+{
+    SpillIoEngineOptions options;
+    options.queueDepth = 1;
+    options.queueCapacity = 1;
+    options.readReservedDepth = 0;
+    auto backend = std::make_unique<ControlledSpillBackend>();
+    auto *control = backend.get();
+    control->AllowCancel();
+    alignas(4096) uint8_t buffer[4096]{};
+    SpillIoEngine engine(0, options, std::move(backend));
+    ASSERT_TRUE(engine.Init().IsOk());
+    ASSERT_TRUE(engine.EnqueueWrite(1, TestBuffer(buffer), sizeof(buffer), 0, [](Status) {}).IsOk());
+    ASSERT_TRUE(control->WaitSubmitted(1));
+    ut::ExpectBthreadProgressWhileBlocked(
+        [&](size_t) {
+            ScopedRequestContext context;
+            auto rc = engine.EnqueueRead(1, TestBuffer(buffer), sizeof(buffer), 0,
+                                         [](Status) { ADD_FAILURE() << "Rejected read received a completion"; });
+            EXPECT_EQ(rc.GetCode(), K_TRY_AGAIN);
+        },
+        [&] { engine.ShutdownAndDrain(); });
+    EXPECT_EQ(engine.GetSnapshot().readAdmittedBytes, 0u);
+}
+
+TEST(SpillIoEngineTest, FullReadBufferPoolKeepsBthreadWorkersRunnable)
+{
+    constexpr size_t size = 4096;
+    SpillReadBufferPool pool;
+    std::shared_ptr<uint8_t> held;
+    ASSERT_TRUE(pool.Allocate(size, size, size, held).IsOk());
+    ut::ExpectBthreadProgressWhileBlocked(
+        [&](size_t) {
+            ScopedRequestContext context;
+            std::shared_ptr<uint8_t> buffer;
+            EXPECT_TRUE(pool.Allocate(size, size, size, buffer).IsOk());
+            EXPECT_NE(buffer, nullptr);
+        },
+        [&] { held.reset(); });
+    EXPECT_EQ(pool.Used(), 0u);
 }
 
 TEST(SpillIoEngineTest, SaturatedReadAdmissionHonorsGetDeadline)

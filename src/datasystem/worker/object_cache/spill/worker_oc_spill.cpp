@@ -2160,13 +2160,14 @@ Status SpillFileManager::LoadFromDisk(const std::string &objectKey, void *buffer
 {
     PerfPoint point(PerfKey::WORKER_SPILL_GET);
     if (asyncOptions_.mode == SpillIoMode::DIRECT_IO_URING && size >= asyncOptions_.directReadMinSize) {
-        std::future<Status> future;
-        auto completion = std::make_shared<SpillCompletion>(future);
+        auto ready = std::make_shared<SpillReadEvent>();
+        auto completion = std::make_shared<SpillCompletion>(ready);
         RETURN_IF_NOT_OK(LoadFromDiskAsync(
             objectKey, buffer, size, offset,
             [completion = std::move(completion)](std::optional<Status> rc) { completion->CompleteOnce(std::move(rc)); },
             corruptLocation));
-        return future.get();
+        // Yield the handler pthread, but keep both output pointers valid until the read callback finishes.
+        return ready->Wait();
     }
     CHECK_FAIL_RETURN_STATUS(!IsAsyncStopping(), K_INTERRUPTED, "Spill manager is stopping");
     auto readBufferFunc = [&objectKey, buffer, offset, size](SpillBuffer &spillBuffer) {

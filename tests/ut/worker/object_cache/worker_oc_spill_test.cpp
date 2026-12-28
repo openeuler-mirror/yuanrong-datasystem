@@ -37,6 +37,7 @@
 
 #include <linux/io_uring.h>
 
+#include "ut/bthread_test_helper.h"
 #include "ut/common.h"
 #include "datasystem/common/constants.h"
 #include "datasystem/common/flags/flags.h"
@@ -45,6 +46,7 @@
 #include "datasystem/common/perf/perf_manager.h"
 #include "datasystem/common/util/file_util.h"
 #include "datasystem/common/util/random_data.h"
+#include "datasystem/common/util/request_context.h"
 #include "datasystem/common/util/thread_pool.h"
 #include "datasystem/common/util/uuid_generator.h"
 #include "datasystem/worker/object_cache/obj_cache_shm_unit.h"
@@ -61,6 +63,8 @@ using namespace datasystem::object_cache;
 namespace datasystem {
 namespace ut {
 namespace {
+constexpr auto READ_COMPLETION_TIMEOUT = std::chrono::seconds(5);
+
 bool IoUringUnavailable()
 {
     constexpr unsigned probeDepth = 16;
@@ -307,13 +311,26 @@ TEST_F(SpillFileManagerTest, TestWriteToFile)
     EXPECT_EQ(spillIoCounters_.spillEvictBytes.load(), 0u);
 }
 
+TEST_F(SpillFileManagerTest, SpillCompletionYieldsBthreadWorkersAndPropagatesFailure)
+{
+    auto ready = std::make_shared<SpillReadEvent>();
+    SpillCompletion completion(ready);
+    EXPECT_FALSE(ready->WaitUntil(std::chrono::steady_clock::now()));
+    ExpectBthreadProgressWhileBlocked(
+        [&](size_t) { EXPECT_EQ(ready->Wait().GetCode(), K_IO_ERROR); },
+        [&] { EXPECT_TRUE(completion.CompleteOnce(Status(K_IO_ERROR, "controlled read failure"))); });
+    ready->Notify();
+    EXPECT_EQ(ready->Wait().GetCode(), K_IO_ERROR);
+}
+
 TEST_F(SpillFileManagerTest, SpillCompletionCompletesOnlyOnce)
 {
-    std::future<Status> future;
-    auto completion = std::make_shared<SpillCompletion>(future);
+    auto ready = std::make_shared<SpillReadEvent>();
+    auto completion = std::make_shared<SpillCompletion>(ready);
     ASSERT_TRUE(completion->CompleteOnce(Status::OK()));
     ASSERT_FALSE(completion->CompleteOnce(Status(K_RUNTIME_ERROR, "must be ignored")));
-    ASSERT_TRUE(future.get().IsOk());
+    ASSERT_TRUE(ready->WaitUntil(std::chrono::steady_clock::now()));
+    DS_EXPECT_OK(ready->Wait());
 }
 
 TEST_F(SpillFileManagerTest, AbandonedReadDeliversFailureAndNotifiesOnce)
@@ -1381,6 +1398,42 @@ TEST_F(SpillFileManagerTest, IoUringReadCqeFailureReturnsError)
     manager.ShutdownAsync();
 }
 
+TEST_F(SpillFileManagerTest, FullReadRejectsCorruptionInUnalignedTail)
+{
+    if (DirectIoUnavailable()) {
+        GTEST_SKIP() << "Kernel or sandbox does not support io_uring";
+    }
+    constexpr size_t allocatorBytes = 8 * 1024 * 1024;
+    DS_ASSERT_OK(memory::Allocator::Instance()->Init(allocatorBytes));
+    Raii shutdown([] { memory::Allocator::Instance()->Shutdown(); });
+    SpillFileManager manager(0, spillIoCounters_, DirectIoOptions());
+    DS_ASSERT_OK(manager.Init("./spill_CorruptTail"));
+    ASSERT_EQ(manager.GetAsyncBackend(), "direct_io_uring");
+    const std::string key = "corrupt-tail";
+    const std::vector<uint8_t> input(128 * 1024 + 1, 0x57);
+    auto written = WriteAsync(manager, key, input);
+    DS_ASSERT_OK(written.first);
+    const auto &location = written.second;
+    ASSERT_TRUE(location.checksumValid);
+    DS_ASSERT_OK(manager.FinishAsync(key, location, true));
+    std::vector<uint8_t> output(input.size());
+    DS_ASSERT_OK(manager.LoadFromDisk(key, output.data(), output.size()));
+    ASSERT_EQ(output, input);
+
+    const int fd = open(location.path.c_str(), O_WRONLY);
+    ASSERT_GE(fd, 0);
+    Raii closeFd([fd] { close(fd); });
+    const uint8_t corruptByte = input.back() ^ 1;
+    ASSERT_EQ(pwrite(fd, &corruptByte, 1, static_cast<off_t>(location.offset + input.size() - 1)), 1);
+    ASSERT_EQ(fsync(fd), 0);
+    std::fill(output.begin(), output.end(), 0);
+    EXPECT_EQ(manager.LoadFromDisk(key, output.data(), output.size()).GetCode(), K_IO_ERROR);
+    EXPECT_TRUE(std::all_of(output.begin(), output.end(), [](uint8_t b) { return b == 0; }));
+    std::vector<RpcMessage> messages;
+    EXPECT_EQ(manager.LoadFromDisk(key, messages, input.size()).GetCode(), K_IO_ERROR);
+    EXPECT_TRUE(messages.empty());
+}
+
 TEST_F(SpillFileManagerTest, SpillChecksumMismatchReturnsIoError)
 {
     auto restore = Raii([] { (void)inject::Clear("worker.Spill.ChecksumResult"); });
@@ -1409,6 +1462,41 @@ TEST_F(SpillFileManagerTest, SpillChecksumMismatchReturnsIoError)
     manager.ShutdownAsync();
 }
 
+TEST_F(SpillFileManagerTest, SynchronousSpillReadsKeepBthreadWorkersRunnable)
+{
+    if (DirectIoUnavailable()) {
+        GTEST_SKIP() << "Kernel or sandbox does not support io_uring";
+    }
+    SpillFileManager manager(0, spillIoCounters_, DirectIoOptions());
+    DS_ASSERT_OK(manager.Init("./spill_BthreadRead"));
+    ASSERT_EQ(manager.GetAsyncBackend(), "direct_io_uring");
+    const std::vector<uint8_t> input(128 * 1024, 0x73);
+    auto written = WriteAsync(manager, "bthread-read", input);
+    DS_ASSERT_OK(written.first);
+    DS_ASSERT_OK(manager.FinishAsync("bthread-read", written.second, true));
+
+    constexpr char point[] = "SpillFileManager.beforeReadVerification";
+    std::promise<void> paused;
+    auto entered = paused.get_future();
+    DS_ASSERT_OK(inject::Set(point, "1*pause()"));
+    Raii cleanup([&] {
+        (void)inject::Clear(point);
+        manager.ShutdownAsync();
+    });
+    DS_ASSERT_OK(inject::SetPauseEnteredHook(point, [&] { paused.set_value(); }));
+    ExpectBthreadProgressWhileBlocked(
+        [&](size_t) {
+            ScopedRequestContext context;
+            std::vector<uint8_t> output(input.size());
+            DS_EXPECT_OK(manager.LoadFromDisk("bthread-read", output.data(), output.size()));
+            EXPECT_EQ(output, input);
+        },
+        [&] {
+            EXPECT_EQ(entered.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+            DS_EXPECT_OK(inject::Clear(point));
+        });
+}
+
 TEST_F(SpillFileManagerTest, NativeAsyncReadChecksDataOffsetsAndFailures)
 {
     if (DirectIoUnavailable()) {
@@ -1434,18 +1522,18 @@ TEST_F(SpillFileManagerTest, NativeAsyncReadChecksDataOffsetsAndFailures)
     DS_ASSERT_OK(write.first);
     DS_ASSERT_OK(manager.FinishAsync("native-async", write.second, true));
     auto read = [&](size_t size, size_t offset) {
-        std::future<Status> future;
-        auto completion = std::make_shared<SpillCompletion>(future);
+        auto ready = std::make_shared<SpillReadEvent>();
+        auto completion = std::make_shared<SpillCompletion>(ready);
         auto rc = manager.LoadFromDiskAsync("native-async", output.data(), size, offset, [completion](auto result) {
             completion->CompleteOnce(std::move(result));
         });
         if (rc.IsError()) {
             return rc;
         }
-        if (future.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        if (!ready->WaitUntil(std::chrono::steady_clock::now() + READ_COMPLETION_TIMEOUT)) {
             return Status(K_RUNTIME_ERROR, "Native async read did not complete");
         }
-        return future.get();
+        return ready->Wait();
     };
     DS_ASSERT_OK(read(input.size(), 0));
     ASSERT_EQ(input, output);
@@ -1568,8 +1656,8 @@ TEST_F(SpillFileManagerTest, PendingReadPinsDeletedExtentUntilCompletion)
     auto sentinel = WriteAsync(manager, "keep-file-open", input);
     DS_ASSERT_OK(sentinel.first);
     DS_ASSERT_OK(manager.FinishAsync("keep-file-open", sentinel.second, true));
-    std::future<Status> readFuture;
-    auto completed = std::make_shared<SpillCompletion>(readFuture);
+    auto ready = std::make_shared<SpillReadEvent>();
+    auto completed = std::make_shared<SpillCompletion>(ready);
     DS_ASSERT_OK(inject::Set(pausePoint, "1*pause()"));
     auto submitted = std::async(std::launch::async, [&] {
         return manager.LoadFromDiskAsync("read-delete", output.data(), output.size(), 0,
@@ -1593,8 +1681,8 @@ TEST_F(SpillFileManagerTest, PendingReadPinsDeletedExtentUntilCompletion)
     DS_ASSERT_OK(manager.CompactFiles(1.0));
     DS_ASSERT_OK(inject::Clear(pausePoint));
     DS_ASSERT_OK(submitted.get());
-    ASSERT_EQ(readFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
-    DS_ASSERT_OK(readFuture.get());
+    ASSERT_TRUE(ready->WaitUntil(std::chrono::steady_clock::now() + READ_COMPLETION_TIMEOUT));
+    DS_ASSERT_OK(ready->Wait());
     EXPECT_EQ(output, input);
     EXPECT_EQ(manager.LoadFromDisk("read-delete", output.data(), output.size()).GetCode(), K_NOT_FOUND);
     manager.ShutdownAsync();
