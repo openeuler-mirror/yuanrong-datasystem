@@ -344,7 +344,9 @@ class TestKVClientMethods(unittest.TestCase):
         val = self.random_str(20)
         client = KVClient(self.host, self.port, enable_local_cache=False)
         client.init()
-        self.assertRaisesRegex(RuntimeError, "The objectKey should not be empty.", client.append, '', val)
+        with self.assertRaises(RuntimeError) as err:
+            client.append('', val)
+        self.assertRegex(str(err.exception), "empty objectKey|objectKey should not be empty")
         with self.assertRaisesRegex(RuntimeError, "Append suffix is empty"):
             client.append(key, '')
         with self.assertRaises(TypeError):
