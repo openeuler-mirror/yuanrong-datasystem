@@ -54,33 +54,29 @@ CudaResourceManager::~CudaResourceManager()
 }
 
 Status CudaResourceManager::MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList,
-                                           std::vector<Buffer *> &bufferList)
+                                           std::vector<Buffer *> &bufferList, bool)
 {
     return CudaMemcpyBatch(devBlobList, bufferList, MemcpyKind::DEVICE_TO_HOST);
 }
 
 Status CudaResourceManager::MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList,
-                                           std::vector<Buffer *> &bufferList)
+                                           std::vector<Buffer *> &bufferList, bool)
 {
     return CudaMemcpyBatch(devBlobList, bufferList, MemcpyKind::HOST_TO_DEVICE);
 }
 
 Status CudaResourceManager::MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                           const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
+                                           const std::vector<Buffer *> &bufferList, bool,
+                                           HostBufferLayout layout)
 {
     return CudaMemcpyBatchRefs(deviceBlobRefs, bufferList, MemcpyKind::HOST_TO_DEVICE, layout);
 }
 
 Status CudaResourceManager::MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                           const std::vector<Buffer *> &bufferList, HostBufferLayout layout)
+                                           const std::vector<Buffer *> &bufferList, bool,
+                                           HostBufferLayout layout)
 {
     return CudaMemcpyBatchRefs(deviceBlobRefs, bufferList, MemcpyKind::DEVICE_TO_HOST, layout);
-}
-
-void CudaResourceManager::SetPolicyByHugeTlb(bool enableHugeTlb)
-{
-    // CUDA does not support FFTS/HUGE_FFTS, no policy change needed.
-    (void)enableHugeTlb;
 }
 
 Status CudaResourceManager::CudaMemcpyBatch(const std::vector<DeviceBlobList> &devBlobList,

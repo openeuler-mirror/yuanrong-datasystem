@@ -95,16 +95,16 @@ public:
     virtual ~DeviceResourceManager() = default;
 
     virtual Status MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList,
-                                  std::vector<Buffer *> &bufferList) = 0;
+                                  std::vector<Buffer *> &bufferList, bool enableHugeTlb) = 0;
     virtual Status MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList,
-                                  std::vector<Buffer *> &bufferList) = 0;
+                                  std::vector<Buffer *> &bufferList, bool enableHugeTlb) = 0;
     /**
      * @brief Pointer-reference H2D overload. Same semantics as MemcpyBatchH2D but reads DeviceBlobList by
      * const pointer, so request-owned callers avoid copying DeviceBlobList/Blob. The caller retains the
      * referenced lists and buffers until this synchronous copy returns.
      */
     virtual Status MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                  const std::vector<Buffer *> &bufferList,
+                                  const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
                                   HostBufferLayout layout = HostBufferLayout::COMPOSED) = 0;
     /**
      * @brief Pointer-reference D2H overload. Same semantics as MemcpyBatchD2H but reads DeviceBlobList by
@@ -112,9 +112,8 @@ public:
      * referenced lists and buffers until this synchronous copy returns.
      */
     virtual Status MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                                  const std::vector<Buffer *> &bufferList,
+                                  const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
                                   HostBufferLayout layout = HostBufferLayout::COMPOSED) = 0;
-    virtual void SetPolicyByHugeTlb(bool enableHugeTlb) = 0;
 
     Status EnsureInitialized()
     {
@@ -133,14 +132,14 @@ public:
         return deviceMemMgr_.get();
     }
 
-    MemcopyPolicy GetD2HPolicy()
+    MemcopyPolicy GetD2HPolicy(bool enableHugeTlb) const
     {
-        return policyD2H;
+        return enableHugeTlb ? policyD2H : MemcopyPolicy::DIRECT;
     }
 
-    MemcopyPolicy GetH2DPolicy()
+    MemcopyPolicy GetH2DPolicy(bool enableHugeTlb) const
     {
-        return policyH2D;
+        return enableHugeTlb ? policyH2D : MemcopyPolicy::DIRECT;
     }
 
     uint64_t GetDeviceMemSize() const
@@ -153,10 +152,9 @@ public:
         return hostMemSize;
     }
 
-    void SetPolicyDirect()
+    bool SkipsHostStaging() const
     {
-        policyD2H = MemcopyPolicy::DIRECT;
-        policyH2D = MemcopyPolicy::DIRECT;
+        return policyD2H == MemcopyPolicy::HUGE_FFTS && policyH2D == MemcopyPolicy::HUGE_FFTS;
     }
 
     std::string PrintMemConfig()

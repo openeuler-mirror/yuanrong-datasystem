@@ -130,13 +130,15 @@ public:
     AclResourceManager();
     ~AclResourceManager() = default;
 
-    Status MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &bufferList) override;
-    Status MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList, std::vector<Buffer *> &bufferList) override;
+    Status MemcpyBatchD2H(const std::vector<DeviceBlobList> &devBlobList,
+                          std::vector<Buffer *> &bufferList, bool enableHugeTlb) override;
+    Status MemcpyBatchH2D(const std::vector<DeviceBlobList> &devBlobList,
+                          std::vector<Buffer *> &bufferList, bool enableHugeTlb) override;
     Status MemcpyBatchH2D(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                          const std::vector<Buffer *> &bufferList,
+                          const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
                           HostBufferLayout layout = HostBufferLayout::COMPOSED) override;
     Status MemcpyBatchD2H(const std::vector<const DeviceBlobList *> &deviceBlobRefs,
-                          const std::vector<Buffer *> &bufferList,
+                          const std::vector<Buffer *> &bufferList, bool enableHugeTlb,
                           HostBufferLayout layout = HostBufferLayout::COMPOSED) override;
 
     const ParallelH2DConfig &GetParallelH2DConfig() const
@@ -177,20 +179,6 @@ public:
     const Status &GetParallelFftsD2HConfigStatus() const
     {
         return parallelFftsD2HConfigStatus_;
-    }
-
-    void SetPolicyByHugeTlb(bool enableHugeTlb) override
-    {
-        if (enableHugeTlb && policyD2H == MemcopyPolicy::FFTS) {
-            policyD2H = MemcopyPolicy::HUGE_FFTS;
-        }
-        if (enableHugeTlb && policyH2D == MemcopyPolicy::FFTS) {
-            policyH2D = MemcopyPolicy::HUGE_FFTS;
-        }
-        // FftsPipelineCopierBase skips the host staging pool only when both directions use HUGE_FFTS.
-        if (enableHugeTlb && policyD2H == MemcopyPolicy::HUGE_FFTS && policyH2D == MemcopyPolicy::HUGE_FFTS) {
-            hostMemSize = 0;
-        }
     }
 
     class DeviceResource {

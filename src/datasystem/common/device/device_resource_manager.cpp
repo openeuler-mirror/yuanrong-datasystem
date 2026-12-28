@@ -23,8 +23,7 @@ namespace datasystem {
 Status DeviceResourceManager::ValidateMemConfig() const
 {
     const bool usesFfts = policyD2H != MemcopyPolicy::DIRECT || policyH2D != MemcopyPolicy::DIRECT;
-    const bool skipsHostStaging = policyD2H == MemcopyPolicy::HUGE_FFTS && policyH2D == MemcopyPolicy::HUGE_FFTS;
-    CHECK_FAIL_RETURN_STATUS(hostMemSize > 0 || !usesFfts || skipsHostStaging, K_INVALID,
+    CHECK_FAIL_RETURN_STATUS(hostMemSize > 0 || !usesFfts || SkipsHostStaging(), K_INVALID,
                              "Host ACL memory size must be greater than zero when FFTS uses host staging");
     return Status::OK();
 }

@@ -273,7 +273,8 @@ Status AclDeviceManager::GetDeviceIdx(int32_t &deviceIdx)
     int aclRet = GetDeviceIdxFunc_(deviceIdx);
     constexpr int normalCode = 0;  // ACL_RT_DEVICE_STATUS_NORMAL
     if (aclRet != normalCode) {
-        RETURN_STATUS_LOG_ERROR(
+        // A new SDK thread may probe its context before binding a device for the first time.
+        RETURN_STATUS(
             K_INVALID,
             FormatString(
                 "May not create context or set device in this thread. Detail: acl api failed with error code %d",
