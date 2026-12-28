@@ -22,26 +22,49 @@ from yr.datasystem.lib import libds_client_py as ds
 from yr.datasystem.util import Validator as validator
 
 
-class ClientTransportProtocol(Enum):
-    """
-    Features: Wrapping the ClientTransportProtocol for host network data transfer.
+_native_client_transport_protocol = getattr(ds, "ClientTransportProtocol", None)
+if _native_client_transport_protocol is None:
+    class ClientTransportProtocol(Enum):
+        """
+        Features: Wrapping the ClientTransportProtocol for host network data transfer.
 
-    The list selects the allowed network data protocols for KV/Object/Hetero host traffic in priority
-    order. Same-host SHM is always selected first and is not affected by this option. An empty list
-    (the default) means AUTO: [TCP] in an SDK built without URMA, [URMA, TCP] in a URMA-enabled SDK.
-    The first valid policy freezes for the whole client process; later clients in the same process
-    must use a compatible policy.
+        The list selects the allowed network data protocols for KV/Object/Hetero host traffic in priority
+        order. Same-host SHM is always selected first and is not affected by this option. An empty list
+        (the default) means AUTO: [TCP] in an SDK built without URMA, [URMA, TCP] in a URMA-enabled SDK.
+        The first valid policy freezes for the whole client process; later clients in the same process
+        must use a compatible policy.
 
-    ===================================  ==================================================================
-    Definition                            Description
-    ===================================  ==================================================================
-    `ClientTransportProtocol.TCP`          Ordinary TCP payload transfer.
-    `ClientTransportProtocol.URMA`         UB/URMA data plane transfer.
-    ===================================  ==================================================================
-    """
+        ===================================  ==================================================================
+        Definition                            Description
+        ===================================  ==================================================================
+        `ClientTransportProtocol.TCP`          Ordinary TCP payload transfer.
+        `ClientTransportProtocol.URMA`         UB/URMA data plane transfer.
+        ===================================  ==================================================================
+        """
 
-    TCP = ds.ClientTransportProtocol.TCP
-    URMA = ds.ClientTransportProtocol.URMA
+        TCP = 0
+        URMA = 1
+else:
+    class ClientTransportProtocol(Enum):
+        """
+        Features: Wrapping the ClientTransportProtocol for host network data transfer.
+
+        The list selects the allowed network data protocols for KV/Object/Hetero host traffic in priority
+        order. Same-host SHM is always selected first and is not affected by this option. An empty list
+        (the default) means AUTO: [TCP] in an SDK built without URMA, [URMA, TCP] in a URMA-enabled SDK.
+        The first valid policy freezes for the whole client process; later clients in the same process
+        must use a compatible policy.
+
+        ===================================  ==================================================================
+        Definition                            Description
+        ===================================  ==================================================================
+        `ClientTransportProtocol.TCP`          Ordinary TCP payload transfer.
+        `ClientTransportProtocol.URMA`         UB/URMA data plane transfer.
+        ===================================  ==================================================================
+        """
+
+        TCP = _native_client_transport_protocol.TCP
+        URMA = _native_client_transport_protocol.URMA
 
 
 def validate_transport_protocols(transport_protocols):

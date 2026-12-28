@@ -81,7 +81,10 @@ class TestHeteroClientMultiBuffer(unittest.TestCase):
             HeteroClient("127.0.0.1", 31501, enable_local_cache=False,
                          data_placement_policy=DataPlacementPolicy.PREFERRED_META_OWNER)
             self.assertEqual(native.call_args.kwargs, {
-                "serviceDiscovery": None, "enableLocalCache": False, "dataPlacementPolicy": ds.DataPlacementPolicy.PREFERRED_META_OWNER,
+                "serviceDiscovery": None,
+                "enableLocalCache": False,
+                "dataPlacementPolicy": ds.DataPlacementPolicy.PREFERRED_META_OWNER,
+                "transportProtocols": [],
             })
 
     def test_removed_positional_switch_cannot_change_worker_placement(self):
