@@ -74,30 +74,6 @@ class SetParam:
     existence: ExistenceOpt
 
 
-class AppendParam:
-    """
-    The append property of key
-    """
-
-    def __init__(self) -> None:
-        self.write_mode = WriteMode.NONE_L2_CACHE
-        self.ttl_second = 0
-        self.is_update_ttl = False
-        self.initial_capacity_bytes = 0
-        self.max_total_size_bytes = 0
-
-    # Defines the reliability of object. Append only supports NONE_L2_CACHE and NONE_L2_CACHE_EVICT.
-    write_mode: WriteMode
-    # Time-To-Live,unit is second. Only used when the key is created by Append or is_update_ttl is True.
-    ttl_second: int
-    # Whether to refresh the existing key's TTL with ttl_second when appending.
-    is_update_ttl: bool
-    # Initial allocation size in bytes for a new key. Zero selects the default allocation strategy.
-    initial_capacity_bytes: int
-    # Maximum committed size in bytes, bound at key creation. Zero means no explicit limit.
-    max_total_size_bytes: int
-
-
 class ReadOnlyBuffer:
     """
     Features: Wrapping a state value, i.e., a read only buffer.
@@ -231,6 +207,7 @@ class KVClient:
         Raises:
             RuntimeError: Raise a runtime error if the client fails to connect to the worker.
             TypeError: Raise a type error if the input parameter is invalid.
+            ValueError: Raise a value error if the transport protocol list shape is invalid.
         """
         args = [
             ["connect_timeout_ms", connect_timeout_ms, int],
@@ -399,11 +376,7 @@ class KVClient:
         args = [
             ["key", key, str],
             ["val", val, memoryview, bytes, bytearray, str],
-            [
-                "write_mode", write_mode, type(WriteMode.NONE_L2_CACHE), type(WriteMode.NONE_L2_CACHE_EVICT),
-                type(WriteMode.WRITE_BACK_L2_CACHE), type(WriteMode.WRITE_THROUGH_L2_CACHE),
-                type(WriteMode.WRITE_BACK_L2_CACHE_EVICT)
-            ],
+            ["write_mode", write_mode, WriteMode],
             ["ttl_second", ttl_second, int],
             ["is_update_ttl", is_update_ttl, bool],
             ["initial_capacity_bytes", initial_capacity_bytes, int],

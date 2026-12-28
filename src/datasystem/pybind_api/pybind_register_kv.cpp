@@ -579,14 +579,4 @@ PybindDefineRegisterer g_pybind_define_f_SetParam("SetParam", PRIORITY_LOW, [](c
         .def_readwrite("ttl_second", &SetParam::ttlSecond)
         .def_readwrite("existence", &SetParam::existence);
 });
-
-PybindDefineRegisterer g_pybind_define_f_AppendParam("AppendParam", PRIORITY_LOW, [](const py::module *m) {
-    py::class_<AppendParam>(*m, "AppendParam")
-        .def(py::init<>())
-        .def_readwrite("write_mode", &AppendParam::writeMode)
-        .def_readwrite("ttl_second", &AppendParam::ttlSecond)
-        .def_readwrite("is_update_ttl", &AppendParam::isUpdateTtl)
-        .def_readwrite("initial_capacity_bytes", &AppendParam::initialCapacityBytes)
-        .def_readwrite("max_total_size_bytes", &AppendParam::maxTotalSizeBytes);
-});
 }  // namespace datasystem
