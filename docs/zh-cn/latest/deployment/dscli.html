@@ -2906,22 +2906,37 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>是否使用 URMA 完成事件通知唤醒线程。默认使用轮询模式；初始化时固定，修改后需重启。仅改变本进程完成记录的等待方式，不改变传输协议、分块大小或请求超时。Client 也可通过环境变量 <code class="docutils literal notranslate"><span class="pre">DATASYSTEM_CLIENT_URMA_EVENT_MODE=true</span></code> 在初始化前开启。</p></td>
 </tr>
-<tr class="row-odd"><td><p>urma_register_whole_arena</p></td>
+<tr class="row-odd"><td><p>urma_wr_token_capacity</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">100</span></code></p></td>
+<td><p>进程级 outstanding WR 额度，包含预约及可能已提交而未结清的 WR；范围 [0, 65536]，0 关闭，启动生效。启用 Pipeline H2D（<code class="docutils literal notranslate"><span class="pre">enable_pipeline_h2d=true</span></code>）时与准入互斥，非零值会被强制按 0 生效并打启动告警</p></td>
+</tr>
+<tr class="row-even"><td><p>urma_wr_token_wait_us</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">5000</span></code></p></td>
+<td><p>一次逻辑传输预约的总等待预算，单位微秒，范围 [0, 60000]；同时受 API 剩余时间限制，0 不等待，启动生效</p></td>
+</tr>
+<tr class="row-odd"><td><p>urma_wr_token_recovery_timeout_ms</p></td>
+<td><p>int</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">5000</span></code></p></td>
+<td><p>WR 未结清达到此年龄时触发 Jetty 退役，单位毫秒，范围 [1, 60000]，启动生效；flush 和 provider 删除成功后归还残留额度，失败时隔离并保留占用</p></td>
+</tr>
+<tr class="row-even"><td><p>urma_register_whole_arena</p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>是否在初始化时将整个arena注册为一个段，如果设置为<code class="docutils literal notranslate"><span class="pre">false</span></code>，将每个对象分别注册为一个段</p></td>
 </tr>
-<tr class="row-even"><td><p>enable_rdma</p></td>
+<tr class="row-odd"><td><p>enable_rdma</p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>是否开启RDMA以实现对象worker之间的数据传输</p></td>
 </tr>
-<tr class="row-odd"><td><p>rdma_register_whole_arena</p></td>
+<tr class="row-even"><td><p>rdma_register_whole_arena</p></td>
 <td><p>bool</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>是否在RDMA初始化时将整个arena注册为一个段，如果设置为<code class="docutils literal notranslate"><span class="pre">false</span></code>，将每个对象分别注册为一个段</p></td>
 </tr>
-<tr class="row-even"><td><p>memory_alignment</p></td>
+<tr class="row-odd"><td><p>memory_alignment</p></td>
 <td><p>int</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">64</span></code></p></td>
 <td><p>jemalloc分配内存使用的字节对齐大小。更大的对齐可能提升性能，但也会因碎片化而增加内存占用。</p></td>
@@ -2934,6 +2949,17 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 单次写上限更小，则继续增加分片数。新 Worker 在 URMA 与整 Arena 注册同时开启时启用 NUMA 亲和；滚动升级
 期间，新 Client 仍固化首个 Worker 返回的亲和与阈值字段，以保留旧 Worker 的行为。NUMA 拓扑不可读或
 <code class="docutils literal notranslate"><span class="pre">mbind</span></code> 失败时会记录 WARNING 并跳过剩余绑定，不会中止 Client 初始化。</p>
+<p>一次逻辑 URMA 读、写或 gather 在首次提交前预约全部 WR；需求超过容量时直接拒绝，不分窗提交。
+最多3次准入尝试及100us、200us退避共用一次配置预算，并受 API 剩余时间限制；0只立即尝试一次。
+这不表示跨节点 GET/SET 或 BatchGet 所有对象的原子预约。已提交前缀及 provider 错误不会重放。
+容量为0时旁路 token 专属同步、指标和后台扫描。
+恢复阈值不是令牌保证归还时间：仅对应完成或确认 flush 后删除成功才能归还。确认 flush 后删除失败会按恢复间隔重试；
+没有安全停止证据时保留隔离账本及额度。</p>
+<p><code class="docutils literal notranslate"><span class="pre">urma_wr_token_*</span></code> 配置控制当前 Worker 进程，不会通过握手下发给 Client。
+Client 通过 <code class="docutils literal notranslate"><span class="pre">KVClientConfig::Builder</span></code> 的 <code class="docutils literal notranslate"><span class="pre">UrmaWrTokenCapacity</span></code> / <code class="docutils literal notranslate"><span class="pre">UrmaWrTokenWaitUs</span></code> /
+<code class="docutils literal notranslate"><span class="pre">UrmaWrTokenRecoveryTimeoutMs</span></code> 配置；未显式设置时使用对应的
+<code class="docutils literal notranslate"><span class="pre">DATASYSTEM_URMA_WR_TOKEN_*</span></code> 环境变量兜底，参见
+<a class="reference internal" href="../appendix/client_env_guide.html#urma-wr"><span class="std std-ref">Client 环境变量</span></a>。</p>
 <p><code class="docutils literal notranslate"><span class="pre">shared_memory_distribution_policy</span></code> 策略说明：</p>
 <ol class="arabic simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">none</span></code>： 不做 NUMA 分布</p></li>

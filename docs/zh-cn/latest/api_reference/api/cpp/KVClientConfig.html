@@ -767,6 +767,34 @@ document.addEventListener('DOMContentLoaded', function() {
 </dd></dl>
 
 <dl class="cpp function">
+<dt class="sig sig-object cpp" id="_CPPv4N14KVClientConfig7Builder19UrmaWrTokenCapacityE8uint32_t">
+<span id="_CPPv3N14KVClientConfig7Builder19UrmaWrTokenCapacityE8uint32_t"></span><span id="_CPPv2N14KVClientConfig7Builder19UrmaWrTokenCapacityE8uint32_t"></span><span id="KVClientConfig::Builder::UrmaWrTokenCapacity__uint32_t"></span><a class="reference internal" href="#_CPPv4N14KVClientConfig7BuilderE" title="KVClientConfig::Builder"><span class="n"><span class="pre">Builder</span></span></a><span class="w"> </span><span class="p"><span class="pre">&amp;</span></span><span class="sig-name descname"><span class="n"><span class="pre">UrmaWrTokenCapacity</span></span></span><span class="sig-paren">(</span><span class="n"><span class="pre">uint32_t</span></span><span class="w"> </span><span class="n sig-param"><span class="pre">capacity</span></span><span class="sig-paren">)</span><a class="headerlink" href="#_CPPv4N14KVClientConfig7Builder19UrmaWrTokenCapacityE8uint32_t" title="Link to this definition">¶</a><br /></dt>
+<dd><p>设置本 Client 进程的进程级 outstanding WR 额度。<code class="docutils literal notranslate"><span class="pre">capacity</span></code> 范围 <code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">65536]</span></code>，默认 <code class="docutils literal notranslate"><span class="pre">100</span></code>；
+<code class="docutils literal notranslate"><span class="pre">0</span></code> 关闭 WR 准入控制。配置优先级为 Builder 显式设置 &gt; 环境变量
+<code class="docutils literal notranslate"><span class="pre">DATASYSTEM_URMA_WR_TOKEN_CAPACITY</span></code> &gt; 默认值。由进程内首次 <code class="docutils literal notranslate"><span class="pre">KVClient::Init</span></code>
+读取并固化，不支持运行时热更新。</p>
+</dd></dl>
+
+<dl class="cpp function">
+<dt class="sig sig-object cpp" id="_CPPv4N14KVClientConfig7Builder17UrmaWrTokenWaitUsE8uint32_t">
+<span id="_CPPv3N14KVClientConfig7Builder17UrmaWrTokenWaitUsE8uint32_t"></span><span id="_CPPv2N14KVClientConfig7Builder17UrmaWrTokenWaitUsE8uint32_t"></span><span id="KVClientConfig::Builder::UrmaWrTokenWaitUs__uint32_t"></span><a class="reference internal" href="#_CPPv4N14KVClientConfig7BuilderE" title="KVClientConfig::Builder"><span class="n"><span class="pre">Builder</span></span></a><span class="w"> </span><span class="p"><span class="pre">&amp;</span></span><span class="sig-name descname"><span class="n"><span class="pre">UrmaWrTokenWaitUs</span></span></span><span class="sig-paren">(</span><span class="n"><span class="pre">uint32_t</span></span><span class="w"> </span><span class="n sig-param"><span class="pre">waitUs</span></span><span class="sig-paren">)</span><a class="headerlink" href="#_CPPv4N14KVClientConfig7Builder17UrmaWrTokenWaitUsE8uint32_t" title="Link to this definition">¶</a><br /></dt>
+<dd><p>设置一次逻辑 URMA 传输准入等待的总预算。单位微秒，范围 <code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">60000]</span></code>，默认 <code class="docutils literal notranslate"><span class="pre">5000</span></code>；
+同时受当前 API 剩余时间限制，<code class="docutils literal notranslate"><span class="pre">0</span></code> 只立即尝试一次。配置优先级为 Builder 显式设置 &gt; 环境变量
+<code class="docutils literal notranslate"><span class="pre">DATASYSTEM_URMA_WR_TOKEN_WAIT_US</span></code> &gt; 默认值。由进程内首次 <code class="docutils literal notranslate"><span class="pre">KVClient::Init</span></code>
+读取并固化，不支持运行时热更新。</p>
+</dd></dl>
+
+<dl class="cpp function">
+<dt class="sig sig-object cpp" id="_CPPv4N14KVClientConfig7Builder28UrmaWrTokenRecoveryTimeoutMsE8uint32_t">
+<span id="_CPPv3N14KVClientConfig7Builder28UrmaWrTokenRecoveryTimeoutMsE8uint32_t"></span><span id="_CPPv2N14KVClientConfig7Builder28UrmaWrTokenRecoveryTimeoutMsE8uint32_t"></span><span id="KVClientConfig::Builder::UrmaWrTokenRecoveryTimeoutMs__uint32_t"></span><a class="reference internal" href="#_CPPv4N14KVClientConfig7BuilderE" title="KVClientConfig::Builder"><span class="n"><span class="pre">Builder</span></span></a><span class="w"> </span><span class="p"><span class="pre">&amp;</span></span><span class="sig-name descname"><span class="n"><span class="pre">UrmaWrTokenRecoveryTimeoutMs</span></span></span><span class="sig-paren">(</span><span class="n"><span class="pre">uint32_t</span></span><span class="w"> </span><span class="n sig-param"><span class="pre">timeoutMs</span></span><span class="sig-paren">)</span><a class="headerlink" href="#_CPPv4N14KVClientConfig7Builder28UrmaWrTokenRecoveryTimeoutMsE8uint32_t" title="Link to this definition">¶</a><br /></dt>
+<dd><p>设置 WR 未结清超龄后的回收调查阈值，同时也是隔离区重试间隔与关闭排空预算。
+单位毫秒，范围 <code class="docutils literal notranslate"><span class="pre">[1,</span> <span class="pre">60000]</span></code>，默认 <code class="docutils literal notranslate"><span class="pre">5000</span></code>；只触发重试，不保证回收成功。
+配置优先级为 Builder 显式设置 &gt; 环境变量
+<code class="docutils literal notranslate"><span class="pre">DATASYSTEM_URMA_WR_TOKEN_RECOVERY_TIMEOUT_MS</span></code> &gt; 默认值。由进程内首次
+<code class="docutils literal notranslate"><span class="pre">KVClient::Init</span></code> 读取并固化，不支持运行时热更新。</p>
+</dd></dl>
+
+<dl class="cpp function">
 <dt class="sig sig-object cpp" id="_CPPv4N14KVClientConfig7Builder18UrmaLogThresholdUsE8uint32_t">
 <span id="_CPPv3N14KVClientConfig7Builder18UrmaLogThresholdUsE8uint32_t"></span><span id="_CPPv2N14KVClientConfig7Builder18UrmaLogThresholdUsE8uint32_t"></span><span id="KVClientConfig::Builder::UrmaLogThresholdUs__uint32_t"></span><a class="reference internal" href="#_CPPv4N14KVClientConfig7BuilderE" title="KVClientConfig::Builder"><span class="n"><span class="pre">Builder</span></span></a><span class="w"> </span><span class="p"><span class="pre">&amp;</span></span><span class="sig-name descname"><span class="n"><span class="pre">UrmaLogThresholdUs</span></span></span><span class="sig-paren">(</span><span class="n"><span class="pre">uint32_t</span></span><span class="w"> </span><span class="n sig-param"><span class="pre">thresholdUs</span></span><span class="sig-paren">)</span><a class="headerlink" href="#_CPPv4N14KVClientConfig7Builder18UrmaLogThresholdUsE8uint32_t" title="Link to this definition">¶</a><br /></dt>
 <dd><p>设置 URMA 轮询模式 INFO 日志耗时阈值，涵盖轮询间隔、单次轮询和休眠耗时。
@@ -880,6 +908,9 @@ document.addEventListener('DOMContentLoaded', function() {
 <li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder16LogMonitorEnableEb"><code class="docutils literal notranslate"><span class="pre">Builder::LogMonitorEnable()</span></code></a></li>
 <li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder17MonitorConfigPathERKNSt6stringE"><code class="docutils literal notranslate"><span class="pre">Builder::MonitorConfigPath()</span></code></a></li>
 <li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder24UrmaSendLaneCountPerPeerE8uint32_t"><code class="docutils literal notranslate"><span class="pre">Builder::UrmaSendLaneCountPerPeer()</span></code></a></li>
+<li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder19UrmaWrTokenCapacityE8uint32_t"><code class="docutils literal notranslate"><span class="pre">Builder::UrmaWrTokenCapacity()</span></code></a></li>
+<li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder17UrmaWrTokenWaitUsE8uint32_t"><code class="docutils literal notranslate"><span class="pre">Builder::UrmaWrTokenWaitUs()</span></code></a></li>
+<li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder28UrmaWrTokenRecoveryTimeoutMsE8uint32_t"><code class="docutils literal notranslate"><span class="pre">Builder::UrmaWrTokenRecoveryTimeoutMs()</span></code></a></li>
 <li><a class="reference internal" href="#_CPPv4N14KVClientConfig7Builder18UrmaLogThresholdUsE8uint32_t"><code class="docutils literal notranslate"><span class="pre">Builder::UrmaLogThresholdUs()</span></code></a></li>
 <li><a class="reference internal" href="#_CPPv4NK14KVClientConfig7Builder5BuildER14KVClientConfig"><code class="docutils literal notranslate"><span class="pre">Builder::Build()</span></code></a></li>
 </ul>

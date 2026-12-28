@@ -504,6 +504,10 @@ vllm serve $MODEL_PATH \
 | `DS_H2D_MEMCPY_POLICY`           | direct                   | Host-to-Device 内存拷贝策略                     |
 | `DS_D2H_MEMCPY_POLICY`           | direct                   | Device-to-Host 内存拷贝策略                     |
 
+Ascend 本地 H2D 和 D2H 根据本次请求使用的 Worker 共享内存选择拷贝策略。关闭 HugeTLB 时，两个方向均使用
+Direct，即使显式设置了 `ffts` 或 `huge_ffts`。开启 HugeTLB 时，两个方向各自按配置选择策略，默认使用
+Huge FFTS，显式设置 `direct` 的方向仍使用 Direct。
+
 对于 Ascend A2 同节点、大量 KV Block 的本地 H2D，保持 `DS_H2D_MEMCPY_POLICY=direct`，并将
 `DS_H2D_PARALLEL_WORKER_NUM` 设置为大于 `1` 可实验性地启用 Direct 描述符并行。该模式保持同步接口语义，
 将描述符聚合后交给每 Device 的有界线程池并行执行。相关调优变量如下：
@@ -519,8 +523,7 @@ vllm serve $MODEL_PATH \
 只有估算出的 ACL Batch 任务数不少于 Worker 数时才会进入并行路径，任务会按累计字节数尽量均衡切分；否则回退为串行
 Direct。该能力默认不启用。需要回滚时将 `DS_H2D_PARALLEL_WORKER_NUM` 恢复为 `1`。
 
-FFTS/Huge FFTS 也支持实验性的对象级并行。保持 `DS_H2D_MEMCPY_POLICY=ffts`；启用 HugeTLB 时仍由现有逻辑自动
-切换为 Huge FFTS，再通过以下变量开启多个独立 FFTS pipeline：
+启用 HugeTLB 且设置 `DS_H2D_MEMCPY_POLICY=ffts` 时，可通过以下变量调整 H2D 的对象级并行度。
 
 | 环境变量                              | 默认值   | 说明                                           |
 | ------------------------------------- | -------- | ---------------------------------------------- |
@@ -548,7 +551,7 @@ FFTS/Huge FFTS 也支持实验性的对象级并行。保持 `DS_H2D_MEMCPY_POLI
 | `DS_D2H_PARALLEL_MIN_BYTES` | 25165824 | 请求小于该字节数时回退串行 Direct |
 | `DS_D2H_PARALLEL_MAX_INFLIGHT_BATCH_NUM` | `worker_num + 1` | Worker 与 caller-runs 的 ACL 并发上限 |
 
-FFTS/Huge FFTS 保持 `DS_D2H_MEMCPY_POLICY=ffts`，通过下列变量启用对象级并行：
+启用 HugeTLB 且设置 `DS_D2H_MEMCPY_POLICY=ffts` 时，可通过以下变量调整 D2H 的对象级并行度。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -557,8 +560,10 @@ FFTS/Huge FFTS 保持 `DS_D2H_MEMCPY_POLICY=ffts`，通过下列变量启用对�
 
 D2H FFTS 仅按完整对象分片，不拆分同一对象的 Blob。并发分片独占正在使用的 stream、notify、FFTS context 和
 staging buffer；调用结束且 stream 同步成功后，dispatcher/context、两条 stream 和四个 notify 作为一个控制资源
-bundle 返回每 Device 缓存，staging buffer 按容量独立复用。Huge FFTS 直接写入
-目标 HugeTLB Buffer，不提交 callback 或 H2H future。总 device staging 预算超过 `DS_DEVICE_ACL_SIZE` 时自动使用
+bundle 返回每 Device 缓存，staging buffer 按容量独立复用。仅当 H2D 和 D2H 都使用 Huge FFTS 时，
+D2H 才直接写入目标 HugeTLB Buffer，跳过设备回调和 H2H 拷贝。启用大页且配置
+`DS_H2D_MEMCPY_POLICY=direct`、`DS_D2H_MEMCPY_POLICY=ffts` 时，D2H 仍使用 Host 中转缓冲区，
+等待设备回调通知后再执行 H2H 拷贝。总 device staging 预算超过 `DS_DEVICE_ACL_SIZE` 时自动使用
 串行 FFTS。Direct 并行回滚时将
 `DS_D2H_PARALLEL_WORKER_NUM=1`；FFTS 并行回滚时将 `DS_D2H_FFTS_PARALLEL_WORKER_NUM=1`。运行时应分别通过
 `TOTAL_D2H_PARALLEL_MEMCPY` 和 `TOTAL_D2H_PARALLEL_FFTS_MEMCPY` 确认并行路径实际执行。
@@ -576,17 +581,16 @@ Host Buffer，也不包含最终存放 KV Cache 的 NPU Buffer。两个变量的
 | 资源 | 串行 FFTS | 并行 FFTS | 说明 |
 | --- | --- | --- | --- |
 | Device 显存池 | `2 * max(S[j])` | `2 * sum(M[i]), i=0..k-1` | 每条 pipeline 有两份 Device staging buffer；并行预算上界为 `2 * k * max(S[j])` |
-| Host 锁页内存池 | `sum(S[j])` | `sum(S[j])` | 普通 FFTS 为每个完整对象分配一份 Host staging buffer；分片不会重复对象数据 |
+| Host 锁页内存池 | `sum(S[j])` | `sum(S[j])` | 仅在一个方向使用 Direct、另一个方向使用 Huge FFTS 时，FFTS 方向需要 Host 中转 |
 
 例如 4 个并行分片的最大对象分别为 8 MiB、7 MiB、6 MiB 和 5 MiB，则需要的 Device staging 显存为
-`2 * (8 + 7 + 6 + 5) = 52 MiB`。如果一次请求的所有对象合计为 80 MiB，普通 FFTS 还需要约 80 MiB 的
+`2 * (8 + 7 + 6 + 5) = 52 MiB`。如果一次请求的所有对象合计为 80 MiB，需要 Host 中转的 FFTS 还需要约 80 MiB 的
 Host 锁页内存。配置时还需为内存池中的其他并发方向、分配对齐和碎片预留余量；H2D 与 D2H 同时执行时，两边的
 staging 占用需要相加。
 
 并行执行前会按实际分片计算 Device staging 预算。预算大于 `DS_DEVICE_ACL_SIZE` 时自动使用串行 FFTS；
-串行路径仍至少需要 `2 * max(S[j])` 的 Device staging 显存。普通 FFTS 的 Host staging 分配失败时，
-D2H 返回 OOM，H2D 会回退 Direct。只有 H2D、D2H 都进入 Huge FFTS 时，才会直接复用调用方的 HugeTLB
-Host Buffer，此时不分配内部 Host staging 池，`DS_HOST_ACL_SIZE` 可为 `0`。
+串行路径仍至少需要 `2 * max(S[j])` 的 Device staging 显存。FFTS 返回内存不足时，该方向回退至 Direct。
+当 H2D 和 D2H 都使用 Huge FFTS 时，拷贝直接复用调用方的 HugeTLB Host Buffer，无需分配内部 Host staging 池。
 
 ## 功能验证
 

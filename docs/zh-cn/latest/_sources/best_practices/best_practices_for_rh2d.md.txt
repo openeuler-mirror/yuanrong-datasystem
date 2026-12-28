@@ -2,7 +2,7 @@
 
 远端主机到设备数据传输（Remote Host to Device，RH2D）是一种基于昇腾（Ascend）NPU（Neural Processing Unit）的，支持从远端节点主机侧共享内存到设备侧 HBM 内存的跨节点数据传输机制。通过 NPU 驱动及 CANN 工具包的支持，RH2D 提供了一个高效的数据传输通道，支持异构计算单元间的高效协同，支持大规模的并行计算、AI 训练等高性能计算任务。
 
-`HeteroClient` 的 `ROCE` 模式下，`MSetD2H` 写入本机绑定 Worker、`MGetH2D` 读取该 Worker 的驻留数据时，均优先使用已建立的共享内存通道和本地设备拷贝（默认 FFTS）。其他 Worker 或没有可用共享内存通道时走 HiXL WRITE/READ。混合批内本地拷贝与远端传输可并发，每个写组在拷贝成功后才发布。读写接口及其异步版本均支持 `PREFERRED_META_OWNER` 按 key 分散请求；默认放置策略不变。
+`HeteroClient` 的 `ROCE` 模式下，`MSetD2H` 写入本机绑定 Worker、`MGetH2D` 读取该 Worker 的驻留数据时，均优先使用已建立的共享内存通道和本地设备拷贝（普通页使用 Direct，HugeTLB 默认使用 Huge FFTS）。其他 Worker 或没有可用共享内存通道时走 HiXL WRITE/READ。混合批内本地拷贝与远端传输可并发，每个写组在拷贝成功后才发布。读写接口及其异步版本均支持 `PREFERRED_META_OWNER` 按 key 分散请求；默认放置策略不变。
 
 ## 链路选择与约束
 
@@ -27,7 +27,7 @@ ROCE Worker 启动时查询默认租户 arena 的地址和长度，一次注册�
 3. Client 进程仅使用一个 NPU device id。Worker 可配置多个 device id，每个 device 初始化一个 HIXL engine。
 4. HCCS 场景要求构建产物包含 HIXL 支持，且使用的 `cann_hixl` 需支持 `comm_resource_config.listen_port`。构建时未发现 HIXL 头文件、`libcann_hixl.so` 或 `libmetadef.so`，将无法使用 `HCCS` 链路。
 5. 三种 Ascend 模式的同步和异步设备写均按配置的 `data_placement_policy` 分流。默认策略写绑定 Worker；选择 `PREFERRED_META_OWNER` 可让数据与元数据优先同址，使后续读取少一次 Worker 间回源。Client 的 HIXL 本端 IP 默认取绑定 Worker 的 IP；绑定本机 Worker、读取异机副本时无需另配。若 Client **直接绑定异机 Worker**，请在创建 Client 前设置 `DS_HIXL_D2RH_LOCAL_IP` 为 Worker 可达的 **Client 本机 IPv4 地址**。此变量不决定对象放在哪个 Worker；跨机通信不能使用回环或通配地址。
-6. `HccsBufferPool`：在 Worker 上设置 `--ascend_hccs_buffer_pool`（如 `4:8`），Client 自动获取。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾默认 FFTS），无需预注册。未建立通道时，即使同机也走 HiXL；走 HiXL 的写源和读目的显存均需预注册。
+6. `HccsBufferPool`：在 Worker 上设置 `--ascend_hccs_buffer_pool`（如 `4:8`），Client 自动获取。只有 Client 与本机绑定 Worker 已建立共享内存通道时，两者之间的 H2D/D2H 才走本地拷贝（昇腾普通页使用 Direct，HugeTLB 默认使用 Huge FFTS），无需预注册。未建立通道时，即使同机也走 HiXL；走 HiXL 的写源和读目的显存均需预注册。
 7. `HccsFabricMem`：Worker 自动关闭传统共享内存路径。原始 `shared_memory_size_mb` 必须是设备数 × `1024` MiB 的正整数倍。两卡时可配 `2048` 或 `4096`，不可配 `3072`。默认每块 arena 只注册到分配它的 engine，也可配置为注册到所有 engine。需要含 ADXL 分配、释放接口和 `libllm_datadist.so` 的配套构建；Client 无需预注册显存。
 8. 需要 HIXL 搬运的对象（FabricMem 全部对象、BufferPool 不走共享内存的对象）按目标 **engine endpoint** 合批，各调用一次 `TransferSync`。一次读可同时包含同机与跨机数据。`DS_HIXL_TRANSFER_THREAD_NUM` 控制 HIXL 并发线程数（默认 16，范围 1–64）。写入确认后才发布；设备完成状态不确定时停止请求、保留内存并重启 SDK，不能直接重写。
 9. 两种 HIXL 模式都要求 Worker 配置非空、无重复的 NPU 设备列表。设备或插件不可用时 Worker 不会报告就绪。

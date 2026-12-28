@@ -1284,6 +1284,9 @@ A2 双机参数</label><div class="sd-tab-content docutils">
 </tbody>
 </table>
 </div>
+<p>Ascend 本地 H2D 和 D2H 根据本次请求使用的 Worker 共享内存选择拷贝策略。关闭 HugeTLB 时，两个方向均使用
+Direct，即使显式设置了 <code class="docutils literal notranslate"><span class="pre">ffts</span></code> 或 <code class="docutils literal notranslate"><span class="pre">huge_ffts</span></code>。开启 HugeTLB 时，两个方向各自按配置选择策略，默认使用
+Huge FFTS，显式设置 <code class="docutils literal notranslate"><span class="pre">direct</span></code> 的方向仍使用 Direct。</p>
 <p>对于 Ascend A2 同节点、大量 KV Block 的本地 H2D，保持 <code class="docutils literal notranslate"><span class="pre">DS_H2D_MEMCPY_POLICY=direct</span></code>，并将
 <code class="docutils literal notranslate"><span class="pre">DS_H2D_PARALLEL_WORKER_NUM</span></code> 设置为大于 <code class="docutils literal notranslate"><span class="pre">1</span></code> 可实验性地启用 Direct 描述符并行。该模式保持同步接口语义，
 将描述符聚合后交给每 Device 的有界线程池并行执行。相关调优变量如下：</p>
@@ -1321,8 +1324,7 @@ A2 双机参数</label><div class="sd-tab-content docutils">
 </div>
 <p>只有估算出的 ACL Batch 任务数不少于 Worker 数时才会进入并行路径，任务会按累计字节数尽量均衡切分；否则回退为串行
 Direct。该能力默认不启用。需要回滚时将 <code class="docutils literal notranslate"><span class="pre">DS_H2D_PARALLEL_WORKER_NUM</span></code> 恢复为 <code class="docutils literal notranslate"><span class="pre">1</span></code>。</p>
-<p>FFTS/Huge FFTS 也支持实验性的对象级并行。保持 <code class="docutils literal notranslate"><span class="pre">DS_H2D_MEMCPY_POLICY=ffts</span></code>；启用 HugeTLB 时仍由现有逻辑自动
-切换为 Huge FFTS，再通过以下变量开启多个独立 FFTS pipeline：</p>
+<p>启用 HugeTLB 且设置 <code class="docutils literal notranslate"><span class="pre">DS_H2D_MEMCPY_POLICY=ffts</span></code> 时，可通过以下变量调整 H2D 的对象级并行度。</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1387,7 +1389,7 @@ Direct。该能力默认不启用。需要回滚时将 <code class="docutils lit
 </tbody>
 </table>
 </div>
-<p>FFTS/Huge FFTS 保持 <code class="docutils literal notranslate"><span class="pre">DS_D2H_MEMCPY_POLICY=ffts</span></code>，通过下列变量启用对象级并行：</p>
+<p>启用 HugeTLB 且设置 <code class="docutils literal notranslate"><span class="pre">DS_D2H_MEMCPY_POLICY=ffts</span></code> 时，可通过以下变量调整 D2H 的对象级并行度。</p>
 <div class="table-wrapper colwidths-auto docutils container">
 <table class="docutils align-default">
 <thead>
@@ -1410,8 +1412,10 @@ Direct。该能力默认不启用。需要回滚时将 <code class="docutils lit
 </div>
 <p>D2H FFTS 仅按完整对象分片，不拆分同一对象的 Blob。并发分片独占正在使用的 stream、notify、FFTS context 和
 staging buffer；调用结束且 stream 同步成功后，dispatcher/context、两条 stream 和四个 notify 作为一个控制资源
-bundle 返回每 Device 缓存，staging buffer 按容量独立复用。Huge FFTS 直接写入
-目标 HugeTLB Buffer，不提交 callback 或 H2H future。总 device staging 预算超过 <code class="docutils literal notranslate"><span class="pre">DS_DEVICE_ACL_SIZE</span></code> 时自动使用
+bundle 返回每 Device 缓存，staging buffer 按容量独立复用。仅当 H2D 和 D2H 都使用 Huge FFTS 时，
+D2H 才直接写入目标 HugeTLB Buffer，跳过设备回调和 H2H 拷贝。启用大页且配置
+<code class="docutils literal notranslate"><span class="pre">DS_H2D_MEMCPY_POLICY=direct</span></code>、<code class="docutils literal notranslate"><span class="pre">DS_D2H_MEMCPY_POLICY=ffts</span></code> 时，D2H 仍使用 Host 中转缓冲区，
+等待设备回调通知后再执行 H2H 拷贝。总 device staging 预算超过 <code class="docutils literal notranslate"><span class="pre">DS_DEVICE_ACL_SIZE</span></code> 时自动使用
 串行 FFTS。Direct 并行回滚时将
 <code class="docutils literal notranslate"><span class="pre">DS_D2H_PARALLEL_WORKER_NUM=1</span></code>；FFTS 并行回滚时将 <code class="docutils literal notranslate"><span class="pre">DS_D2H_FFTS_PARALLEL_WORKER_NUM=1</span></code>。运行时应分别通过
 <code class="docutils literal notranslate"><span class="pre">TOTAL_D2H_PARALLEL_MEMCPY</span></code> 和 <code class="docutils literal notranslate"><span class="pre">TOTAL_D2H_PARALLEL_FFTS_MEMCPY</span></code> 确认并行路径实际执行。</p>
@@ -1442,19 +1446,18 @@ Host Buffer，也不包含最终存放 KV Cache 的 NPU Buffer。两个变量的
 <tr class="row-odd"><td><p>Host 锁页内存池</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">sum(S[j])</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">sum(S[j])</span></code></p></td>
-<td><p>普通 FFTS 为每个完整对象分配一份 Host staging buffer；分片不会重复对象数据</p></td>
+<td><p>仅在一个方向使用 Direct、另一个方向使用 Huge FFTS 时，FFTS 方向需要 Host 中转</p></td>
 </tr>
 </tbody>
 </table>
 </div>
 <p>例如 4 个并行分片的最大对象分别为 8 MiB、7 MiB、6 MiB 和 5 MiB，则需要的 Device staging 显存为
-<code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">*</span> <span class="pre">(8</span> <span class="pre">+</span> <span class="pre">7</span> <span class="pre">+</span> <span class="pre">6</span> <span class="pre">+</span> <span class="pre">5)</span> <span class="pre">=</span> <span class="pre">52</span> <span class="pre">MiB</span></code>。如果一次请求的所有对象合计为 80 MiB，普通 FFTS 还需要约 80 MiB 的
+<code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">*</span> <span class="pre">(8</span> <span class="pre">+</span> <span class="pre">7</span> <span class="pre">+</span> <span class="pre">6</span> <span class="pre">+</span> <span class="pre">5)</span> <span class="pre">=</span> <span class="pre">52</span> <span class="pre">MiB</span></code>。如果一次请求的所有对象合计为 80 MiB，需要 Host 中转的 FFTS 还需要约 80 MiB 的
 Host 锁页内存。配置时还需为内存池中的其他并发方向、分配对齐和碎片预留余量；H2D 与 D2H 同时执行时，两边的
 staging 占用需要相加。</p>
 <p>并行执行前会按实际分片计算 Device staging 预算。预算大于 <code class="docutils literal notranslate"><span class="pre">DS_DEVICE_ACL_SIZE</span></code> 时自动使用串行 FFTS；
-串行路径仍至少需要 <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">*</span> <span class="pre">max(S[j])</span></code> 的 Device staging 显存。普通 FFTS 的 Host staging 分配失败时，
-D2H 返回 OOM，H2D 会回退 Direct。只有 H2D、D2H 都进入 Huge FFTS 时，才会直接复用调用方的 HugeTLB
-Host Buffer，此时不分配内部 Host staging 池，<code class="docutils literal notranslate"><span class="pre">DS_HOST_ACL_SIZE</span></code> 可为 <code class="docutils literal notranslate"><span class="pre">0</span></code>。</p>
+串行路径仍至少需要 <code class="docutils literal notranslate"><span class="pre">2</span> <span class="pre">*</span> <span class="pre">max(S[j])</span></code> 的 Device staging 显存。FFTS 返回内存不足时，该方向回退至 Direct。
+当 H2D 和 D2H 都使用 Huge FFTS 时，拷贝直接复用调用方的 HugeTLB Host Buffer，无需分配内部 Host staging 池。</p>
 </section>
 </section>
 <section id="id10">
