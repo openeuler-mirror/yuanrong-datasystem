@@ -101,11 +101,40 @@ html_logo = "./images/logo-small.png"
 html_favicon = "./images/favicon.png"
 html_theme = "furo"
 
+# Keep existing bookmarks working after moving the model guides.
+_model_docs = "best_practices/model_deployment"
+_redirects = {
+    f"deployment/examples/{name}": f"{_model_docs}/{name}"
+    for name in (
+        "index",
+        "dsv4flash-yr-A2-single-deployment-guide",
+        "dsv4flash-yr-maxep-guide-v0.10",
+        "deploy-glm5.1-on-a3-using-pd",
+    )
+}
+for _prefix in ("deployment/examples", _model_docs):
+    _redirects[f"{_prefix}/glm5-dualnode-hybrid-guide"] = f"{_model_docs}/glm-5.2-mixed"
+    _redirects[f"{_prefix}/glm5-maxep-guide-v0.10"] = f"{_model_docs}/glm-5.2-pd"
+_redirects["best_practices/best_practices_for_kvcache"] = f"{_model_docs}/glm-5.2-mixed"
+_redirects["best_practices/best_practices_for_rh2d"] = f"{_model_docs}/index"
+html_context = {"doc_redirects": _redirects}
+html_additional_pages = dict.fromkeys(_redirects, "redirect.html")
+
 html_static_path = ["../_static"]
 html_css_files = [
     "custom.css",
 ]
 html_js_files = ["custom.js"]
+
+
+def _model_guide_styles(app, pagename, templatename, context, doctree):
+    if pagename.startswith(f"{_model_docs}/") or pagename == "best_practices/index":
+        app.add_css_file("model-guides.css")
+
+
+def setup(app):
+    app.connect("html-page-context", _model_guide_styles)
+
 
 html_theme_options = {
     "sidebar_hide_name": False,
