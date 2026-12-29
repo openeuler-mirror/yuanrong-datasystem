@@ -23,10 +23,9 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
-
-#include <bthread/mutex.h>
 
 #include "datasystem/common/util/compatibility_manager.h"
 #include "datasystem/common/shared_memory/shm_unit.h"
@@ -282,10 +281,7 @@ public:
     }
 
 private:
-    // bthread::Mutex: locked from brpc handler bthreads (heartbeat/shm-ref paths) and from the
-    // client-health thread; a std::mutex would park the worker pthread in futex and let
-    // concurrent handler waits exhaust the brpc worker pool.
-    bthread::Mutex mutex_;
+    std::mutex mutex_;
     int32_t socketFd_;
     ClientKey clientId_;
     bool uniqueCount_;
