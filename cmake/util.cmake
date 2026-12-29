@@ -472,7 +472,7 @@ function(ADD_THIRDPARTY_LIB LIB_NAME)
 
     # make -j && make install
     set(_ds_configure_make "${CMAKE_MAKE_PROGRAM}")
-    if (DS_BUILD_STATIC_SDK)
+    if (DS_BUILD_STATIC_SDK OR CMAKE_GENERATOR MATCHES "Ninja")
       unset(_ds_configure_make)
       find_program(_ds_configure_make NAMES gmake make REQUIRED)
     endif()
@@ -765,9 +765,7 @@ function(PACKAGE_DATASYSTEM_WHEEL PACKAGE_NAME)
   set(SDK_LIB ${CMAKE_INSTALL_PREFIX}/datasystem/sdk/cpp/lib)
   set(PYTHON_SDK ${CMAKE_SOURCE_DIR}/python)
   set(PYTHON_LIBPATH ${CMAKE_BINARY_DIR}/python_lib)
-
-  FILE(GLOB_RECURSE THIRDPARTY_LIBS_PATH "${PYTHON_LIBPATH}/*.so*")
-  LIST(FILTER THIRDPARTY_LIBS_PATH EXCLUDE REGEX ".*sym.*")
+  install(CODE "file(REMOVE_RECURSE \"${PYTHON_LIBPATH}\")")
 
   foreach(_PATTERN ${ARG_THIRDPATRY_LIBS_PATTERN})
     file(GLOB_RECURSE THIRDPARTY_LIB_LIST ${_PATTERN})
@@ -784,7 +782,9 @@ function(PACKAGE_DATASYSTEM_WHEEL PACKAGE_NAME)
   foreach(_TARGET ${ARG_DEPEND_TARGETS})
     set(${_TARGET}_INSTALL_LIBPATH ${PYTHON_LIBPATH})
     install_datasystem_target(${_TARGET})
-    list(APPEND NEED_STRIP_LIBS ${PYTHON_LIBPATH}/$<TARGET_FILE_NAME:${_TARGET}>)
+    if (NOT _TARGET MATCHES "_plugin$")
+      list(APPEND NEED_STRIP_LIBS ${PYTHON_LIBPATH}/$<TARGET_FILE_NAME:${_TARGET}>)
+    endif()
   endforeach()
 
   foreach(_TARGET ${ARG_WHEEL_LIB_TARGETS})
@@ -861,60 +861,8 @@ function(PACKAGE_DATASYSTEM_WHEEL PACKAGE_NAME)
 
   find_package(Python3 COMPONENTS Interpreter Development)
   set(CONFIG_PACKAGE_SCRIPT ${CMAKE_BINARY_DIR}/PackageDatasystem.cmake)
-  # Generate PackagePythonSDK.cmake to run setup.py
   configure_file(${CMAKE_SOURCE_DIR}/cmake/scripts/PackageDatasystem.cmake.in
                   ${CONFIG_PACKAGE_SCRIPT} @ONLY)
-  install(SCRIPT ${CONFIG_PACKAGE_SCRIPT})
-endfunction()
-
-function(PACKAGE_PYTHON PACKAGE_NAME)
-  set(options)
-  set(one_value_args PYTHON_SRC_DIR CMAKE_INSTALL_PATH)
-  set(multi_value_args DEPEND_TARGETS THIRDPATRY_LIBS_PATTERN)
-  cmake_parse_arguments(ARG "${options}" "${one_value_args}" "${multi_value_args}" ${ARGN})
-
-  # Store all temporary package files, will be deleted after package finish.
-  set(PYTHON_PACKAGE_PATH ${CMAKE_BINARY_DIR}/python_api)
-  install(CODE "file(REMOVE_RECURSE \"${PYTHON_PACKAGE_PATH}\")")
-  # Store python source files and libraries.
-  set(PYTHON_PACKAGE_LIBPATH ${PYTHON_PACKAGE_PATH}/${PACKAGE_NAME})
-  # Store installed libraries, also store sym files if ENABLE_STRIP.
-  set(PYTHON_LIBPATH ${CMAKE_BINARY_DIR}/python_lib)
-
-  FILE(GLOB_RECURSE THIRDPARTY_LIBS_PATH "${PYTHON_LIBPATH}/*.so*")
-  LIST(FILTER THIRDPARTY_LIBS_PATH EXCLUDE REGEX ".*sym.*")
-
-  foreach(_PATTERN ${ARG_THIRDPATRY_LIBS_PATTERN})
-    file(GLOB_RECURSE THIRDPARTY_LIB_LIST ${_PATTERN})
-    foreach(_THIRDPARTY_LIB ${THIRDPARTY_LIB_LIST})
-      install(FILES ${_THIRDPARTY_LIB} DESTINATION ${PYTHON_LIBPATH})
-      if (NOT IS_SYMLINK ${_THIRDPARTY_LIB})
-        get_filename_component(_LIB_NAME ${_THIRDPARTY_LIB} NAME)
-        list(APPEND NEED_STRIP_LIBS ${PYTHON_LIBPATH}/${_LIB_NAME})
-      endif()
-    endforeach()
-  endforeach()
-
-  # Install datasystem target we need.
-  foreach(_TARGET ${ARG_DEPEND_TARGETS})
-    set(${_TARGET}_INSTALL_LIBPATH ${PYTHON_LIBPATH})
-    install_datasystem_target(${_TARGET})
-    list(APPEND NEED_STRIP_LIBS ${PYTHON_LIBPATH}/$<TARGET_FILE_NAME:${_TARGET}>)
-  endforeach()
-
-  # Strip libraries in PYTON_LIBPATH
-  list(TRANSFORM ARG_NEED_STRIP_LIBS PREPEND "${PYTHON_LIBPATH}/")
-  strip_libs_in_install_stage(NEED_STRIP_LIBS PYTHON_LIBPATH)
-
-  # Copy python source files to package lib path
-  install_datasystem_python_sources(${ARG_PYTHON_SRC_DIR} ${PYTHON_PACKAGE_PATH})
-  # Copy VERSION and LICENSE to package lib path
-  install(FILES ${CMAKE_SOURCE_DIR}/VERSION ${CMAKE_SOURCE_DIR}/LICENSE
-          DESTINATION ${PYTHON_PACKAGE_LIBPATH})
-  set(CONFIG_PACKAGE_SCRIPT ${CMAKE_BINARY_DIR}/PackagePythonSDK.cmake)
-  # Generate PackagePythonSDK.cmake to run setup.py
-  configure_file(${CMAKE_SOURCE_DIR}/cmake/scripts/PackagePython.cmake.in
-          ${CONFIG_PACKAGE_SCRIPT} @ONLY)
   install(SCRIPT ${CONFIG_PACKAGE_SCRIPT})
 endfunction()
 

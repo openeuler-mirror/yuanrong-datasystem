@@ -16,258 +16,409 @@
 
 #include "datasystem/common/rdma/urma_dlopen_util.h"
 
-// ============================================================================
-// Real URMA path: liburma is linked at compile time via -lurma (no dlopen).
-// Each ds_urma_* shim directly forwards to the real URMA symbol.
-// ============================================================================
 #ifndef USE_URMA_MOCK
 
+#include <dlfcn.h>
+#include <atomic>
+#include <initializer_list>
+#include <string>
+#include <type_traits>
+
 #include "datasystem/common/log/log.h"
+#include "datasystem/common/util/dlutils.h"
+
+namespace {
+void *OpenLibrary(std::initializer_list<const char *> candidates, int flags = RTLD_NOW | RTLD_LOCAL)
+{
+    std::string errors;
+    for (const char *name : candidates) {
+        if (void *handle = dlopen(name, flags)) {
+            return handle;
+        }
+        errors += std::string(name) + ": " + datasystem::GetDlErrorMsg() + " ";
+    }
+    LOG(WARNING) << "Cannot load host UMDK library: " << errors;
+    return nullptr;
+}
+
+void *OpenUrma()
+{
+    auto *handle = OpenLibrary({ "liburma.so.0", "liburma.so" });
+    // Some UMDK versions use ub_str_to_* without declaring libtpsa in DT_NEEDED.
+    if (!handle && OpenLibrary({ "libtpsa.so.0", "libtpsa.so" }, RTLD_NOW | RTLD_GLOBAL)) {
+        handle = OpenLibrary({ "liburma.so.0", "liburma.so" });
+    }
+    return handle;
+}
+
+struct UrmaApi {
+    void *core = OpenUrma();
+    bool valid = true;
+#ifdef BONDP_HAS_DATAPATH_QUERY
+    void *bond = core ? OpenLibrary({ "liburma_ubagg.so.0", "liburma_ubagg.so",
+                                     "/usr/lib64/urma/liburma_ubagg.so.0", "/usr/lib64/urma/liburma_ubagg.so" })
+                      : nullptr;
+#endif
+
+    template <typename Fn>
+    Fn Resolve(void *handle, const char *name)
+    {
+        if (!valid) {
+            return nullptr;
+        }
+        if (!handle) {
+            LOG(ERROR) << "Cannot load host " << (core ? "liburma_ubagg" : "liburma") << " for " << name;
+            valid = false;
+            return nullptr;
+        }
+        auto fn = datasystem::DlsymWithCast<Fn>(handle, name);
+        valid = fn != nullptr;
+        return fn;
+    }
+
+#define URMA_SYMBOL(handle, name) decltype(&(name)) name##Fn = Resolve<decltype(name##Fn)>((handle), #name)
+    URMA_SYMBOL(core, urma_init);
+    URMA_SYMBOL(core, urma_uninit);
+    URMA_SYMBOL(core, urma_register_log_func);
+    URMA_SYMBOL(core, urma_unregister_log_func);
+    URMA_SYMBOL(core, urma_get_device_list);
+    URMA_SYMBOL(core, urma_get_device_by_name);
+    URMA_SYMBOL(core, urma_query_device);
+    URMA_SYMBOL(core, urma_get_eid_list);
+    URMA_SYMBOL(core, urma_free_eid_list);
+    URMA_SYMBOL(core, urma_create_context);
+    URMA_SYMBOL(core, urma_delete_context);
+    URMA_SYMBOL(core, urma_set_context_opt);
+    URMA_SYMBOL(core, urma_user_ctl);
+    URMA_SYMBOL(core, urma_create_jfce);
+    URMA_SYMBOL(core, urma_delete_jfce);
+    URMA_SYMBOL(core, urma_create_jfc);
+    URMA_SYMBOL(core, urma_delete_jfc);
+    URMA_SYMBOL(core, urma_rearm_jfc);
+    URMA_SYMBOL(core, urma_create_jfr);
+    URMA_SYMBOL(core, urma_delete_jfr);
+    URMA_SYMBOL(core, urma_create_jetty);
+    URMA_SYMBOL(core, urma_delete_jetty);
+    URMA_SYMBOL(core, urma_modify_jetty);
+    URMA_SYMBOL(core, urma_register_seg);
+    URMA_SYMBOL(core, urma_wait_jfc);
+    URMA_SYMBOL(core, urma_poll_jfc);
+    URMA_SYMBOL(core, urma_ack_jfc);
+    URMA_SYMBOL(core, urma_import_jetty);
+    URMA_SYMBOL(core, urma_unimport_jetty);
+    URMA_SYMBOL(core, urma_get_rjetty);
+    URMA_SYMBOL(core, urma_put_rjetty);
+    URMA_SYMBOL(core, urma_post_jetty_send_wr);
+    URMA_SYMBOL(core, urma_import_seg);
+    URMA_SYMBOL(core, urma_get_seg_ctx);
+    URMA_SYMBOL(core, urma_put_seg_ctx);
+    URMA_SYMBOL(core, urma_unregister_seg);
+    URMA_SYMBOL(core, urma_unimport_seg);
+    URMA_SYMBOL(core, urma_get_async_event);
+    URMA_SYMBOL(core, urma_ack_async_event);
+    URMA_SYMBOL(core, urma_start_perf);
+    URMA_SYMBOL(core, urma_stop_perf);
+    URMA_SYMBOL(core, urma_get_perf_info);
+#ifdef BONDP_HAS_DATAPATH_QUERY
+    URMA_SYMBOL(bond, bondp_get_cr_local_port_id);
+#endif
+#ifdef BUILD_PIPLN_H2D
+    URMA_SYMBOL(core, urma_post_jfs_wr);
+    URMA_SYMBOL(core, urma_post_jfr_wr);
+    URMA_SYMBOL(core, urma_post_jetty_recv_wr);
+#endif
+#undef URMA_SYMBOL
+};
+
+std::atomic<const UrmaApi *> g_api{ nullptr };
+
+template <auto Member, typename... Args>
+auto Invoke(Args... args)
+{
+    const auto *api = g_api.load(std::memory_order_acquire);
+    if (api) {
+        return (api->*Member)(args...);
+    }
+    using Result = decltype((api->*Member)(args...));
+    if constexpr (std::is_same_v<Result, urma_status_t> || std::is_same_v<Result, int>) {
+        return static_cast<Result>(-1);
+    } else if constexpr (!std::is_void_v<Result>) {
+        return Result{};
+    }
+}
+}  // namespace
 
 namespace datasystem {
 namespace urma_dlopen {
 
 bool Init()
 {
-    // Symbols are resolved at link time; nothing to load at runtime.
-    return true;
+    // Publish only a complete table. Keep handles alive for late completions and resource destructors.
+    static const UrmaApi api;
+    if (api.valid) {
+        g_api.store(&api, std::memory_order_release);
+    }
+    return api.valid;
 }
 
 bool IsAvailable()
 {
-    return true;
+    return g_api.load(std::memory_order_acquire) != nullptr;
 }
 
 void Cleanup()
 {
-    // No dlopen handles to close; liburma is linked into the binary.
 }
 
 }  // namespace urma_dlopen
 }  // namespace datasystem
 
-// Direct-call shims: forward each ds_urma_* to the real URMA symbol.
-// The ds_ prefix avoids global symbol conflicts when liburma is linked.
-
 urma_status_t ds_urma_init(const urma_init_attr_t *attr)
 {
-    return urma_init(const_cast<urma_init_attr_t *>(attr));
+    return Invoke<&UrmaApi::urma_initFn>(const_cast<urma_init_attr_t *>(attr));
 }
 
 urma_status_t ds_urma_uninit(void)
 {
-    return urma_uninit();
+    return Invoke<&UrmaApi::urma_uninitFn>();
 }
 
 urma_status_t ds_urma_register_log_func(urma_log_cb_t log_cb)
 {
-    return urma_register_log_func(log_cb);
+    return Invoke<&UrmaApi::urma_register_log_funcFn>(log_cb);
 }
 
 urma_status_t ds_urma_unregister_log_func(void)
 {
-    return urma_unregister_log_func();
+    return Invoke<&UrmaApi::urma_unregister_log_funcFn>();
 }
 
 urma_device_t **ds_urma_get_device_list(int *dev_num)
 {
-    return urma_get_device_list(dev_num);
+    return Invoke<&UrmaApi::urma_get_device_listFn>(dev_num);
 }
 
 urma_device_t *ds_urma_get_device_by_name(char *name)
 {
-    return urma_get_device_by_name(name);
+    return Invoke<&UrmaApi::urma_get_device_by_nameFn>(name);
 }
 
 urma_status_t ds_urma_query_device(urma_device_t *device, urma_device_attr_t *attr)
 {
-    return urma_query_device(device, attr);
+    return Invoke<&UrmaApi::urma_query_deviceFn>(device, attr);
 }
 
 urma_eid_info_t *ds_urma_get_eid_list(urma_device_t *device, uint32_t *eid_count)
 {
-    return urma_get_eid_list(device, eid_count);
+    return Invoke<&UrmaApi::urma_get_eid_listFn>(device, eid_count);
 }
 
 void ds_urma_free_eid_list(urma_eid_info_t *eid_list)
 {
-    urma_free_eid_list(eid_list);
+    Invoke<&UrmaApi::urma_free_eid_listFn>(eid_list);
 }
 
 urma_context_t *ds_urma_create_context(urma_device_t *device, uint32_t eid_index)
 {
-    return urma_create_context(device, eid_index);
+    return Invoke<&UrmaApi::urma_create_contextFn>(device, eid_index);
 }
 
 urma_status_t ds_urma_delete_context(urma_context_t *context)
 {
-    return urma_delete_context(context);
+    return Invoke<&UrmaApi::urma_delete_contextFn>(context);
 }
 
 urma_status_t ds_urma_set_context_opt(urma_context_t *context, urma_opt_name_t opt_name, const void *opt_value,
                                       size_t opt_len)
 {
-    return urma_set_context_opt(context, opt_name, opt_value, opt_len);
+    return Invoke<&UrmaApi::urma_set_context_optFn>(context, opt_name, opt_value, opt_len);
 }
 
 urma_status_t ds_urma_user_ctl(urma_context_t *ctx, urma_user_ctl_in_t *in, urma_user_ctl_out_t *out)
 {
-    return urma_user_ctl(ctx, in, out);
+    return Invoke<&UrmaApi::urma_user_ctlFn>(ctx, in, out);
 }
 
 urma_jfce_t *ds_urma_create_jfce(urma_context_t *context)
 {
-    return urma_create_jfce(context);
+    return Invoke<&UrmaApi::urma_create_jfceFn>(context);
 }
 
 urma_status_t ds_urma_delete_jfce(urma_jfce_t *jfce)
 {
-    return urma_delete_jfce(jfce);
+    return Invoke<&UrmaApi::urma_delete_jfceFn>(jfce);
 }
 
 urma_jfc_t *ds_urma_create_jfc(urma_context_t *context, const urma_jfc_cfg_t *config)
 {
-    return urma_create_jfc(context, const_cast<urma_jfc_cfg_t *>(config));
+    return Invoke<&UrmaApi::urma_create_jfcFn>(context, const_cast<urma_jfc_cfg_t *>(config));
 }
 
 urma_status_t ds_urma_delete_jfc(urma_jfc_t *jfc)
 {
-    return urma_delete_jfc(jfc);
+    return Invoke<&UrmaApi::urma_delete_jfcFn>(jfc);
 }
 
 urma_status_t ds_urma_rearm_jfc(urma_jfc_t *jfc, bool enable_events)
 {
-    return urma_rearm_jfc(jfc, enable_events);
+    return Invoke<&UrmaApi::urma_rearm_jfcFn>(jfc, enable_events);
 }
 
 urma_jfr_t *ds_urma_create_jfr(urma_context_t *context, const urma_jfr_cfg_t *config)
 {
-    return urma_create_jfr(context, const_cast<urma_jfr_cfg_t *>(config));
+    return Invoke<&UrmaApi::urma_create_jfrFn>(context, const_cast<urma_jfr_cfg_t *>(config));
 }
 
 urma_status_t ds_urma_delete_jfr(urma_jfr_t *jfr)
 {
-    return urma_delete_jfr(jfr);
+    return Invoke<&UrmaApi::urma_delete_jfrFn>(jfr);
 }
 
 urma_jetty_t *ds_urma_create_jetty(urma_context_t *context, urma_jetty_cfg_t *config)
 {
-    return urma_create_jetty(context, config);
+    return Invoke<&UrmaApi::urma_create_jettyFn>(context, config);
 }
 
 urma_status_t ds_urma_delete_jetty(urma_jetty_t *jetty)
 {
-    return urma_delete_jetty(jetty);
+    return Invoke<&UrmaApi::urma_delete_jettyFn>(jetty);
 }
 
 urma_status_t ds_urma_modify_jetty(urma_jetty_t *jetty, urma_jetty_attr_t *attr)
 {
-    return urma_modify_jetty(jetty, attr);
+    return Invoke<&UrmaApi::urma_modify_jettyFn>(jetty, attr);
 }
 
 urma_target_seg_t *ds_urma_register_seg(urma_context_t *context, const urma_seg_cfg_t *config)
 {
-    return urma_register_seg(context, const_cast<urma_seg_cfg_t *>(config));
+    return Invoke<&UrmaApi::urma_register_segFn>(context, const_cast<urma_seg_cfg_t *>(config));
 }
 
 int ds_urma_wait_jfc(urma_jfce_t *jfce, int max_events, int timeout_ms, urma_jfc_t **ev_jfc)
 {
-    return urma_wait_jfc(jfce, max_events, timeout_ms, ev_jfc);
+    return Invoke<&UrmaApi::urma_wait_jfcFn>(jfce, max_events, timeout_ms, ev_jfc);
 }
 
 int ds_urma_poll_jfc(urma_jfc_t *jfc, int max_cr, urma_cr_t *complete_records)
 {
-    return urma_poll_jfc(jfc, max_cr, complete_records);
+    return Invoke<&UrmaApi::urma_poll_jfcFn>(jfc, max_cr, complete_records);
 }
 
 #ifdef BONDP_HAS_DATAPATH_QUERY
 bondp_port_id_t ds_bondp_get_cr_local_port_id(const urma_cr_t *cr)
 {
-    return bondp_get_cr_local_port_id(cr);
+    return Invoke<&UrmaApi::bondp_get_cr_local_port_idFn>(cr);
 }
 #endif
 
 void ds_urma_ack_jfc(urma_jfc_t **ev_jfc, uint32_t *ack_cnt, int num)
 {
-    urma_ack_jfc(ev_jfc, ack_cnt, num);
+    Invoke<&UrmaApi::urma_ack_jfcFn>(ev_jfc, ack_cnt, num);
 }
 
 urma_target_jetty_t *ds_urma_import_jetty(urma_context_t *context, urma_rjetty_t *remote_jetty,
                                           urma_token_t *token)
 {
-    return urma_import_jetty(context, remote_jetty, token);
+    return Invoke<&UrmaApi::urma_import_jettyFn>(context, remote_jetty, token);
 }
 
 urma_status_t ds_urma_unimport_jetty(urma_target_jetty_t *tjetty)
 {
-    return urma_unimport_jetty(tjetty);
+    return Invoke<&UrmaApi::urma_unimport_jettyFn>(tjetty);
 }
 
 urma_status_t ds_urma_get_rjetty(urma_jetty_t *jetty, urma_rjetty_t **rjetty, uint32_t *length)
 {
-    return urma_get_rjetty(jetty, rjetty, length);
+    return Invoke<&UrmaApi::urma_get_rjettyFn>(jetty, rjetty, length);
 }
 
 void ds_urma_put_rjetty(urma_rjetty_t *rjetty)
 {
-    urma_put_rjetty(rjetty);
+    Invoke<&UrmaApi::urma_put_rjettyFn>(rjetty);
 }
 
 urma_status_t ds_urma_post_jetty_send_wr(urma_jetty_t *jetty, urma_jfs_wr_t *wr, urma_jfs_wr_t **bad_wr)
 {
-    return urma_post_jetty_send_wr(jetty, wr, bad_wr);
+    return Invoke<&UrmaApi::urma_post_jetty_send_wrFn>(jetty, wr, bad_wr);
 }
 
 urma_target_seg_t *ds_urma_import_seg(urma_context_t *context, urma_seg_t *seg, urma_token_t *token, int flags,
                                       urma_import_seg_flag_t import_flag)
 {
-    return urma_import_seg(context, seg, token, flags, import_flag);
+    return Invoke<&UrmaApi::urma_import_segFn>(context, seg, token, flags, import_flag);
 }
 
 urma_status_t ds_urma_get_seg_ctx(urma_target_seg_t *tseg, urma_seg_t **seg, uint32_t *size)
 {
-    return urma_get_seg_ctx(tseg, seg, size);
+    return Invoke<&UrmaApi::urma_get_seg_ctxFn>(tseg, seg, size);
 }
 
 void ds_urma_put_seg_ctx(urma_seg_t *seg)
 {
-    urma_put_seg_ctx(seg);
+    Invoke<&UrmaApi::urma_put_seg_ctxFn>(seg);
 }
 
 urma_status_t ds_urma_unregister_seg(urma_target_seg_t *seg)
 {
-    return urma_unregister_seg(seg);
+    return Invoke<&UrmaApi::urma_unregister_segFn>(seg);
 }
 
 urma_status_t ds_urma_unimport_seg(urma_target_seg_t *seg)
 {
-    return urma_unimport_seg(seg);
+    return Invoke<&UrmaApi::urma_unimport_segFn>(seg);
 }
 
 urma_status_t ds_urma_get_async_event(urma_context_t *context, urma_async_event_t *event)
 {
-    return urma_get_async_event(context, event);
+    return Invoke<&UrmaApi::urma_get_async_eventFn>(context, event);
 }
 
 void ds_urma_ack_async_event(urma_async_event_t *event)
 {
-    urma_ack_async_event(event);
+    Invoke<&UrmaApi::urma_ack_async_eventFn>(event);
 }
 
 urma_status_t ds_urma_start_perf(void)
 {
-    return urma_start_perf();
+    return Invoke<&UrmaApi::urma_start_perfFn>();
 }
 
 urma_status_t ds_urma_stop_perf(void)
 {
-    return urma_stop_perf();
+    return Invoke<&UrmaApi::urma_stop_perfFn>();
 }
 
 urma_status_t ds_urma_get_perf_info(char *perf_buf, uint32_t *length)
 {
-    return urma_get_perf_info(perf_buf, length);
+    return Invoke<&UrmaApi::urma_get_perf_infoFn>(perf_buf, length);
 }
+
+#ifdef BUILD_PIPLN_H2D
+// MLCacheDirect calls the C API directly. --wrap routes only its unresolved posts through the same table.
+extern "C" {
+#pragma GCC visibility push(hidden)
+urma_status_t __wrap_urma_post_jfs_wr(urma_jfs_t *jfs, urma_jfs_wr_t *wr, urma_jfs_wr_t **bad)
+{
+    return Invoke<&UrmaApi::urma_post_jfs_wrFn>(jfs, wr, bad);
+}
+
+urma_status_t __wrap_urma_post_jfr_wr(urma_jfr_t *jfr, urma_jfr_wr_t *wr, urma_jfr_wr_t **bad)
+{
+    return Invoke<&UrmaApi::urma_post_jfr_wrFn>(jfr, wr, bad);
+}
+
+urma_status_t __wrap_urma_post_jetty_send_wr(urma_jetty_t *jetty, urma_jfs_wr_t *wr, urma_jfs_wr_t **bad)
+{
+    return ds_urma_post_jetty_send_wr(jetty, wr, bad);
+}
+
+urma_status_t __wrap_urma_post_jetty_recv_wr(urma_jetty_t *jetty, urma_jfr_wr_t *wr, urma_jfr_wr_t **bad)
+{
+    return Invoke<&UrmaApi::urma_post_jetty_recv_wrFn>(jetty, wr, bad);
+}
+#pragma GCC visibility pop
+}
+#endif
 
 // ============================================================================
 // Mock URMA path: dev/CI without liburma.so / RDMA hardware.

@@ -315,7 +315,7 @@ Status HeteroClient::IsCompileWithHetero()
 {
 #ifndef BUILD_HETERO
 #ifndef WITH_TESTS
-    return Status(K_RUNTIME_ERROR, "Hetero client is not supported. compile with -X on please!");
+    return Status(K_RUNTIME_ERROR, "Hetero client is not supported. Compile with -X npu or -X gpu.");
 #endif
 #endif
     return Status::OK();

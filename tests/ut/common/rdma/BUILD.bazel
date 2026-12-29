@@ -82,12 +82,14 @@ ds_cc_test(
     deps = [
         "//src/datasystem/common/inject:common_inject",
         "//src/datasystem/common/object_cache:ub_port_health",
+        "//src/datasystem/common/rdma:common_rdma",
         "//src/datasystem/common/rdma:urma_dlopen_util",
     ] + select({
         "//:enable_urma": ["//src/datasystem/common/rdma:urma_manager"],
         "//:enable_urma_mock": [
             "//src/datasystem/common/rdma:urma_manager",
             "//src/datasystem/common/urma_mock:urma_abi_compat",
+            "//tests/support/datasystem/common/urma_mock:urma_mock_backend",
         ],
         "//conditions:default": [],
     }),

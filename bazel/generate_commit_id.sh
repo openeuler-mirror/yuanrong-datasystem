@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generates yr/datasystem/.commit_id for Bazel wheel packaging.
-# Format matches python/setup.py build_depends() and CMake GIT_HASH / COMMIT_ID.
+# Format matches setup.py build_depends() and CMake GIT_HASH / COMMIT_ID.
 set -euo pipefail
 
 version_file="${1:?version file path required}"

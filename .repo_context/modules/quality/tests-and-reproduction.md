@@ -196,7 +196,7 @@ bazel test //tests/ut/device/ascend:hixl_rh2d_smoke_test \
   and no publish or Get at the bound worker when both targets are remote. A second writer binds to a data worker
   and mixes SHM and HiXL in one batch, checking the round trip, NX acknowledgements and original `[3,5]` blob metadata.
 
-- Run the transfer_engine same-node HIXL D2D smoke suite after building with `-X on` in an Ascend/HIXL environment
+- Run the transfer_engine same-node HIXL D2D smoke suite after building with `-X npu` in an Ascend/HIXL environment
   where `build.sh` auto-enabled HIXL:
 
 ```bash

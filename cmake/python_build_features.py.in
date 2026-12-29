@@ -13,6 +13,7 @@
 # limitations under the License.
 
 STREAM_CACHE_ENABLED = @STREAM_CACHE_ENABLED@
+BUILD_INFO_SCHEMA = 1
 
 STREAM_EXPORTS = {
     "StreamClient": ("yr.datasystem.stream_client", "StreamClient"),

@@ -48,11 +48,25 @@ ds_cc_library(
     }),
 )
 
+config_setting(
+    name="real_urma_pipeline",
+    define_values={"enable_urma": "true", "enable_pipeline_h2d": "true"},
+)
+
 # Keep urma_dlopen_util separate due to special copts/linkopts
 ds_cc_library(
     name="urma_dlopen_util",
     srcs=["urma_dlopen_util.cpp"],
     hdrs=["urma_dlopen_util.h"],
+    linkopts=["-ldl"] + select({
+        ":real_urma_pipeline": [
+            "-Wl,--wrap=urma_post_jfs_wr",
+            "-Wl,--wrap=urma_post_jfr_wr",
+            "-Wl,--wrap=urma_post_jetty_send_wr",
+            "-Wl,--wrap=urma_post_jetty_recv_wr",
+        ],
+        "//conditions:default": [],
+    }),
     copts=select({
         "//:enable_urma": ["-DUSE_URMA"],
         "//:enable_urma_mock": ["-DUSE_URMA_MOCK"],
@@ -60,6 +74,7 @@ ds_cc_library(
     }),
     deps=[
         "//src/datasystem/common/log:common_log",
+        "//src/datasystem/common/util:dlutils",
     ] + select({
         "//:enable_urma": ["@local_urma//:urma"],
         "//:enable_urma_mock": ["//src/datasystem/common/urma_mock:urma_abi_compat"],

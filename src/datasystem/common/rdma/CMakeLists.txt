@@ -25,19 +25,8 @@ if (BUILD_WITH_URMA OR BUILD_WITH_URMA_MOCK)
         urma_dlopen_util.cpp
         urma_port_status_provider.cpp
     )
-    # Real URMA: link liburma at compile time (the ds_urma_* shims call
-    # symbols resolved by -lurma directly). The bonding CR query is exported
-    # by liburma_ubagg, so link that library explicitly as well. liburma-udma
-    # remains a transitive runtime dependency and is shipped in the package.
-    # libtpsa provides ub_str_to_* symbols that liburma.so references but does
-    # not declare in its DT_NEEDED, so it must be linked explicitly.
-    # Mock URMA: no real library needed (weak-symbol dispatch, no dlopen).
     if (BUILD_WITH_URMA)
-        list(APPEND URMA_DEPEND_LIBS ${URMA_LIBRARY} ${URMA_UBAGG_LIBRARY})
-        find_library(URMA_TPSA_LIBRARY tpsa PATHS ${URMA_LIB_LOCATION} DOC "URMA tpsa library")
-        if (URMA_TPSA_LIBRARY)
-            list(APPEND URMA_DEPEND_LIBS ${URMA_TPSA_LIBRARY})
-        endif()
+        list(APPEND URMA_DEPEND_LIBS ${CMAKE_DL_LIBS})
     endif()
     list(APPEND URMA_DEPEND_LIBS ${TBB_LIBRARY})
     list(APPEND URMA_DEPEND_LIBS string_ref)
@@ -88,10 +77,6 @@ endif()
 
 add_library(common_rdma STATIC ${FAST_TRANSPORT_SRCS} ${URMA_SRCS} ${RDMA_SRCS})
 if (BUILD_WITH_URMA)
-    # Let the linker locate liburma's transitive DT_NEEDED deps (liburma_common,
-    # libtpsa, etc.) in the URMA lib dir without linking them explicitly.
-    target_link_directories(common_rdma PRIVATE ${URMA_LIB_LOCATION})
-    target_link_options(common_rdma PRIVATE "-Wl,-rpath-link,${URMA_LIB_LOCATION}")
     target_compile_definitions(common_rdma PUBLIC USE_URMA)
 endif()
 if (BUILD_WITH_URMA_MOCK)

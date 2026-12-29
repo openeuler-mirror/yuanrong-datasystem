@@ -100,8 +100,11 @@ build_depends()
 def _process_single_file(ldd_path, file_path):
     """Process a single file, extract dependencies"""
     dependencies = set()
+    # Preloaded libraries appear as absolute paths in ldd, hiding their DT_NEEDED names.
+    env = os.environ.copy()
+    env.pop("LD_PRELOAD", None)
     result = subprocess.run(
-        [ldd_path, str(file_path)], capture_output=True, text=True, check=True
+        [ldd_path, str(file_path)], capture_output=True, text=True, check=True, env=env
     )
     output = result.stdout
     for line in output.splitlines():
@@ -154,6 +157,7 @@ def get_all_dependencies():
         "libdatasystem.so",
         "libdatasystem_coordinator.so",
         "libds_client_py.so",
+        "libjemalloc.so.2",
         "libacl_plugin.so",
         "libcuda_plugin.so",
         "libds_hixl_plugin.so",
@@ -183,7 +187,6 @@ def delete_unuse_so(directory: Path):
     """delete unuse so"""
     for item in directory.iterdir():
         if item.is_file():
-            # skip ucx so
             if fnmatch.fnmatch(item.name, "libuc*.so.0"):
                 continue
             if item.name not in all_dependencies_for_datasystem:

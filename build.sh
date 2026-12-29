@@ -19,9 +19,8 @@ source /etc/profile.d/*.sh
 readonly USAGE="
 Usage: bash build.sh [-h] [-r] [-d] [-b cmake|bazel] [-c off/on/html] [-t off|build|run] [-s on|off] [-j <thread_num>]
                      [-p on|off] [-S address|thread|undefined|address_undefined|off] [-o <install dir>] [-u <thread_num>]
-                     [-B <build_dir>] [-J on|off] [-P on/off] [-G on/off] [-v <version>] [-X on/off|gpu|npu|all] [-e on/off]
-                     [-R on/off] [-O on/off] [-I <observability install dir>] [-M off/on] [-T on/off]
-                     [-A on/off] [-U on/off] [-C on/off] [-l <llt_label>] [-i on/off] [-n on/off] [-x on/off] [--stream-cache on/off]
+                     [-B <build_dir>] [-J on|off] [-P on/off] [-G on/off] [-v <version>] [-X <features>]
+                     [-T on/off] [-U on/off] [-l <llt_label>] [-i on/off] [-n on/off] [-x on/off] [--stream-cache on/off]
 
 Options:
     -h Output this help and exit.
@@ -44,36 +43,22 @@ Options:
        at that specified location for search.
     -G Build Go sdk, choose from: on/off, default: off.
     -v Specified version.The default value is using 'cat ./VERSION'.
-    -X Compiles the code for heterogeneous objects. Options: on, off, gpu, npu, all. The default value is 'on'.
-       GPU/all submodes are supported by CMake only; Bazel supports on/off/npu compatibility mode.
-       on   = default hetero (Ascend NPU, GPU off)
-       off  = disable hetero
-       gpu  = GPU only (CUDA), no Ascend required
-       npu  = NPU only (Ascend)
-       all  = both NPU and GPU
-       CMake modes that include NPU support (on/npu/all) also enable the transfer_engine HIXL D2D backend.
+    -X Comma-separated features, e.g. cpu:ub,cpu:rdma,npu. CPU base is always included.
+       cpu      = CPU base (default)
+       cpu:ub   = host URMA (aarch64 only)
+       cpu:rdma = host UCX (CMake only)
+       npu      = Ascend RoCE and HCCS (CMake only, CANN/HIXL required)
+       gpu      = CUDA (CMake only; use gpu,npu for both devices)
     -T Compiles the code for os pipeline h2d feature in kvclient. The options are on and off. The default value is 'off'.
 
     For communication layer
-    -M Build with URMA framework, choose from on/off, default: off.
-    -D Download UB package that is needed for URMA, choose from on/off. When on, can also provide UB download options, default: off.
-       Notes to compile and run with URMA:
-       1. The default packages are for EulerOS-V2R10 environment
-       2. The downloaded rpm packages and the kernel modules need to be installed before run
-          Command to remove an rpm package: sudo rpm -e --nodeps <package name>
-          Command to install rpm packages: sudo rpm -ivh --force --nodeps *.rpm
-          Command to remove kernel modules: sudo rmmod uburma uboip uboib ubcore
-          Command to install kernel modules: sudo modprobe uburma;sudo modprobe uboib;sudo modprobe uboip;sudo modprobe ubcore
-       3. OFED environment need to be configured for RDMA IB mode. IP mode can run without OFED.
-          Command to set up OFED environment:
-            ./mlnxofedinstall --without-depcheck --without-fw-update --force
-            /etc/init.d/openibd restart
-    -A Build with UCX framework to support RDMA transport, choose from on/off, default: off.
+    cpu:ub uses the system URMA SDK by default. See URMA_PKG_URL and URMA_PKG_SHA256 below.
+    cpu:rdma
        Notes for compiling and running with RDMA support:
        1. An RDMA-capable NIC and its driver must be installed and properly configured.
        2. The RDMA userspace libraries (libibverbs, librdmacm) from rdma-core must be installed.
     -U Build with a local shm+UDS mock URMA backend (no SDK / hardware needed, for dev/CI/coverage).
-       Mutually exclusive with -M. Default: off. Adds the USE_URMA_MOCK compile definition.
+       Mutually exclusive with cpu:ub. Default: off. Adds the USE_URMA_MOCK compile definition.
 
     For debug code:
     -p Generate perf point logs, choose from: on/off, default: off.
@@ -107,10 +92,9 @@ Options:
     -m The timeout period of testcases, the unit is second, default: 40.
 
 Environment:
-1) DS_JEMALLOC_LG_PAGE: Explicitly sets the page size used by the jemalloc. page size=2^\${DS_JEMALLOC_LG_PAGE} bytes.
-    When this variable is omitted, jemalloc infers the system's page size at build time from the build environment
-    (e.g., via sysconf(_SC_PAGESIZE) or equivalent). Only set DS_JEMALLOC_LG_PAGE if the runtime system's page size
-    differs from the one detected at build time and you must override the value.
+1) DS_JEMALLOC_LG_PAGE: Explicitly sets the page size used by jemalloc. Page size = 2^\${DS_JEMALLOC_LG_PAGE} bytes.
+    When unset or empty, jemalloc detects the page size on the build host.
+    For official packages, set DS_JEMALLOC_LG_PAGE=16 (64 KiB) for both static and shared libraries.
 2) DS_OPENSOURCE_DIR: Specifies a directory to cache the opensource compilation result.
     Cache the compilation result to speed up the compilation. Default: /tmp/{sha256(pwd)}/
 3) DS_VERSION: Customize a version number during compilation.
@@ -118,6 +102,8 @@ Environment:
     version build only.
 5) CTEST_OUTPUT_ON_FAILURE: Boolean environment variable that controls if the sdk output should be logged for
     failed tests. Set the value to 1, True, or ON to enable output on failure.
+6) URMA_PKG_URL and URMA_PKG_SHA256: Set both to use a verified URMA SDK archive with -X cpu:ub.
+    CMake test builds with an explicit archive do not fall back to mock URMA.
 
 Example:
 1) Compile a release version and export compilation result to the output directory.
@@ -153,7 +139,7 @@ function main() {
     echo "Can't get logical cpu count, set to default 16"
     logical_cpu_cout=16
   fi
-  while getopts 'hdro:j:t:u:c:e:p:s:l:i:n:A:B:F:S:J:G:P:v:X:R:D:C:M:U:x:m:T:b:-:' OPT; do
+  while getopts 'hdro:j:t:u:c:e:p:s:l:i:n:B:F:S:J:G:P:v:X:R:C:U:x:m:T:b:-:' OPT; do
     case "${OPT}" in
     -)
       case "${OPTARG}" in
@@ -272,22 +258,9 @@ function main() {
       check_on_off "${OPTARG}" J
       PACKAGE_JAVA="${OPTARG}"
       ;;
-    M)
-      check_on_off "${OPTARG}" M
-      BUILD_WITH_URMA="${OPTARG}"
-      ;;
-
     U)
       check_on_off "${OPTARG}" U
       BUILD_WITH_URMA_MOCK="${OPTARG}"
-      ;;
-
-    D)
-      parse_ub_download_options ${OPTARG}
-      ;;
-    A)
-      check_on_off "${OPTARG}" A
-      BUILD_WITH_RDMA="${OPTARG}"
       ;;
     h)
       echo -e "${USAGE}"
@@ -297,39 +270,8 @@ function main() {
       echo "${OPTARG}" > "${BASE_DIR}/VERSION"
       ;;
     X)
-      BUILD_HETERO_MODE="${OPTARG}"
-      case "${OPTARG}" in
-        on)
-          BUILD_HETERO="on"
-          BUILD_HETERO_NPU="on"
-          BUILD_HETERO_GPU="off"
-          ;;
-        all)
-          BUILD_HETERO="on"
-          BUILD_HETERO_NPU="on"
-          BUILD_HETERO_GPU="on"
-          ;;
-        off)
-          BUILD_HETERO="off"
-          BUILD_HETERO_NPU="off"
-          BUILD_HETERO_GPU="off"
-          ;;
-        gpu)
-          BUILD_HETERO="on"
-          BUILD_HETERO_NPU="off"
-          BUILD_HETERO_GPU="on"
-          ;;
-        npu)
-          BUILD_HETERO="on"
-          BUILD_HETERO_NPU="on"
-          BUILD_HETERO_GPU="off"
-          ;;
-        *)
-          echo -e "Invalid value ${OPTARG} for option -X, choose from on/off/gpu/npu/all"
-          echo -e "${USAGE}"
-          exit 1
-          ;;
-      esac
+      [[ -z "$BUILD_FEATURES" && -n "$OPTARG" ]] || go_die "Specify one non-empty -X list"
+      BUILD_FEATURES="${OPTARG}"
       ;;
     T)
       check_on_off "${OPTARG}" T
@@ -369,27 +311,13 @@ function main() {
     exit 1
   fi
 
-  if [[ "${BUILD_SYSTEM}" == "bazel" && ( "${BUILD_HETERO_MODE}" == "gpu" || "${BUILD_HETERO_MODE}" == "all" ) ]]; then
-    go_die "ERROR: bazel mode does not support -X ${BUILD_HETERO_MODE}; use cmake or -X on/off/npu."
-  fi
-
   local start_time_s
   local end_time_s
   local sumTime
   start_time_s=$(date +%s)
   normalize_build_options
-  # Auto-detect Ascend environment only for the NPU backend.
-  if is_on "${BUILD_HETERO}" && is_on "${BUILD_HETERO_NPU}" && ! check_ascend_env; then
-    if is_on "${BUILD_HETERO_GPU}"; then
-      echo -e "-- [Warning] Ascend toolkit not found in the environment (checked: \$ASCEND_HOME_PATH, \$ASCEND_CUSTOM_PATH, /usr/local/Ascend/ascend-toolkit/latest). Disabling NPU backend and continuing with GPU backend."
-      BUILD_HETERO_NPU="off"
-    else
-      echo -e "-- [Warning] Ascend toolkit not found in the environment (checked: \$ASCEND_HOME_PATH, \$ASCEND_CUSTOM_PATH, /usr/local/Ascend/ascend-toolkit/latest). Cannot build NPU backend. Setting -X to off."
-      echo -e "-- To build only GPU (CUDA) support, use: bash build.sh -X gpu"
-      BUILD_HETERO="off"
-      BUILD_HETERO_NPU="off"
-      BUILD_HETERO_GPU="off"
-    fi
+  if is_on "${BUILD_HETERO_NPU}" && ! check_ascend_env; then
+    go_die "NPU requested but CANN toolkit not found. Set ASCEND_HOME_PATH or omit npu."
   fi
   if [[ "${BUILD_SYSTEM}" == "cmake" ]] && is_on "${BUILD_HETERO}" && is_on "${BUILD_HETERO_NPU}"; then
     TRANSFER_ENGINE_ENABLE_HIXL="on"

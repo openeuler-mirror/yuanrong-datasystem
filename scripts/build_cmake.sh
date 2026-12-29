@@ -89,15 +89,8 @@ function build_datasystem_cmake() {
     "-DBUILD_WITH_URMA:BOOL=${BUILD_WITH_URMA}"
     "-DBUILD_WITH_URMA_MOCK:BOOL=${BUILD_WITH_URMA_MOCK}"
     "-DBUILD_WITH_RDMA:BOOL=${BUILD_WITH_RDMA}"
+    "-DDS_BUILD_FEATURES:STRING=${BUILD_FEATURES}"
   )
-
-  if [[ "${BUILD_WITH_URMA}" == "on" ]]; then
-    cmake_options+=(
-      "-DDOWNLOAD_UB:BOOL=${DOWNLOAD_UB}"
-      "-DUB_URL:STRING=${UB_URL}"
-      "-DUB_SHA256:STRING=${UB_SHA256}"
-    )
-  fi
 
   if is_on "${PACKAGE_PYTHON}" && [ -n "${PYTHON_ROOT_DIR}" ]; then
     echo -e "-- Specify python root path: ${PYTHON_ROOT_DIR}"

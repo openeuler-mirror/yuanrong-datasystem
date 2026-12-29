@@ -14,6 +14,11 @@
 ## 安装 PyPI 正式发布版本（推荐）
 openYuanrong datasystem 已发布至 [PyPI](https://pypi.org/project/openyuanrong-datasystem/)，您可以通过 pip 直接安装。
 
+从独立 SDK 升级时建议新建虚拟环境。两个包共用 `yr/datasystem` 目录，复用环境时须先执行
+`python -m pip uninstall openyuanrong-datasystem-sdk`，再安装主包。若已混装，卸载旧 SDK 后执行
+`python -m pip install --force-reinstall openyuanrong-datasystem` 恢复共享文件，并用
+`python -c "from yr.datasystem import KVClient"` 和 `dscli --build-info` 验证。
+
 ```bash
 pip install openyuanrong-datasystem
 ```
@@ -27,9 +32,18 @@ pip install openyuanrong-datasystem
 python -c "import yr.datasystem; print('openYuanrong datasystem installed successfully')"
 
 dscli --version
+dscli --build-info
 ```
 
 > 如果在安装过程中遇到如 `pip: command not found` 等报错，请参照[环境依赖安装指南](#环境依赖安装指南)章节安装相关依赖
+
+wheel 不附带 UMDK 或 CANN 运行库。只在使用 UB 的节点安装与驱动匹配的 UMDK
+（openEuler 上为 `umdk-urma-lib`），详见 [UB 部署指南](../best_practices/best_pracitces_for_ub.md)。
+使用 NPU 时请[安装 CANN](#安装-cann非必须)。未启用 UB 的 CPU 或 NPU 节点无需安装 UMDK。
+
+安装前根据发布清单核对文件名、SHA-256、设备和依赖，安装后用 `dscli --build-info` 核对实际编入的功能。
+安装不会自动开启传输开关。更新前保留旧包、依赖、配置及摘要，先小批量试装和读写验证；
+若缺少必需特性则保留旧版。仅在数据格式、协议兼容时滚动回退，不清理对象、RocksDB 或溢写目录。
 
 ## 安装 nightly 版本
 
@@ -39,8 +53,6 @@ dscli --version
 # 完整版wheel包（包含Python SDK、C++ SDK以及命令行工具）
 openyuanrong_datasystem-{version}-cp{major}{minor}-cp{major}{minor}-manylinux_{glibc_major}_{glibc_minor}_{arch}.whl
 
-# Python SDK wheel包（不包含C++ SDK以及命令行工具）
-openyuanrong_datasystem_sdk-{version}-cp{major}{minor}-cp{major}{minor}-manylinux_{glibc_major}_{glibc_minor}_{arch}.whl
 ```
 
 占位符说明：

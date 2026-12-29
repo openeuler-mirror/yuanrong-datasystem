@@ -2133,6 +2133,8 @@ Status WorkerOCServer::StopTopologyRuntime(std::chrono::steady_clock::time_point
 
 Status WorkerOCServer::Init()
 {
+    CHECK_FAIL_RETURN_STATUS(!(FLAGS_enable_urma && FLAGS_enable_rdma), K_INVALID,
+                             "enable_urma and enable_rdma are mutually exclusive");
     SetWorkerTransportRole();
     SetUnhealthy();
     RETURN_IF_NOT_OK(ResetWorkerProbe());

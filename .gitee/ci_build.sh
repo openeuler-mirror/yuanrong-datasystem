@@ -2,6 +2,10 @@ datasystem_dir=${WORKSPACE}/yuanrong-datasystem
 attach_workspace=${WORKSPACE}/attach
 test_workspace=${attach_workspace}/artifact
 output_cover=${attach_workspace}/cover
+transport=(-U on)
+if [[ $(uname -m) == aarch64 ]]; then
+    transport=(-X cpu:ub)
+fi
 mkdir -p ${attach_workspace}
 mkdir -p ${test_workspace}
 mkdir -p ${output_cover}
@@ -95,12 +99,12 @@ function run_compile() {
         exit 0
         ;;
     yr-ut-build-only)
-        bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t build -c on -j ${tmp_cpus} -X off -M on && exit 0
+        bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t build -c on -j ${tmp_cpus} "${transport[@]}" && exit 0
         ;;
     esac
 
     else
-    bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t build -P ${PY_SWITCH} -c on -j ${tmp_cpus} -X off -M on
+    bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t build -P ${PY_SWITCH} -c on -j ${tmp_cpus} "${transport[@]}"
     fi
 
     cd ${datasystem_dir}
@@ -291,7 +295,7 @@ function run_test() {
     fi
 
     cd ${datasystem_dir}
-    bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t run_cpp -l '.*level0' -u 16 -M on || handle_fail_tests
+    bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t run_cpp -l '.*level0' -u 16 "${transport[@]}" || handle_fail_tests
     if [[ "$label" != *"yr-ut-coverage-skip"* ]]; then
     collect_coverage
     fi
@@ -310,7 +314,7 @@ function run_test() {
     fi
 
     cd ${datasystem_dir}
-    bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t run_cpp -l ".*level1" -u 16 -M on || handle_fail_tests
+    bash build.sh --stream-cache "${STREAM_CACHE_MODE:-off}" -t run_cpp -l ".*level1" -u 16 "${transport[@]}" || handle_fail_tests
 
     if [[ "$label" != *"yr-ut-coverage-skip"* ]]; then
     collect_coverage

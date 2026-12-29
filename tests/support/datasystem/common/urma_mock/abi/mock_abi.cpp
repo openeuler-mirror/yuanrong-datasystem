@@ -308,7 +308,7 @@ urma_status_t ds_urma_mock_user_ctl(urma_context_t *ctx, urma_user_ctl_in_t *in,
     if (in->opcode != BONDP_USER_CTL_QUERY_PORT_STATUS) {
         return URMA_SUCCESS;
     }
-    if (out->addr == 0 || out->len < sizeof(bondp_query_port_status_out_t)) {
+    if (out->reserved != 0 || out->addr == 0 || out->len < sizeof(bondp_query_port_status_out_t)) {
         return URMA_E_INVALID;
     }
     if (ShouldReturnFromStatusInject("UrmaMock.QueryPortStatus.error")) {

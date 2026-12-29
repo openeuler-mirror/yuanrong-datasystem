@@ -32,6 +32,29 @@
 #endif
 
 namespace datasystem {
+// Retain the preprocessor result in stripped client and worker ELFs for package verification.
+[[gnu::used]] static const char BUILD_FEATURES[] =
+    "DS_BUILD_V1=cpu"
+#ifdef USE_URMA_MOCK
+    ",mock"
+#elif defined(USE_URMA)
+    ",cpu:ub"
+#endif
+#ifdef USE_RDMA
+    ",cpu:rdma"
+#endif
+#ifdef USE_NPU
+    ",npu"
+#endif
+#ifdef USE_GPU
+    ",gpu"
+#endif
+#ifdef __clang__
+    ";compiler=Clang " __clang_version__ ";";
+#else
+    ";compiler=GCC " __VERSION__ ";";
+#endif
+
 constexpr int FAILURE_LOG_RATE = 100;
 Status RegisterFastTransportMemory(void *segAddress, const uint64_t &segSize)
 {
@@ -210,6 +233,11 @@ bool IsUcpEnabled()
 
 bool IsRegisterWholeArenaEnabled()
 {
+#ifdef USE_RDMA
+    if (IsUcpEnabled() && !IsUrmaEnabled()) {
+        return UcpManager::IsRegisterWholeArenaEnabled();
+    }
+#endif
     return FLAGS_urma_register_whole_arena;
 }
 

@@ -44,15 +44,11 @@ if [ "$1" = "build" ]; then
         *) runtime='ordinary runtime' ;;
     esac
     printf '%s' "$runtime" > "$PWD/bazel-bin/yr/datasystem/lib/libjemalloc.so.2"
-    mkdir -p "$PWD/fake-exec/external/local_urma/yr/datasystem/lib"
-    printf 'urma runtime' > "$PWD/fake-exec/external/local_urma/yr/datasystem/lib/liburma.so"
-fi
-if [ "$1" = "info" ] && [ "$2" = "execution_root" ]; then
-    printf '%s/fake-exec\n' "$PWD"
 fi
 """,
         )
         self._write_executable("gcc", "#!/bin/sh\nexit 1\n")
+        self._write_executable("uname", "#!/bin/sh\necho aarch64\n")
         self._write_executable("ldconfig", "#!/bin/sh\nexit 1\n")
         self._write_executable("make", "#!/bin/sh\nexit 0\n")
         self._write_executable("readelf", "#!/bin/sh\necho 'NEEDED libjemalloc.so.2'\n")
@@ -86,8 +82,8 @@ fi
 
     def test_urma_option_controls_bazel_config(self):
         cases = [
-            (["-b", "bazel", "-c", "-M", "on"], True),
-            (["-b", "bazel", "-M", "off"], False),
+            (["-b", "bazel", "-c", "-X", "cpu:ub"], True),
+            (["-b", "bazel", "-X", "cpu"], False),
             (["-b", "bazel"], False),
         ]
         for args, expect_urma in cases:
@@ -100,25 +96,25 @@ fi
                 result = self._run(*args)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 build_commands = [cmd for cmd in self._bazel_commands() if cmd.startswith("build ")]
-                self.assertEqual(len(build_commands), 3 if expect_urma else 2, self._bazel_commands())
+                self.assertEqual(len(build_commands), 2, self._bazel_commands())
                 self.assertEqual("--config=urma" in build_commands[0], expect_urma)
                 self.assertEqual((self.script_dir / "build/lib/libjemalloc.so.2").read_text(),
                                  "ordinary runtime")
 
     def test_rejects_invalid_urma_option(self):
-        result = self._run("-b", "bazel", "-M", "invalid")
+        result = self._run("-b", "bazel", "-X", "invalid")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("choose from on or off", result.stdout + result.stderr)
+        self.assertIn("-X requires cpu or cpu:ub", result.stdout + result.stderr)
 
     def test_rejects_missing_urma_option(self):
-        result = self._run("-b", "bazel", "-M")
+        result = self._run("-b", "bazel", "-X")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("-M requires on or off", result.stdout + result.stderr)
+        self.assertIn("-X requires cpu or cpu:ub", result.stdout + result.stderr)
 
     def test_rejects_urma_option_for_cmake_sdk_build(self):
-        result = self._run("-b", "cmake", "-M", "on")
+        result = self._run("-b", "cmake", "-X", "cpu:ub")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("-M on is supported only with -b bazel", result.stdout + result.stderr)
+        self.assertIn("-X cpu:ub is supported only with -b bazel", result.stdout + result.stderr)
 
     def test_jemalloc_profile_build_and_disable_replace_runtime(self):
         result = self._run("-b", "bazel", "-x", "on")
@@ -171,7 +167,7 @@ fi
                 if output.exists():
                     output.unlink()
                 with patch.dict(os.environ, {"KVTEST_MISSING_BINARY": name}):
-                    result = self._run("-M", "off")
+                    result = self._run("-X", "cpu")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"{name} binary not found", result.stdout)
 
@@ -199,6 +195,7 @@ class TestKvtestPackage(unittest.TestCase):
                 shutil.copy2(KVTEST_DIR / name, root / name)
             runtime = root / 'build/lib/libjemalloc.so.2'
             runtime.write_text('profiling runtime')
+            (root / 'build/lib/liburma.so.0').write_text('old SDK runtime')
             for enabled in [True, False]:
                 if not enabled:
                     runtime.unlink()
@@ -210,6 +207,7 @@ class TestKvtestPackage(unittest.TestCase):
                     cwd=root, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((root / 'output/lib/libjemalloc.so.2').exists(), enabled)
+                self.assertFalse((root / 'output/lib/liburma.so.0').exists())
                 for name in ['kvtest', 'coordinator_test', 'worker_test']:
                     self.assertEqual((root / 'output' / name).read_text(),
                                      'binary' if enabled else 'replacement')

@@ -235,14 +235,7 @@ void GetSegmentInfoFromShmUnit(std::shared_ptr<ShmUnit> shmUnit, uint64_t memory
     // then the segment address is the arena address,
     // and the segment size would be the mmaped size.
     // Otherwise the segment is for per object memory.
-    bool is_register_whole_arena = FLAGS_urma_register_whole_arena;
-
-#if defined(USE_URMA)
-    is_register_whole_arena = UrmaManager::IsRegisterWholeArenaEnabled();
-#elif defined(USE_RDMA)
-    is_register_whole_arena = UcpManager::IsRegisterWholeArenaEnabled();
-#endif
-    if (is_register_whole_arena) {
+    if (IsRegisterWholeArenaEnabled()) {
         segAddress = memoryAddress - shmUnit->GetOffset();
         segSize = shmUnit->GetMmapSize();
     } else {
@@ -469,9 +462,10 @@ Status CheckTransportConnectionStable(const std::string &hostAddress, const std:
     (void)fallbackAddress;
 #ifdef USE_URMA
     if (UrmaManager::IsUrmaEnabled()) {
-        RETURN_IF_NOT_OK(UrmaManager::Instance().CheckUrmaConnectionStable(hostAddress, instanceId, fallbackAddress));
+        return UrmaManager::Instance().CheckUrmaConnectionStable(hostAddress, instanceId, fallbackAddress);
     }
-#elif defined(USE_RDMA)
+#endif
+#ifdef USE_RDMA
     if (UcpManager::IsUcpEnabled()) {
         RETURN_IF_NOT_OK(UcpManager::Instance().CheckUcpConnectionStable(hostAddress, instanceId));
     }
@@ -487,7 +481,8 @@ Status GetLocalTransportInstanceId(std::string &instanceId)
         UrmaManager::Instance().GetLocalInstanceId(instanceId);
         return Status::OK();
     }
-#elif defined(USE_RDMA)
+#endif
+#ifdef USE_RDMA
     if (UcpManager::IsUcpEnabled()) {
         UcpManager::Instance().GetLocalInstanceId(instanceId);
         return Status::OK();

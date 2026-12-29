@@ -32,7 +32,6 @@ function init_default_opts() {
   # For communication layer
   export BUILD_WITH_URMA="off"
   export BUILD_WITH_URMA_MOCK="off"
-  export DOWNLOAD_UB="off"
   export BUILD_WITH_RDMA="off"
 
   # For testcase
@@ -57,11 +56,9 @@ function init_default_opts() {
   export PACKAGE_GO="off"
 
   # Whether to build device object.
-  export BUILD_HETERO="on"
-  export BUILD_HETERO_MODE="on"
-
-  # Hetero sub-options (defaults match cmake/options.cmake)
-  export BUILD_HETERO_NPU="on"
+  export BUILD_FEATURES=""
+  export BUILD_HETERO="off"
+  export BUILD_HETERO_NPU="off"
   export BUILD_HETERO_GPU="off"
 
   # Whether to support os pipeline h2d
@@ -120,12 +117,34 @@ function has_urma_runtime_lib() {
 }
 
 function normalize_build_options() {
-  if is_on "${BUILD_PIPLN_H2D}" && [[ "${BUILD_SYSTEM}" == "cmake" ]] && ! is_on "${BUILD_WITH_URMA}" \
+  local feature arch
+  local -a features
+  arch=$(uname -m)
+  [[ "$BUILD_FEATURES" != *, && "$BUILD_FEATURES" != *$'\n'* ]] || go_die "Invalid -X list"
+  IFS=, read -ra features <<< "${BUILD_FEATURES:-cpu}"
+  for feature in "${features[@]}"; do
+    case "$feature" in
+      cpu) ;;
+      cpu:ub) BUILD_WITH_URMA=on ;;
+      cpu:rdma) BUILD_WITH_RDMA=on ;;
+      npu) BUILD_HETERO=on; BUILD_HETERO_NPU=on ;;
+      gpu) BUILD_HETERO=on; BUILD_HETERO_GPU=on ;;
+      *) go_die "Unsupported -X feature: '$feature' (see build.sh -h)" ;;
+    esac
+  done
+  if [[ "$BUILD_SYSTEM" == bazel ]] && { is_on "$BUILD_HETERO" || is_on "$BUILD_WITH_RDMA"; }; then
+    go_die "npu, gpu and cpu:rdma require CMake; Bazel lacks the device plugins or UCX"
+  fi
+  if is_on "${BUILD_PIPLN_H2D}" && ! is_on "${BUILD_WITH_URMA}" \
     && ! is_on "${BUILD_WITH_URMA_MOCK}"; then
     echo -e "-- [INFO] Pipeline H2D requires an URMA backend. Enabling BUILD_WITH_URMA."
     BUILD_WITH_URMA="on"
   fi
-  if [[ "${BUILD_SYSTEM}" == "cmake" && "${RUN_TESTS}" != "off" ]] && is_on "${BUILD_WITH_URMA}" \
+  if is_on "$BUILD_WITH_URMA" && [[ "$arch" != aarch64 ]]; then
+    go_die "cpu:ub requires aarch64, got $arch. For mock tests use -U on instead."
+  fi
+  if [[ "${BUILD_SYSTEM}" == "cmake" && "${RUN_TESTS}" != "off" \
+        && -z "${URMA_PKG_URL:-}" && -z "${URMA_PKG_SHA256:-}" ]] && is_on "${BUILD_WITH_URMA}" \
     && ! is_on "${BUILD_WITH_URMA_MOCK}" && ! has_urma_runtime_lib; then
     echo -e "-- [INFO] URMA runtime libraries are not available for tests. Enabling BUILD_WITH_URMA_MOCK instead."
     BUILD_WITH_URMA="off"
@@ -133,9 +152,7 @@ function normalize_build_options() {
   fi
   # BUILD_WITH_URMA_MOCK and BUILD_WITH_URMA are mutually exclusive.
   if is_on "${BUILD_WITH_URMA_MOCK}" && is_on "${BUILD_WITH_URMA}"; then
-    echo -e "-- [Error] -U (BUILD_WITH_URMA_MOCK) and -M (BUILD_WITH_URMA) are mutually exclusive."
-    echo -e "${USAGE}"
-    exit 1
+    go_die "-U on and cpu:ub are mutually exclusive"
   fi
 }
 
@@ -159,16 +176,6 @@ function go_die() {
     exit "${ret}"
   else
     exit 1
-  fi
-}
-
-function parse_ub_download_options() {
-  local args
-  check_on_off "$1" D
-  DOWNLOAD_UB="$1"
-  if [[ $# -eq 3 ]]; then
-    UB_URL="$2"
-    UB_SHA256="$3"
   fi
 }
 

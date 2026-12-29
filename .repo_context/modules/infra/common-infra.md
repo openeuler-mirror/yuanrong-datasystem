@@ -177,6 +177,9 @@ MADV_HUGEPAGE)` to the shared-memory memfd mapping after `mmap` succeeds when th
     topology discovery or `mbind` failure logs a warning and skips the remaining bindings instead of failing Client
     initialization.
   - `rdma` always builds fast-transport wrapper pieces and conditionally adds URMA and RDMA implementations.
+    Real UB initialization loads host UMDK once and publishes a complete function table with release/acquire
+    ordering. Handles stay loaded through late completions and teardown. Pipeline builds wrap MLCacheDirect's
+    four C post calls so neither core library needs UMDK at process startup.
   - Fast-transport `Event` completion waits use `bthread::Mutex` and `bthread::ConditionVariable`. A BRPC handler waiting for
     URMA or UCP completion therefore suspends its bthread instead of blocking the scheduler's worker pthread; completion
     notifications from ordinary polling pthreads remain supported.

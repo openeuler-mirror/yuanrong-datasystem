@@ -17,6 +17,7 @@ package:
 	@cp -f build/worker_test $(OUTPUT)/ 2>/dev/null || echo "WARNING: worker_test not found"
 	@rm -f $(OUTPUT)/lib/libjemalloc.so.2
 	@if [ -d build/lib ]; then cp -fL build/lib/*.so* $(OUTPUT)/lib/ 2>/dev/null || true; fi
+	@rm -f $(OUTPUT)/lib/liburma*.so* $(OUTPUT)/lib/libummu.so* $(OUTPUT)/lib/libtpsa.so*
 	@cp deploy_client.py deploy_common.py fs_check.py fs_bench.py fs_report.py log_collect.py deploy_pods.py deploy_jf.py parse_resource.py tools/procmon.py tools/standalone_launcher.py VERSION $(OUTPUT)/
 	@cp tools/fs_mount_probe.py tools/fs_workload.py tools/fs_fixture.py tools/build_redis_afs.sh $(OUTPUT)/tools/
 	@cp src/mock_jf_server.py $(OUTPUT)/ 2>/dev/null || true

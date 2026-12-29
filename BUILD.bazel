@@ -591,12 +591,6 @@ copy_file(
     ],
 )
 
-# URMA shared libraries are now shipped via @local_urma//:urma_libs directly
-# (urma_pkg_repo.bzl places them at yr/datasystem/lib/, matching the wheel's
-# package layout, so py_wheel picks them up via _path_inside_wheel with no
-# genrule/static-outs relay). Any .so.N variant the package ships is included
-# automatically — no enumeration, future-proof against URMA SONAME bumps.
-
 copy_file(
     name = "libdatasystem_sym_file",
     src = ":libdatasystem_sym",

@@ -95,9 +95,9 @@ Status UrmaPortStatusProvider::QueryPortStatus(std::vector<UbPortStatus> &portSt
 
     bondp_query_port_status_out_t statusOut{};
     urma_user_ctl_in_t in{ .addr = 0, .len = 0, .opcode = BONDP_USER_CTL_QUERY_PORT_STATUS };
-    using OutputLength = decltype(urma_user_ctl_out_t{}.len);
-    urma_user_ctl_out_t out{ .addr = reinterpret_cast<uint64_t>(&statusOut),
-                             .len = static_cast<OutputLength>(sizeof(statusOut)) };
+    urma_user_ctl_out_t out{};
+    out.addr = reinterpret_cast<uint64_t>(&statusOut);
+    out.len = static_cast<decltype(out.len)>(sizeof(statusOut));
     const auto ret = ds_urma_user_ctl(static_cast<urma_context_t *>(urmaContext_), &in, &out);
     if (ret != URMA_SUCCESS) {
         RETURN_STATUS(K_URMA_ERROR, FormatString("Failed to query URMA port status, ret = %d", ret));

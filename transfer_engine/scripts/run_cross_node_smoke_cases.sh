@@ -50,7 +50,7 @@ shift 2
 
 if [[ ! -x "${BIN}" ]]; then
   echo "[ERROR] binary not found: ${BIN}" >&2
-  echo "[INFO] build first with repository build.sh: bash build.sh -X on" >&2
+  echo "[INFO] build first with repository build.sh: bash build.sh -X npu" >&2
   echo "[INFO] or standalone: cmake -S ${TE_ROOT} -B ${TE_ROOT}/build -DTRANSFER_ENGINE_ENABLE_HIXL=ON && cmake --build ${TE_ROOT}/build -j" >&2
   echo "[INFO] override binary path with YR_TE_CROSS_NODE_SMOKE_BIN=/path/to/transfer_engine_cross_node_smoke" >&2
   exit 1

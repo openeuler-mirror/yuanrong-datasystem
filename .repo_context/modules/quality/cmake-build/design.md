@@ -71,8 +71,8 @@
 1. `build.sh` initializes defaults in `scripts/build_common.sh`.
 2. `build.sh` parses command-line options and validates `on/off`, test labels, sanitizer values, paths, and thread
    counts.
-3. If hetero is on but Ascend toolkit cannot be found, `build.sh` sets `BUILD_HETERO=off`.
-4. For CMake builds with hetero still on, `build.sh` enables `TRANSFER_ENGINE_ENABLE_HIXL=on`; transfer_engine configure
+3. `scripts/build_common.sh` unions `-X` tokens over CPU base; `build.sh` fails an explicit NPU request without CANN.
+4. For CMake builds with NPU selected, `build.sh` enables `TRANSFER_ENGINE_ENABLE_HIXL=on`; transfer_engine configure
    then treats detected CANN/HIXL `9.1.0+` as fully supported. Detected `8.5.2` through `9.0.x` retains a warning-backed
    legacy compatibility path that requires CS mode off; lower or unknown versions compile without HIXL D2D. HIXL
    `9.1.0+` independently enables the AutoConnect and CS capability probes.
@@ -116,7 +116,7 @@
 | ZeroMQ | `4.3.5` | always | Provides main RPC transport library. |
 | brpc | `1.15.0` | always | Built as shared brpc with `WITH_GLOG=OFF` against project gflags, leveldb, protobuf, and OpenSSL; applies `avoid-glog-flag-conflicts.patch` so brpc's built-in logging path registers `brpc_*` verbosity flags instead of glog-owned names. |
 | braft | `1.1.2` | always | Reuses the existing brpc, gflags, leveldb, protobuf, OpenSSL, and zlib builds. `modern-toolchain-compat.patch` backports modern compiler/architecture compatibility, fixes the revision to the release tag supplied by DataSystem, and disables unused tools. It builds static PIC `libbraft.a`, which enters the product closure through `coordinator_service_impl` -> `coordinator_election_manager` -> `coordinator_raft_node`. There is no standalone shared braft library or direct braft install/package rule. |
-| jemalloc | `5.3.0` | always | Shared jemalloc is linked into `datasystem_worker_bin`; profiling controlled by `SUPPORT_JEPROF`. |
+| jemalloc | `5.3.0` | always | CMake and Bazel leave page size detection to jemalloc when `DS_JEMALLOC_LG_PAGE` is unset or empty. Official packaging jobs explicitly set `DS_JEMALLOC_LG_PAGE=16` (64 KiB) for static and shared libraries; `Release` alone does not select a page size. Shared jemalloc is linked into `datasystem_worker_bin` with profiling controlled by `SUPPORT_JEPROF`. |
 | RocksDB | `7.10.2` | always | Used by metadata/replica storage code; built with `WITH_LIBURING=OFF` so its exported target has no undeclared `uring::uring` dependency. |
 | SecureC / libboundscheck | `v1.1.16` | always | Also passed into p2p-transfer build. |
 | TBB | `2020.3-5.oe2203sp1` from `v2020.3` source | always | Patches for GCC 14; adds `TBB_INTERFACE_VERSION` definition. |
@@ -130,11 +130,11 @@
 | JNI | system JNI | `BUILD_JAVA_API=on` | Finds JNI headers for `client_jni_api`. |
 | Ascend CANN | external toolkit | `BUILD_HETERO AND BUILD_HETERO_NPU` | Located via `ASCEND_HOME_PATH`, `ASCEND_CUSTOM_PATH/latest`, or `/usr/local/Ascend/ascend-toolkit/latest`. |
 | p2p-transfer | vendored `third_party/P2P-Transfer`, version `0.1.0` | `BUILD_HETERO AND BUILD_HETERO_NPU` | Built through third-party helper; not treated as DS_PACKAGE open-source package. This dependency is independent of the transfer_engine HIXL D2D version gate. |
-| CANN HIXL | external toolkit libraries `cann_hixl`, `metadef`, `ascendcl` | Enabled by `build.sh` for CMake `-X on`, then passed as `TRANSFER_ENGINE_ENABLE_HIXL=ON`; `transfer_engine/CMakeLists.txt` can force it off | HIXL 9.1.0+ is the fully supported TransferEngine baseline. Detected 8.5.2 through 9.0.x retains a warning-backed, CS-off legacy compatibility path; lower or unknown versions retain the NPU build while disabling this backend. HIXL 9.1.0+ independently enables the AutoConnect and CS runtime capability probes. When enabled, root CMake requires `BUILD_TRANSFER_ENGINE AND BUILD_HETERO AND BUILD_HETERO_NPU`; `transfer_engine/CMakeLists.txt` performs final dependency discovery and version gating. |
+| CANN HIXL | external toolkit libraries `cann_hixl`, `metadef`, `ascendcl` | CMake `-X npu` enables `TRANSFER_ENGINE_ENABLE_HIXL=ON` | Root NPU builds require `ds_hixl_plugin`. HIXL 9.1.0+ is the fully supported TransferEngine baseline and enables the AutoConnect and CS runtime capability probes. 8.5.2 through 9.0.x retains a warning-backed CS-off legacy path. |
 | CUDA / NCCL | external toolkit | `BUILD_HETERO AND BUILD_HETERO_GPU` | Located via `CUDA_HOME_PATH`, `CUDA_CUSTOM_PATH`, or `/usr/local/cuda`. |
-| URMA | system package | `BUILD_WITH_URMA=on` | `BUILD_PIPLN_H2D` requires URMA. |
+| URMA | system SDK by default | `BUILD_WITH_URMA=on` | `cmake/external_libs/urma.cmake` takes `URMA_PKG_URL` and `URMA_PKG_SHA256` as a pair from CMake cache or, if both are empty, the environment. Switching SDK digests invalidates the cached include root. |
 | UCX | `1.18.0` plus rdma-core headers | `BUILD_WITH_RDMA=on` | Configure build with verbs/rdmacm/multithreading and no Go/Java. |
-| OsTransport | external package | `BUILD_PIPLN_H2D=on` | Found with CUDA by `pipeline_rh2d.cmake`. |
+| OsTransport | MLCacheDirect | `BUILD_PIPLN_H2D=on` | `pipeline_rh2d.cmake` includes `mlcachedirect.cmake` to build a static target and defines `PIPLN_USE_MOCK` if CUDA headers are missing. |
 
 ## Third-Party Build Rules
 
@@ -152,6 +152,8 @@
 - `DS_LOCAL_LIBS_DIR` switches many open-source URLs to local tarballs under `opensource_third_party`.
 - Cache keys include dependency name, package hash, version, components, toolchain, configure options, compiler
   versions, flags, link flags, patches, and extra dependency roots.
+- Ninja builds use Make for dependencies whose configure scripts generate Makefiles. When the jemalloc page
+  exponent changes, CMake also refreshes the cached header and library paths for the new dependency root.
 - braft is prepared unconditionally. Its CMake build pins `BRAFT_REVISION` to `v1.1.2`, builds static PIC `libbraft.a`,
   applies SSE flags only on x86_64, uses C++17, and links the repository's zlib instead of an ambient system copy.
   `coordinator_service_impl` pulls `coordinator_election_manager`, `coordinator_raft_node`, and braft into the product CMake
@@ -235,7 +237,7 @@ coordinator_service_impl -> coordinator_election_manager -> coordinator_raft_nod
 | `BUILD_HETERO_NPU` | Ascend find, optional root-project p2p-transfer for `acl_plugin`, transfer_engine subproject, and plugin hash generation; TransferEngine itself uses HIXL and links the repository-private `ds_spdlog` target | `cmake/dependency.cmake`, `CMakeLists.txt`, device CMake files, `transfer_engine/CMakeLists.txt` |
 | `TRANSFER_ENGINE_ENABLE_HIXL` | Adds `hixl_config.cpp` and `ascend_backend.cpp`, defines `TRANSFER_ENGINE_ENABLE_HIXL=1`, and links `cann_hixl`, `metadef`, `ascendcl`. HIXL `9.1.0+` is fully supported; detected `8.5.2` through `9.0.x` is a CS-off legacy compatibility path. Detected `9.1.0+` independently defines `TRANSFER_ENGINE_HIXL_AUTO_CONNECT_AVAILABLE` and `TRANSFER_ENGINE_HIXL_CS_AVAILABLE`, whose `GetCapability` results decide runtime use. The public protocol only accepts `ascend`; the Ascend backend uses HIXL internally and returns `kNotSupported` when HIXL support is not compiled. Control-plane `backendKind` is `ascend`. | `build.sh`, `scripts/build_cmake.sh`, `transfer_engine/CMakeLists.txt`, `transfer_engine/cmake/options.cmake`, `transfer_engine/src/transfer_engine.cpp`, `transfer_engine/src/internal/backend/ascend/hixl_config.cpp`, `transfer_engine/src/internal/control_plane/transfer_control_service.cpp` |
 | `BUILD_HETERO_GPU` | CUDA find, `common_cuda_device`, `cuda_plugin`, plugin hash generation | `cmake/dependency.cmake`, device CMake files |
-| `BUILD_PIPLN_H2D` | FATAL unless URMA is on; adds `os_transport_pipeline` and links it into SDK/worker | `cmake/dependency.cmake`, `src/datasystem/common/os_transport_pipeline/CMakeLists.txt` |
+| `BUILD_PIPLN_H2D` | Requires either `BUILD_WITH_URMA` or `BUILD_WITH_URMA_MOCK` and adds `os_transport_pipeline` to the SDK and worker | `cmake/dependency.cmake`, `src/datasystem/common/os_transport_pipeline/CMakeLists.txt` |
 | `BUILD_WITH_RDMA` | UCX source/library and rdma-core header check; installs UCX base and IB libs | `cmake/external_libs/ucx.cmake`, `cmake/package.cmake` |
 | `BUILD_JAVA_API` | JNI target, Maven build, Java CTest cases when tests are on | `src/datasystem/java_api/CMakeLists.txt`, `java/CMakeLists.txt` |
 | `BUILD_GO_API` | C API wrapper and Go package validation after install | `src/datasystem/c_api/CMakeLists.txt`, `scripts/package_go_sdk.sh` |
@@ -248,8 +250,9 @@ coordinator_service_impl -> coordinator_election_manager -> coordinator_raft_nod
 - `package_datasystem_wheel` stages from installed service and SDK paths, so install order matters for wheel content.
 - The wheel carries only DaemonSet entrypoint files under `yr/datasystem/docker_entryfile/daemonset/`; the duplicate
   Deployment entrypoint directory is intentionally not packaged.
-- `setup.py` prunes unused shared libraries with `ldd`, explicitly retains `libdatasystem_coordinator.so`, keeps UCX
-  plugin-style libraries under `lib/ucx`, and strips the worker and coordinator binaries.
+- `setup.py` prunes unused shared libraries with `ldd`, explicitly retains `libdatasystem_coordinator.so` and
+  `libjemalloc.so.2`, keeps UCX plugins under `lib/ucx`, and strips the worker and coordinator binaries. The
+  `ldd` and jemalloc probes exclude `LD_PRELOAD` so host libraries cannot mask packaged dependencies or page sizes.
 - `scripts/build_cmake.sh` strips installed ELF artifacts but skips JSON service configuration files.
 - Bazel packaging follows `-s off` on its own: `scripts/build_bazel.sh` adds `--config=retain_symbols`, whose
   `retain_symbols` define makes the packaging `copy_file` selects (`datasystem_worker`, `datasystem_coordinator`,
@@ -262,7 +265,14 @@ coordinator_service_impl -> coordinator_election_manager -> coordinator_raft_nod
   avoid normal strip behavior for them in some stages.
 - `scripts/verify_package_manifest.py` is intentionally outside the package creation path. It reads the generated
   tarball and wheel and compares their internal path lists with `scripts/package_manifest/*` baselines.
-- The checked-in package manifest pair currently covers the CMake release profile with hetero disabled (`-X off`),
+- `scripts/package_pypi.py` reads compiled markers in the client and worker and checks the final package with
+  `python/yr/datasystem/_build_info.py`. It probes `mallctl` independently on the linked PIC archive and packaged
+  shared jemalloc. A test fallback to mock URMA cannot advertise UB.
+- The wheel excludes UMDK and CANN runtime libraries. Host UMDK is optional until UB initialization.
+  The client ships in the main wheel. `dscli --build-info`
+  verifies installed files offline, including auditwheel libraries listed in RECORD. Build dependencies include the URMA archive basename without URL parameters
+  and separate CANN and HIXL versions when those features are built. Actual transport use requires separate read/write evidence.
+- The checked-in package manifest pair currently covers the CMake release profile with hetero disabled (`-X cpu`),
   Python packaging enabled, and Java/Go disabled. Other profiles need their own baselines before being made mandatory
   in CI.
 
@@ -302,7 +312,7 @@ coordinator_service_impl -> coordinator_election_manager -> coordinator_raft_nod
 | ID | Test scenario | Purpose | Preconditions | Input / steps | Expected result |
 | --- | --- | --- | --- | --- | --- |
 | cmake-configure | Configure default build | Catch dependency and option regressions | openEuler source-build env | `bash build.sh -i on -j <n>` or direct script flow | configure/build/install succeeds |
-| no-hetero | Build without CANN | Validate non-device path | no Ascend toolkit required | `bash build.sh -X off` | build succeeds without Ascend dependency |
+| no-hetero | Build without CANN | Validate non-device path | no Ascend toolkit required | `bash build.sh -X cpu` | build succeeds without Ascend dependency |
 | package-python | Default wheel packaging | Validate default package path | Python dev env | `bash build.sh` | output tarball and wheel exist |
 | package-manifest | Release package shape guard | Catch accidental file add/remove/rename in tar/wheel | generated tarball and wheel | `python3 scripts/verify_package_manifest.py --install-dir output --tar-manifest scripts/package_manifest/cmake-release-xoff-python-tar.txt --wheel-manifest scripts/package_manifest/cmake-release-xoff-python-wheel.txt` | tar and wheel path lists match baselines |
 | java-package | Java optional package | Validate JNI/Maven path | Java/Maven env | `bash build.sh -J on` | jar installed under `datasystem/sdk` before tar |

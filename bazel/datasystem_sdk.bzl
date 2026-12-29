@@ -26,8 +26,6 @@ def _datasystem_sdk_tree_impl(ctx):
     else:
         coordinator_path = ""
 
-    urma_libs = ctx.files.urma_libs
-    urma_libs_args = [f.path for f in urma_libs]
     hixl_plugins = ctx.files.hixl_plugins
     hixl_plugin_args = [f.path for f in hixl_plugins]
 
@@ -40,25 +38,14 @@ def _datasystem_sdk_tree_impl(ctx):
 	libcoordinator="$4"
 	out_tar="$5"
 	header_count="$6"
-	urma_libs_count="$7"
-	hixl_plugin_count="$8"
-	shift 8
+	hixl_plugin_count="$7"
+	shift 7
 
 	mkdir -p "$out_dir/cpp/lib"
 	cp -f "$build_tpl" "$out_dir/cpp/BUILD.bazel"
 	cp -f "$libdatasystem" "$out_dir/cpp/lib/libdatasystem.so"
 	if [ -n "$libcoordinator" ] && [ -f "$libcoordinator" ]; then
 	    cp -f "$libcoordinator" "$out_dir/cpp/lib/libdatasystem_coordinator.so"
-	fi
-
-	# Copy URMA so files (urma_libs_count files, flat into cpp/lib/)
-	if [ "$urma_libs_count" -gt 0 ]; then
-	  i=0
-	  while [ "$i" -lt "$urma_libs_count" ] && [ "$#" -ge 1 ]; do
-	    cp -fL "$1" "$out_dir/cpp/lib/"
-	    shift
-	    i=$((i + 1))
-	  done
 	fi
 
 	if [ "$hixl_plugin_count" -gt 0 ]; then
@@ -104,9 +91,8 @@ def _datasystem_sdk_tree_impl(ctx):
         coordinator_path,
         out_tar.path,
         str(len(header_args) // 2),
-        str(len(urma_libs_args)),
         str(len(hixl_plugin_args)),
-    ] + urma_libs_args + hixl_plugin_args + header_args + cmake_args
+    ] + hixl_plugin_args + header_args + cmake_args
 
     inputs_list = [ctx.file.build_tpl, ctx.file.libdatasystem]
     if has_coordinator:
@@ -118,7 +104,6 @@ def _datasystem_sdk_tree_impl(ctx):
             depset(ctx.files.audits),
             depset(ctx.files.headers),
             depset(ctx.files.cmake_config),
-            depset(urma_libs),
             depset(hixl_plugins),
         ],
     )
@@ -143,7 +128,6 @@ datasystem_sdk_tree = rule(
         "libcoordinator": attr.label(allow_single_file = True, mandatory = False),
         "cmake_config": attr.label_list(allow_files = True, default = []),
         "audits": attr.label_list(allow_files = True, default = []),
-        "urma_libs": attr.label_list(allow_files = True, default = []),
         "hixl_plugins": attr.label_list(allow_files = True, default = []),
     },
 )

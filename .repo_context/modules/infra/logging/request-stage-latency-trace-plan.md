@@ -438,7 +438,7 @@ Implementation-readiness notes:
 
 Source of truth checkout: `/home/liudongliang/Desktop/workspace/yhl_datasystem/fix-rpc-latency-trace` (branch
 `fix-rpc-latency-trace`). Build/validate worktree: `.../build_cmake_normal` (branch `build_cmake_normal`, Release,
-Unix Makefiles; thirdparty cached; build cmd `bash build.sh -t build -X off -b cmake -j2`; run UTs with
+Unix Makefiles; thirdparty cached; build cmd `bash build.sh -t build -X cpu -b cmake -j2`; run UTs with
 `LD_LIBRARY_PATH` set to the `/tmp/2d13d9...` thirdparty lib dirs).
 
 1. `src/datasystem/common/log/latency_phase_types.h`
