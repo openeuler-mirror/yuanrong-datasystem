@@ -219,7 +219,9 @@ Status MetricsExporter::CreateFileByPath(const std::string &filePath)
     }
     filePath_ = filePath;
     const mode_t permission = FLAGS_logfile_mode;
-    return OpenFile(filePath, O_CREAT | O_APPEND | O_RDWR, permission, &fd_);
+    RETURN_IF_NOT_OK(OpenFile(filePath, O_CREAT | O_APPEND | O_RDWR, permission, &fd_));
+    fileSize_ = FdFileSize(fd_);
+    return Status::OK();
 }
 
 void MetricsExporter::GetLogFilePath(uint64_t &timestamp, std::string &filePath)
