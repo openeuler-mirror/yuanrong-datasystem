@@ -1,6 +1,6 @@
 # vLLM Ascend v0.30.0rc2 + Yuanrong KV Pool 调测指南
 
-本文以 Qwen2.5-7B-Instruct 单机单卡推理为例，介绍如何在 A2 或 A3 容器中应用 [Yuanrong 后端补丁](001-yuanrong-backend.patch)，并通过 `AscendStoreConnector` 验证 KV Cache 复用。
+本文以 Qwen2.5-7B-Instruct 单机单卡推理为例，介绍如何在 A2 或 A3 容器中应用 [Yuanrong 后端补丁](001-yuanrong-backend.patch)，并通过 `AscendStoreConnector` 验证 KVCache 复用。
 
 ## 依赖与说明
 
@@ -11,7 +11,7 @@
 
 - 宿主机已安装 Docker 和与镜像兼容的昇腾驱动，`npu-smi info` 可查看设备。
 - 容器内使用支持 `DataPlacementPolicy` 和多缓冲区读写的 openYuanrong Datasystem SDK。
-- 两种镜像共用本目录的补丁。多节点部署时，每个节点的容器都需要应用一次，具体部署方式见[多级缓存最佳实践](../../../../docs/source_zh_cn/best_practices/best_practices_for_kvcache.md)。
+- 两种镜像共用本目录的补丁。多节点部署时，每个节点的容器都需要应用一次，其他版本的补丁见[版本与补丁](../../../../docs/source_zh_cn/best_practices/model_deployment/environment.md#版本与补丁)。该指南的启动参数针对 v0.32.0rc1，使用本目录的补丁时请遵循本文的版本要求。
 
 ## 环境准备
 
@@ -95,7 +95,7 @@ dscli start -w \
 
 ### 3. 配置 Yuanrong 后端
 
-`YR_CONFIG_PATH` 指向后端配置文件。`worker_addr` 必须与本节点 Worker 的 `--worker_address` 一致。使用 HCCS 同步写入时，`PREFERRED_META_OWNER` 优先将数据写入元数据所在的 Worker，详见 [RH2D 最佳实践](../../../../docs/source_zh_cn/best_practices/best_practices_for_rh2d.md)。
+`YR_CONFIG_PATH` 指向后端配置文件。`worker_addr` 必须与本节点 Worker 的 `--worker_address` 一致。使用 HCCS 同步写入时，`PREFERRED_META_OWNER` 优先将数据写入元数据所在的 Worker，详见 [Yuanrong 后端配置](../../../../docs/source_zh_cn/best_practices/model_deployment/environment.md#vllm-ascend-yuanrong-后端配置)。
 
 ```bash
 export PYTHONHASHSEED=0

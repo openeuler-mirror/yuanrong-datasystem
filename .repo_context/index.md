@@ -73,6 +73,7 @@ Use it to jump from a question type to the smallest useful document instead of r
 
 | Area | Primary doc | Typical code paths |
 | --- | --- | --- |
+| vLLM Ascend model deployment guides and KVCache setup | `docs/source_zh_cn/best_practices/model_deployment/index.md` | `docs/source_zh_cn/best_practices/model_deployment/environment.md`, `tests/kvconnector/patch/` |
 | global repo map | `modules/overview/repository-overview.md` | `src/datasystem`, `include/datasystem`, `cli`, `tests`, `docs` |
 | repository engineering standards | `modules/overview/engineering-principles.md` | `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/repo-context.mdc`, `.repo_context/playbooks`, `.skills`, touched source/tests |
 | repository-local skills and routing | `modules/overview/repository-skills.md` | `.skills`, `.gitee/PULL_REQUEST_TEMPLATE`, `docs/README_CN.md` |

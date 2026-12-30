@@ -778,17 +778,15 @@ docs/source_zh_cn/
   - trace_rpc_accounting_rfc.md
   - trace_triage_methodology.md
 - best_practices/
+  - model_deployment/
   - best_pracitces_for_ub.md
-  - best_practices_for_kvcache.md
   - best_practices_for_rdma.md
   - best_practices_for_reliabilty.md
-  - best_practices_for_rh2d.md
   - index.md
 - contributor_guide/
   - ai_development_workflow.md
   - contribution.md
 - deployment/
-  - examples/
   - deploy.md
   - dsbench.md
   - dscli.md

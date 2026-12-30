@@ -1,0 +1,191 @@
+/* Furo loads this stylesheet only on the model guides and their landing page. */
+body {
+    --font-stack: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --toc-font-size: 0.8125rem;
+    --guide-ink: #253449;
+    --guide-heading: #142339;
+    --guide-link: #165cb2;
+    --guide-code: #f6f8fb;
+    --guide-border: #dfe6ef;
+    --guide-string: #146956;
+    --guide-variable: #354fa0;
+}
+
+@media (prefers-color-scheme: dark) {
+    body:not([data-theme="light"]) {
+        --guide-ink: #d1d9e5;
+        --guide-heading: #eff4fa;
+        --guide-link: #8dbffb;
+        --guide-code: #1d2635;
+        --guide-border: #384455;
+        --guide-string: #91d9c1;
+        --guide-variable: #afc5ff;
+    }
+}
+
+body[data-theme="dark"] {
+    --guide-ink: #d1d9e5;
+    --guide-heading: #eff4fa;
+    --guide-link: #8dbffb;
+    --guide-code: #1d2635;
+    --guide-border: #384455;
+    --guide-string: #91d9c1;
+    --guide-variable: #afc5ff;
+}
+
+article {
+    font-size: 1rem;
+    line-height: 1.75;
+    color: var(--guide-ink);
+    --color-link: var(--guide-link);
+    --color-link--visited: var(--guide-link);
+    --sd-color-tabs-label-active: var(--guide-link);
+    --sd-color-tabs-underline-active: var(--guide-link);
+}
+
+article :is(h1, h2, h3, h4) {
+    color: var(--guide-heading);
+    font-weight: 600;
+    line-height: 1.4;
+    padding-inline: 0;
+    margin-inline: 0;
+    border-radius: 0;
+    text-wrap: pretty;
+    scroll-margin-top: 1.25rem;
+}
+
+article h1 {
+    font-size: clamp(1.5rem, 2.4vw, 1.875rem);
+    margin: 1.5rem 0 1rem;
+}
+
+article h2 {
+    font-size: 1.375rem;
+    margin: 2.25rem 0 0.875rem;
+    border-bottom: 1px solid var(--guide-border);
+    padding-bottom: 0.5rem;
+}
+
+article h3 {
+    font-size: 1.125rem;
+    margin: 1.625rem 0 0.625rem;
+}
+
+article p, article :is(ul, ol) {
+    margin-block: 0.75rem;
+    line-height: 1.75;
+}
+
+article li + li {
+    margin-top: 0.375rem;
+}
+
+article .sd-tab-set > label.sd-tab-label {
+    padding: 0.375rem 1.375rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--color-foreground-secondary);
+}
+
+article .sd-tab-set > input:checked + label.sd-tab-label {
+    color: var(--guide-link);
+}
+
+article .sd-tab-set > .sd-tab-content {
+    padding-top: 0.625rem;
+}
+
+article img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 1.25rem auto;
+}
+
+article code.literal {
+    font-size: 0.9em;
+    color: inherit;
+    background: var(--guide-code);
+    border: 0;
+    padding: 0.08em 0.22em;
+    overflow-wrap: anywhere;
+}
+
+article div.highlight {
+    margin: 0;
+    border-radius: 0.5rem;
+    border: 1px solid var(--guide-border);
+    background: var(--guide-code);
+}
+
+article div.highlight pre {
+    padding: 1rem 1.25rem;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--guide-ink);
+    background: transparent;
+}
+
+article .highlight-text .highlight {
+    background: transparent;
+    border-width: 0 0 0 3px;
+    border-radius: 0;
+}
+
+article .highlight-text .highlight pre {
+    padding: 0.5rem 0.875rem;
+}
+
+article .highlight-text .copybtn {
+    display: none;
+}
+
+article .highlight-bash .highlight :is(.nb, .nv, .k, .se, .o) {
+    color: var(--guide-variable);
+}
+
+article .highlight-bash .highlight :is(.s1, .s2, .s, .sh) {
+    color: var(--guide-string);
+}
+
+article table.docutils {
+    font-size: 0.9375rem;
+    line-height: 1.6;
+}
+
+article .sd-tab-content table.docutils {
+    width: 100%;
+}
+
+article .sd-tab-content table.docutils :is(th, td):first-child {
+    text-align: left;
+}
+
+@media (min-width: 48rem) {
+    article .sd-tab-content table.docutils :is(th, td) {
+        padding: 0.5rem 1rem;
+        width: 28%;
+    }
+
+    article .sd-tab-content table.docutils :is(th, td):first-child {
+        width: 44%;
+    }
+}
+
+@media (max-width: 48rem) {
+    article h1 {
+        font-size: 1.375rem;
+    }
+
+    article h2 {
+        font-size: 1.25rem;
+        margin-top: 1.75rem;
+    }
+
+    article div.highlight pre {
+        font-size: 0.8125rem;
+        padding: 0.875rem;
+    }
+}

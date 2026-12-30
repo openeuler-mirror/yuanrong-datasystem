@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="622" viewBox="0 0 900 622" role="img" aria-labelledby="title desc">
+  <title id="title">A3 1P + 1D</title>
+  <desc id="desc">各节点的 vLLM Worker 内置 openYuanrong SDK，通过本机 Worker 读写同一个 KVCache 池。节点 0 的 Coordinator 管理所有 Worker。</desc>
+  <defs>
+    <marker id="kv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#006853"/></marker>
+  </defs>
+  <g text-anchor="middle" font-family="Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <rect x="1" y="1" width="898" height="620" rx="14" fill="#ffffff" stroke="#d6e2ef" stroke-width="1.6"/>
+    <text x="78" y="35.0" font-size="20" fill="#233750" font-weight="600">A3 1P + 1D</text>
+    <rect x="526" y="20" width="16" height="16" rx="4" fill="#1d519f" stroke="#1d519f" stroke-width="1.6"/>
+    <text x="635" y="34.0" font-size="17" fill="#1d519f" font-weight="600">vLLM-Ascend / vLLM</text>
+    <rect x="742" y="20" width="16" height="16" rx="4" fill="#006853" stroke="#006853" stroke-width="1.6"/>
+    <text x="824" y="34.0" font-size="17" fill="#006853" font-weight="600">openYuanrong</text>
+    <rect x="16" y="54" width="424" height="552" rx="14" fill="#f8fafd" stroke="#adbed0" stroke-width="1.6"/>
+    <text x="77" y="93.0" font-size="20" fill="#233750" font-weight="600">节点 0</text>
+    <rect x="292" y="66" width="132" height="40" rx="8" fill="#eaf2ff" stroke="#709fe7" stroke-width="1.6"/>
+    <text x="358.0" y="92.7" font-size="19" fill="#1d519f" font-weight="600">请求代理</text>
+    <rect x="32.0" y="118" width="392" height="170" rx="10" fill="#eaf2ff" stroke="#709fe7" stroke-width="1.6"/>
+    <text x="228.0" y="150.7" font-size="22" fill="#1d519f" font-weight="600">vLLM-Ascend</text>
+    <text x="228.0" y="177.7" font-size="19" fill="#1d519f" font-weight="400">Prefill</text>
+    <rect x="44.0" y="188" width="368" height="92" rx="8" fill="#ffffff" stroke="#709fe7" stroke-width="1.6"/>
+    <text x="228.0" y="218.0" font-size="20" fill="#1d519f" font-weight="600">vLLM Worker × 16</text>
+    <rect x="55.0" y="232" width="346" height="39" rx="6" fill="#dcf6eb" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="228.0" y="258.1" font-size="19" fill="#006853" font-weight="600">openYuanrong SDK</text>
+    <rect x="460" y="54" width="424" height="460" rx="14" fill="#f8fafd" stroke="#adbed0" stroke-width="1.6"/>
+    <text x="672.0" y="93.3" font-size="21" fill="#233750" font-weight="600">节点 1</text>
+    <rect x="476.0" y="118" width="392" height="170" rx="10" fill="#eaf2ff" stroke="#709fe7" stroke-width="1.6"/>
+    <text x="672.0" y="150.7" font-size="22" fill="#1d519f" font-weight="600">vLLM-Ascend</text>
+    <text x="672.0" y="177.7" font-size="19" fill="#1d519f" font-weight="400">Decode</text>
+    <rect x="488.0" y="188" width="368" height="92" rx="8" fill="#ffffff" stroke="#709fe7" stroke-width="1.6"/>
+    <text x="672.0" y="218.0" font-size="20" fill="#1d519f" font-weight="600">vLLM Worker × 16</text>
+    <rect x="499.0" y="232" width="346" height="39" rx="6" fill="#dcf6eb" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="672.0" y="258.1" font-size="19" fill="#006853" font-weight="600">openYuanrong SDK</text>
+    <rect x="6" y="349" width="888" height="159" rx="14" fill="#effcf6" stroke="#006853" stroke-width="2.3"/>
+    <text x="450" y="380.1" font-size="23" fill="#006853" font-weight="600">KVCache 池</text>
+    <path d="M228.0 274 L228.0 346" stroke="#006853" stroke-width="2.5" marker-end="url(#kv)" marker-start="url(#kv)"/>
+    <text x="278.0" y="324.3" font-size="18" fill="#006853" font-weight="600">KV 访问</text>
+    <rect x="32" y="390" width="392" height="98" rx="10" fill="#dcf6eb" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="228.0" y="421.4" font-size="21" fill="#006853" font-weight="600">Worker</text>
+    <rect x="42" y="436" width="144" height="40" rx="8" fill="#ffffff" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="114.0" y="462.6" font-size="19" fill="#006853" font-weight="600">DDR</text>
+    <rect x="194" y="436" width="220" height="40" rx="8" fill="#ffffff" stroke="#3ca689" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="304.0" y="462.3" font-size="18" fill="#006853" font-weight="600">SSD（可选）</text>
+    <path d="M672.0 274 L672.0 346" stroke="#006853" stroke-width="2.5" marker-end="url(#kv)" marker-start="url(#kv)"/>
+    <text x="722.0" y="324.3" font-size="18" fill="#006853" font-weight="600">KV 访问</text>
+    <rect x="476" y="390" width="392" height="98" rx="10" fill="#dcf6eb" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="672.0" y="421.4" font-size="21" fill="#006853" font-weight="600">Worker</text>
+    <rect x="486" y="436" width="144" height="40" rx="8" fill="#ffffff" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="558.0" y="462.6" font-size="19" fill="#006853" font-weight="600">DDR</text>
+    <rect x="638" y="436" width="220" height="40" rx="8" fill="#ffffff" stroke="#3ca689" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="748.0" y="462.3" font-size="18" fill="#006853" font-weight="600">SSD（可选）</text>
+    <rect x="140.0" y="546" width="176" height="46" rx="8" fill="#dcf6eb" stroke="#3ca689" stroke-width="1.6"/>
+    <text x="228.0" y="576.4" font-size="21" fill="#006853" font-weight="600">Coordinator</text>
+    <path d="M228.0 543 L228.0 491" stroke="#006853" stroke-width="2.5" marker-end="url(#kv)" stroke-dasharray="6 5"/>
+    <path d="M228.0 529 H672.0" stroke="#006853" stroke-width="2.5" stroke-dasharray="6 5"/>
+    <path d="M672.0 529 L672.0 491" stroke="#006853" stroke-width="2.5" marker-end="url(#kv)" stroke-dasharray="6 5"/>
+    <text x="580" y="575.6" font-size="19" fill="#006853" font-weight="400">管理各节点的 Worker</text>
+  </g>
+</svg>
