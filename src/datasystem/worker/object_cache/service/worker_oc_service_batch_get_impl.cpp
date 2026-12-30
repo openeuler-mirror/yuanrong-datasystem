@@ -262,6 +262,7 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
     std::map<ReadKey, StagedRefill> stagedRefills;
     std::vector<master::QueryMetaInfoPb> payloadIndexMetas;
     payloadIndexMetas.reserve(queryMetas.size());
+    size_t failedSpillReads = 0;
     for (auto &queryMeta : queryMetas) {
         const auto &meta = queryMeta.meta();
         const auto &objectKey = meta.object_key();
@@ -292,7 +293,12 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
                 MarkRemoteGetFailure(request.get(), objectKey, setEntryRc);
                 UpdateLastBatchError(setEntryRc, lastRc);
                 failedIds.emplace(meta.object_key());
-                LOG(ERROR) << lastRc;
+                if (setEntryRc.GetCode() == K_IO_ERROR && HasSpillIoError(iter->first, meta.version())) {
+                    // FinishSpilledObjectRead already logged the key and cause. No remote pull was attempted.
+                    ++failedSpillReads;
+                } else {
+                    LOG(ERROR) << setEntryRc;
+                }
                 continue;
             }
             GetObjectInfo info;
@@ -394,7 +400,7 @@ Status WorkerOcServiceGetImpl::GetObjectsFromAnywhereBatched(std::vector<master:
         HandleGetFailureHelper(entry);
         infoIter++;
     }
-    if (successIds.size() != (queryMetas.size() - payloadIndexMetas.size())) {
+    if (successIds.size() + failedSpillReads != (queryMetas.size() - payloadIndexMetas.size())) {
         LOG(ERROR) << "Failed to get object data from remote. " << successIds.size() << " objects pulled success: ["
                    << VectorToString(successIds) << "], meta data num: " << queryMetas.size()
                    << " lastRc: " << lastRc.ToString();
@@ -727,6 +733,11 @@ Status WorkerOcServiceGetImpl::ProcessBatchResponse(
         }
         HandleBatchSubResponsePart2(subRc, address, metaIter, objectKV, checkConnectStatus, tryGetFromElsewhere, read,
                                     needEvictObjs);
+        // Disabled L2 fallback would flatten a retryable replica miss into K_NOT_FOUND_IN_L2CACHE.
+        if (subRc.GetCode() == K_WORKER_PULL_OBJECT_NOT_FOUND && !FLAGS_enable_l2_cache_fallback
+            && HasSpillIoError(*readKey, metaIter->version())) {
+            tryGetFromElsewhere = false;
+        }
         if (subRc.IsError() && tryGetFromElsewhere) {
             point.RecordAndReset(PerfKey::WORKER_HANDLE_BATCH_SUB_FOR_L2);
             Timer timer;
@@ -948,7 +959,9 @@ Status WorkerOcServiceGetImpl::BatchGetObjectFromRemoteOnLock(const std::string 
                                                 reqPb, useFastTransport };
             rc = BatchGetObjectFromRemoteWorker(batch, traceConfig.rpcSlowerThanUs, rspPb, payloads, build);
         }
-        ReportBatchGetOutcome(address, rc, rspPb, detail);
+        if (!address.empty()) {
+            ReportBatchGetOutcome(address, rc, rspPb, detail);
+        }
         point.Record();
         point.RecordAndReset(PerfKey::WORKER_BATCH_GET_HANDLE_RESPONSE);
         lastRc = ProcessBatchResponse(address, checkConnectStatus, infos, request, rc, rspPb, payloads, successIds,

@@ -1522,8 +1522,8 @@ public:
             .metadataRpcFailureReported = {} };
         rateController_ =
             std::make_shared<MigrateDataRateController>(FLAGS_data_migrate_rate_limit_mb * 1024ul * 1024ul);
-        impl_ = std::make_shared<WorkerOcServiceGetImpl>(param, nullptr, nullptr, nullptr,
-                                                         HostPort("127.0.0.1:18888"), rateController_);
+        impl_ = std::make_shared<WorkerOcServiceGetImpl>(param, nullptr, nullptr, nullptr, localAddress_,
+                                                         rateController_);
         TimerQueue::GetInstance()->Initialize();
     }
 
@@ -2238,6 +2238,8 @@ TEST_F(NotifyRemoteGetMigrationTest, SpillIoErrorOnlyFailsSameVersionWithoutAlte
         }
     };
     check(K_IO_ERROR);
+    meta.set_address(localAddress_.ToString());
+    check(K_IO_ERROR);
     meta.set_address(leavingWorkerAddress_.ToString());
     check(K_OK);
     meta.clear_address();
@@ -2246,6 +2248,45 @@ TEST_F(NotifyRemoteGetMigrationTest, SpillIoErrorOnlyFailsSameVersionWithoutAlte
     meta.clear_payload_indexs();
     meta.mutable_meta()->set_version(2);
     check(K_OK);
+}
+
+TEST_F(NotifyRemoteGetMigrationTest, SpillFailureStopsOnMissingReplica)
+{
+    ScopedRequestContext context;
+    constexpr uint64_t version = 1;
+    constexpr char pull[] = "worker.remote_get_failed";
+    constexpr char noRetry[] = "TryGetObjectFromRemote.NoRetry";
+    DS_ASSERT_OK(inject::Set(pull, "return(K_WORKER_PULL_OBJECT_NOT_FOUND)"));
+    Raii clear([&] {
+        (void)inject::Clear(pull);
+        (void)inject::Clear(noRetry);
+    });
+    auto check = [&](const std::string &key, uint64_t metaVersion, size_t queries, StatusCode expected) {
+        RemoteGetCleanupState state;
+        InstallRemoteGetFailureApi(key, metaVersion, metaVersion, state);
+        auto entry = MakeSpilledEntry();
+        const auto *original = entry->Get();
+        DS_ASSERT_OK(objectTable_->Insert(key, entry));
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        request->GetObjects().try_emplace(key);
+        GetRequestContext()->reqTimeoutDuration.Init(REMOTE_GET_CLEANUP_TIMEOUT_MS);
+        ReadKey readKey(key);
+        readKey.spillFailure = { version, K_IO_ERROR };
+        DS_ASSERT_OK(impl_->TryGetObjectFromRemote(0, request, { readKey }));
+        if (metaVersion == version) {
+            ExpectSpillPreserved(*entry, original);
+        }
+        EXPECT_EQ(state.queryMetaCalls, queries);
+        EXPECT_EQ(state.removeMetaCalls, 1u);
+        EXPECT_EQ(state.removedVersion, metaVersion);
+        EXPECT_EQ(state.removeCause, master::RemoveMetaReqPb::ROLLBACK_UNACK);
+        EXPECT_EQ(request->GetObjects().at(key).rc.GetCode(), expected);
+        EXPECT_EQ(request->GetReadyCount(), 1u);
+    };
+    check("spill-missing-replica", version, 2, K_IO_ERROR);
+    DS_ASSERT_OK(inject::Set(noRetry, "call()"));
+    check("spill-no-retry-budget", version, 1, K_IO_ERROR);
+    check("spill-new-version", version + 1, 1, K_NOT_FOUND);
 }
 
 TEST_F(NotifyRemoteGetMigrationTest, SpillOomSkipsSameVersionBeforeResolvedRemotePull)

@@ -430,6 +430,11 @@ private:
      */
     Status TryGetObjectFromLocal(std::shared_ptr<GetRequest> &request, std::set<ReadKey> &remoteObjectKeys);
 
+    static bool HasSpillIoError(const ReadKey &key, uint64_t version)
+    {
+        return key.spillFailure.code == K_IO_ERROR && key.spillFailure.Matches(version);
+    }
+
     static void MarkRemoteGetFailure(GetRequest *request, const std::string &key, const Status &status);
 
     /**
@@ -455,10 +460,12 @@ private:
      * @param[in] failedKeyVersions Last failed version per key, before recording the current attempt.
      * @param[in,out] needRetryIds Keys pending retry. Completed keys are removed.
      * @param[in,out] request Non-subscribing Get request that records K_NOT_FOUND for each completed key.
+     *                        A repeated spill miss records K_IO_ERROR even for subscribing Gets.
+     * @param[in] checkSoleSource Restrict topology-based misses to ordinary non-subscribing Gets.
      */
     void FinishGetsWithMissingSource(const std::vector<master::QueryMetaInfoPb> &queryMetas,
                                      const std::unordered_map<std::string, uint64_t> &failedKeyVersions,
-                                     std::set<ReadKey> &needRetryIds, GetRequest &request) const;
+                                     std::set<ReadKey> &needRetryIds, GetRequest &request, bool checkSoleSource) const;
 
     /**
      * @brief Delete failed objects not ack meta info.
