@@ -21,7 +21,8 @@
 - Related design docs:
   - `../../../modules/quality/cmake-build/design.md`
 - Related tests or validation entrypoints:
-  - `bash build.sh -X off`
+  - `bash build.sh -X cpu`
+  - `python3 -m unittest discover -s tests/scripts -p test_packaging.py`
   - `bash build.sh -t build`
   - `bash build.sh -i on`
   - `bash build.sh -J on`
@@ -119,8 +120,8 @@
 ## Validation Plan
 
 - Fast checks:
-  - `bash build.sh -X off -i on -j <n>`
-  - `bash build.sh -t build -X off -j <n>`
+  - `bash build.sh -X cpu -i on -j <n>`
+  - `bash build.sh -t build -X cpu -j <n>`
 - Package checks:
   - `bash build.sh`
   - confirm `output/yr-datasystem-v*.tar.gz`
@@ -133,7 +134,7 @@
   - hetero NPU build in an Ascend environment for `BUILD_HETERO_NPU` changes
   - RDMA/URMA build environment for `BUILD_WITH_RDMA`, `BUILD_WITH_URMA`, or `BUILD_PIPLN_H2D` changes
 - Negative-path verification:
-  - `bash build.sh -X off` still avoids Ascend dependency
+  - `bash build.sh -X cpu` still avoids Ascend dependency
   - `bash build.sh -P off` does not require Python wheel packaging
 
 ## Review Checklist

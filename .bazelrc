@@ -39,7 +39,7 @@ build:urma --copt=-DUSE_URMA
 build:urma --copt=-DURMA_OVER_UB
 
 # URMA package download mode (uncomment to download the URMA SDK package instead
-# of relying on a system-installed /usr/lib64/liburma.so).
+# of relying on system-installed UMDK headers).
 # When commented out, the urma_pkg_repository rule falls back to /usr/include.
 # build:urma --repo_env=URMA_PKG_URL=<url>
 # build:urma --repo_env=URMA_PKG_SHA256=<sha256>

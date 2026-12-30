@@ -4,7 +4,7 @@ This directory stores file-level package shape baselines for generated release a
 
 Current baseline:
 
-- `cmake-release-xoff-python-tar.txt`: deployment tarball paths for the CMake release build with Python packaging enabled, Java/Go disabled, and hetero disabled with `-X off`.
+- `cmake-release-xoff-python-tar.txt`: deployment tarball paths for the CMake release build with Python packaging enabled, Java/Go disabled, and `-X cpu`.
 - `cmake-release-xoff-python-wheel.txt`: Python wheel paths for the same build profile.
 
 Validate a generated package after `build.sh` completes:

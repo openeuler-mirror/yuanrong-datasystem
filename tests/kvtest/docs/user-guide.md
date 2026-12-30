@@ -60,12 +60,12 @@ cd tests/kvtest
 
 ```bash
 cd tests/kvtest
-./build.sh -b bazel -M on
+./build.sh -b bazel -X cpu:ub
 ```
 
-`-M on` 与仓库根目录 `build.sh` 的 URMA 开关保持一致，在 Bazel 模式下传递 `--config=urma`。Bazel
+`-X cpu:ub` 与仓库根目录 `build.sh` 的 URMA 开关保持一致，在 Bazel 模式下传递 `--config=urma`。Bazel
 kvtest 不会动态加载外部 `libdatasystem.so`，所以 URMA 必须在 kvtest 本身的构建命令中开启。默认
-`-M off`；CMake kvtest 的能力由其链接的预构建 SDK 决定。
+`-X cpu`；CMake kvtest 的能力由其链接的预构建 SDK 决定。
 
 可选 CMake 模式，**两种后端可编译期切换**：
 

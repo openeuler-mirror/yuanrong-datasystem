@@ -4,6 +4,15 @@
 #  ASCEND_LIBRARY, Location of libascendcl's shared
 #  ASCEND_FOUND, whether ascend has been found
 
+if (NOT "${DS_ASCEND_ROOT}" STREQUAL "${Ascend_ROOT}")
+    foreach(_entry ASCEND_INCLUDE_DIR ASCEND_LIBRARY HCCL_LIBRARY CANN_HIXL_LIBRARY ASCEND_HIXL_INCLUDE_DIR
+            ASCEND_HIXL_TYPES_HEADER ASCEND_HIXL_VERSION_HEADER ASCEND_HIXL_VERSION_INFO METADEF_LIBRARY
+            ASCEND_ADXL_HEADER ASCEND_ADXL_LIBRARY)
+        unset(${_entry} CACHE)
+    endforeach()
+    set(DS_ASCEND_ROOT "${Ascend_ROOT}" CACHE INTERNAL "Root used for Ascend discovery")
+endif()
+
 find_path(ASCEND_INCLUDE_DIR acl/acl.h
         DOC   "Path to the ASCEND header file"
         HINTS ${Ascend_ROOT}/include

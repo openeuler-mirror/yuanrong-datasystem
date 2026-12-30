@@ -6,7 +6,7 @@ the current protocol does not provide TLS or cluster identity authentication.
 ## 1. Build the Python Module
 
 The transfer_engine wheel is no longer published separately. The `_transfer_engine` extension module is built with
-CMake and packaged into the main datasystem wheels (`python/setup.py` collects `_transfer_engine*.so` into
+CMake (`bash build.sh -X npu`) and packaged into the main datasystem wheel (`setup.py` collects `_transfer_engine*.so` into
 `yr/datasystem`).
 
 ### Option A: artifact script

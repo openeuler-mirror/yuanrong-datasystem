@@ -7,6 +7,8 @@ def _list(values):
     return "[" + ", ".join([_quote(value) for value in values]) + "]"
 
 def _ascend_root(repository_ctx):
+    if repository_ctx.os.environ.get("DS_DISABLE_ASCEND") == "1":
+        return "/nonexistent/datasystem-disabled-ascend"
     home = repository_ctx.os.environ.get("ASCEND_HOME_PATH")
     if home:
         return home
@@ -221,6 +223,7 @@ _ascend_configure = repository_rule(
     implementation = _ascend_configure_impl,
     local = True,
     environ = [
+        "DS_DISABLE_ASCEND",
         "ASCEND_CUSTOM_PATH",
         "ASCEND_HOME_PATH",
     ],

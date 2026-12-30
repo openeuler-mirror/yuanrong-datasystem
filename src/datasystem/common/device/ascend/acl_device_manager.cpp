@@ -82,7 +82,7 @@ void AclDeviceManager::Init()
 #else
     waitPost_->SetWithStatus(
         Status(K_RUNTIME_ERROR,
-               "Heterogeneous api is currently unavailable. Ensure that the compilation switch '-X on' is enabled when "
+               "Heterogeneous api is currently unavailable. Ensure that the compilation switch '-X npu' is enabled when "
                "building datasystem."));
 #endif
 }

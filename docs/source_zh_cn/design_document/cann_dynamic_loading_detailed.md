@@ -62,7 +62,7 @@ Common/RDMA/HIXL 及其 CMake、Bazel、SDK、Service、Python 分发链路；`t
 | 事项 | 归属 |
 |---|---|
 | `transfer_engine` 的 HIXL 动态加载 | 独立后续设计 |
-| 无 CANN SDK 的 NPU 编译 | 构建环境管理；`-X on` 仍要求 CANN SDK |
+| 无 CANN SDK 的 NPU 编译 | 构建环境管理；`-X npu` 仍要求 CANN SDK |
 | ACL/HCCL/CUDA 插件重构 | 既有设备插件模块 |
 | HCCS 失败后自动切换 ROCE | Remote H2D 策略语义，不在本次新增 |
 | 修改公开 SDK、RPC 或 protobuf | 明确禁止 |
@@ -221,7 +221,6 @@ cmake/modules/FindAscend.cmake               # 改造：区分 HIXL 编译信息
 cmake/package.cmake                          # 改造：SDK Service Python 安装插件
 scripts/build_cmake.sh                       # 改造：插件 strip 与符号文件顺序
 setup.py                                     # 改造：完整包依赖保留白名单
-python/setup.py                              # 改造：Python SDK 依赖保留白名单
 bazel/ascend_configure.bzl                   # 改造：主体不再继承 HIXL linkopts
 
 tests/ut/common/rdma/
@@ -870,7 +869,7 @@ RoCE 客户端使用 `InitClientRoce`，Worker 启用 RoCE 设备时使用 `Init
 
 ### 5.4 发布产物约定
 
-`libds_hixl_plugin.so` 是新增的可选叶子产物，但在 `-X on` 且构建支持 HIXL 时必须随核心发布包安装。
+`libds_hixl_plugin.so` 是新增的可选叶子产物，在 `-X npu` 时必须随核心发布包安装。
 它不是下游链接接口，不进入导出的 Datasystem CMake target 链接库列表。
 核心库嵌入的 SHA256 必须对应发布目录和 whl 中实际加载的插件文件；发布脚本按 `acl_plugin` 同类 hash 校验
 产物处理，hash 生成后不能在 Python 打包阶段再次 strip。
@@ -939,7 +938,7 @@ compaction 或数据迁移影响。
 | PR1 | CMake 移除 `common_rdma` 的三个 CANN 链接项并建立插件 hash 依赖 | P2 |
 | PR1 | Bazel 拆分主体与插件目标并新增最终产物 hash genrule | P2 |
 | PR1 | 更新两套 C++ SDK、Service 和两条 Python 打包路径 | P2 |
-| PR1 | 更新 `setup.py`、`python/setup.py` 白名单与 `build_cmake.sh` strip 例外 | P2 |
+| PR1 | 更新 `setup.py` 白名单与 `build_cmake.sh` strip 例外 | P2 |
 | PR1 | 增加核心和插件 ELF、符号、hash、安装位置自动审计 | P2 |
 
 ### 7.3 测试、性能与文档

@@ -71,10 +71,12 @@ if (BUILD_WITH_URMA_MOCK)
     target_include_directories(mlcachedirect_os_transport_static PUBLIC
         ${MLCacheDirect_SOURCE_DIR}/mock
     )
-    target_link_libraries(mlcachedirect_os_transport_static PUBLIC Threads::Threads)
 else()
-    target_link_libraries(mlcachedirect_os_transport_static PUBLIC Threads::Threads ${URMA_LIBRARY})
+    foreach(_post jfs jfr jetty_send jetty_recv)
+        target_link_options(mlcachedirect_os_transport_static INTERFACE "-Wl,--wrap=urma_post_${_post}_wr")
+    endforeach()
 endif()
+target_link_libraries(mlcachedirect_os_transport_static PUBLIC Threads::Threads)
 
 set(OS_TRANSPORT_INCLUDE_DIR ${MLCacheDirect_PREFIXED_INCLUDE_DIR})
 set(MLCacheDirect_INCLUDE_DIR ${MLCacheDirect_SOURCE_DIR}/include)

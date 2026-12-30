@@ -79,10 +79,8 @@ function _bazel_build_configs() {
     echo "--config=coverage"
   fi
 
-  # Hetero
-  if is_on "${BUILD_HETERO}"; then
-    echo "--config=hetero"
-  fi
+  # A CPU build must not pick up the optional HIXL plugin from the host.
+  echo "--repo_env=DS_DISABLE_ASCEND=1"
 
   # Pipeline H2D
   if is_on "${BUILD_PIPLN_H2D}"; then
@@ -204,17 +202,11 @@ function build_datasystem_bazel() {
   if is_on "${BUILD_INCREMENT}"; then
     echo -e "-- [INFO] bazel mode: ignoring -i (incremental) option, bazel is incremental by default."
   fi
-  if is_on "${DOWNLOAD_UB}"; then
-    echo -e "-- [INFO] bazel mode: ignoring -D (download UB) option."
-  fi
   if is_on "${PACKAGE_JAVA}"; then
     echo -e "-- [INFO] bazel mode: -J (Java API) not yet supported."
   fi
   if is_on "${PACKAGE_GO}"; then
     echo -e "-- [INFO] bazel mode: -G (Go SDK) not yet supported."
-  fi
-  if is_on "${BUILD_WITH_RDMA}"; then
-    echo -e "-- [INFO] bazel mode: -A (RDMA) not yet supported."
   fi
 
   # Check bazel is available
@@ -411,7 +403,15 @@ function _bazel_install_outputs() {
           || ! -f "${execution_root}/${wheel_file}" ]]; then
       go_die "-- expected one existing wheel output!"
     fi
+    local urma_source=system
+    if is_on "${BUILD_WITH_URMA}"; then
+      local output_base
+      output_base=$(bazel info "$@" output_base) || go_die "-- failed to locate Bazel output base!"
+      urma_source=$(cat "${output_base}/external/local_urma/source") || go_die "-- failed to read URMA header source!"
+    fi
     python3 "${DATASYSTEM_DIR}/scripts/package_pypi.py" "${execution_root}/${wheel_file}" "${INSTALL_DIR}" \
+      --urma="${urma_source}" --features="${BUILD_FEATURES}" --build-type="${BUILD_TYPE}" --pipeline="${BUILD_PIPLN_H2D}" \
+      --jemalloc="${bazel_bin}/external/jemalloc_kvc/libjemalloc.a" \
       || go_die "-- failed to repair Bazel wheel!"
   fi
 

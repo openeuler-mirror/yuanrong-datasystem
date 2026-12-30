@@ -938,7 +938,7 @@ TEST_F(LEVEL1_KVClientMemoryRebalanceTest, RebalanceTargetActiveScaleInDoesNotLo
 // Verifies the NotifyRemoteGet admission fix on the URMA write path
 // (FastMigrateTransport2).
 //
-// CI builds with -M on auto-fallback to URMA mock when liburma.so is absent,
+// CI builds use mock URMA when the real runtime is absent,
 // so this test runs as a normal level1 case. For local debugging with
 // explicit mock: build.sh -d -t build -U on.
 TEST_F(LEVEL1_KVClientMemoryRebalanceTest, RebalanceTargetActiveScaleInUrmaDoesNotLoseData)

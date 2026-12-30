@@ -10,6 +10,18 @@ else()
 endif()
 
 find_package(Ascend REQUIRED)
+get_filename_component(_cann_root "${ASCEND_INCLUDE_DIR}" DIRECTORY)
+set(DS_CANN_VERSION "")
+foreach(_version_file IN ITEMS version.info ascend_toolkit_install.info
+        "${CMAKE_SYSTEM_PROCESSOR}-linux/ascend_toolkit_install.info" cann_install.info)
+    if (EXISTS "${_cann_root}/${_version_file}")
+        file(STRINGS "${_cann_root}/${_version_file}" _cann_version REGEX "^[Vv]ersion=[0-9]" LIMIT_COUNT 1)
+        if (_cann_version MATCHES "^[Vv]ersion=([0-9]+[.][0-9]+[.][0-9A-Za-z._+-]+)")
+            set(DS_CANN_VERSION "${CMAKE_MATCH_1}")
+            break()
+        endif()
+    endif()
+endforeach()
 
 include_directories(SYSTEM ${ASCEND_INCLUDE_DIR})
 include_directories(SYSTEM ${ASCEND_INCLUDE_DIR}/experiment/msprof)

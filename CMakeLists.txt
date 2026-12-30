@@ -217,6 +217,9 @@ get_git_hash(GIT_HASH)
 get_git_branch(GIT_BRANCH)
 message(STATUS "GIT COMMIT: ${GIT_HASH}; BRANCH: ${GIT_BRANCH}")
 
+if (BUILD_WITH_URMA AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    message(FATAL_ERROR "cpu:ub requires aarch64")
+endif()
 # Import the third party we depends.
 include(cmake/dependency.cmake)
 
@@ -237,6 +240,9 @@ if (WITH_TESTS)
 endif ()
 
 add_subdirectory(src/datasystem)
+if (BUILD_HETERO AND BUILD_HETERO_NPU AND NOT TARGET ds_hixl_plugin)
+    message(FATAL_ERROR "NPU requires CANN and HIXL >= 8.5.2 for RoCE and HCCS")
+endif()
 add_subdirectory(dsbench)
 
 if (WITH_TESTS)

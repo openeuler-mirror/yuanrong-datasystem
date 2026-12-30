@@ -31,7 +31,7 @@ set -euo pipefail
 #   -r, --release     Release build (default)
 #   -c, --clean       Clean build directory first (cmake) / bazel clean first (bazel)
 #   -b, --build SYS   Build system: cmake or bazel (default: bazel)
-#   -M on|off         Build the Bazel kvtest with URMA support (default: off)
+#   -X cpu|cpu:ub     Build the Bazel kvtest with optional URMA (default: cpu)
 #   -x on|off         Build all three Bazel tools with jemalloc profiling support (default: off)
 #   --use-httplib     cmake mode only: build httplib+std::thread backend instead of
 #                     the default brpc+bthread backend. The brpc backend reuses the
@@ -68,16 +68,13 @@ while [[ $# -gt 0 ]]; do
         -j|--jobs)  JOBS="$2"; shift 2 ;;
         -d|--debug) BUILD_TYPE="Debug"; shift ;;
         -r|--release) BUILD_TYPE="Release"; shift ;;
-        -M)
-            if [[ $# -lt 2 ]]; then
-                echo "ERROR: -M requires on or off"
-                exit 1
-            fi
-            if [[ "$2" != "on" && "$2" != "off" ]]; then
-                echo "ERROR: invalid value '$2' for -M, choose from on or off"
-                exit 1
-            fi
-            BUILD_WITH_URMA="$2"; shift 2 ;;
+        -X)
+            case "${2:-}" in
+                cpu) BUILD_WITH_URMA=off ;;
+                cpu:ub) BUILD_WITH_URMA=on ;;
+                *) echo "ERROR: -X requires cpu or cpu:ub"; exit 1 ;;
+            esac
+            shift 2 ;;
         -x)
             if [[ $# -lt 2 ]]; then
                 echo "ERROR: -x requires on or off"
@@ -95,11 +92,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# -M drives the Bazel --config=urma flag; it has no cmake-mode equivalent and
+# cpu:ub drives the Bazel --config=urma flag; it has no cmake-mode equivalent and
 # must not be silently ignored under cmake (a stale cmake build would proceed
 # and fail later on the SDK check with a misleading error). Fail fast instead.
 if [[ "$BUILD_WITH_URMA" == "on" && "$BUILD_SYSTEM" != "bazel" ]]; then
-    echo "ERROR: -M on is supported only with -b bazel"
+    echo "ERROR: -X cpu:ub is supported only with -b bazel"
+    exit 1
+fi
+if [[ "$BUILD_WITH_URMA" == "on" && "$(uname -m)" != aarch64 ]]; then
+    echo "ERROR: cpu:ub requires aarch64"
     exit 1
 fi
 
@@ -262,42 +263,12 @@ else  # bazel
     (cd "$REPO_ROOT" && bazel build "${ba_args[@]}" //:libjemalloc_shared_file)
     mkdir -p "$BUILD_DIR/lib"
     cp -fL "$bazel_bin_dir/yr/datasystem/lib/libjemalloc.so.2" "$BUILD_DIR/lib/"
-    # Copy URMA .so (Bazel in-tree: binaries are self-contained except URMA)
-    if [[ "$BUILD_WITH_URMA" == "on" ]]; then
-        (cd "$REPO_ROOT" && bazel build @local_urma//:urma_libs "${ba_args[@]}")
-        # @local_urma is a local=True repo; its files are under external/ in the execroot,
-        # not under bazel-bin. Use bazel info execution_root to locate them.
-        execroot="$(cd "$REPO_ROOT" && bazel info execution_root 2>/dev/null)"
-        urma_src="$execroot/external/local_urma/yr/datasystem/lib"
-        mkdir -p "$BUILD_DIR/lib"
-        if [[ -d "$urma_src" ]]; then
-            cp -fL "$urma_src"/lib*.so* "$BUILD_DIR/lib/" 2>/dev/null || true
-            so_count=$(ls -1 "$BUILD_DIR/lib"/*.so* 2>/dev/null | wc -l)
-            echo "Copied $so_count URMA .so files to $BUILD_DIR/lib/"
-        else
-            # Fallback: search bazel-bin _solib dirs for URMA .so
-            bazel_bin="$(cd "$REPO_ROOT" && bazel info bazel-bin 2>/dev/null)"
-            urma_found=$(find "$bazel_bin" -name "liburma.so" -o -name "liburma.so.0" 2>/dev/null | head -1)
-            if [[ -n "$urma_found" ]]; then
-                urma_dir=$(dirname "$urma_found")
-                cp -fL "$urma_dir"/lib*.so* "$BUILD_DIR/lib/" 2>/dev/null || true
-                so_count=$(ls -1 "$BUILD_DIR/lib"/*.so* 2>/dev/null | wc -l)
-                echo "Copied $so_count URMA .so files to $BUILD_DIR/lib/ (from $urma_dir)"
-            else
-                echo "WARNING: URMA .so not found in execroot or bazel-bin"
-                echo "  Checked: $urma_src"
-                echo "  URMA_PKG_URL is set, but @local_urma repo may not have materialized."
-                echo "  Try: cd $REPO_ROOT && bazel build @local_urma//:urma_libs --config=urma"
-            fi
-        fi
-    fi
-
     echo ""
     echo "Build OK: $BUILD_DIR/kvtest + $BUILD_DIR/coordinator_test + $BUILD_DIR/worker_test"
     echo ""
     echo "Packaging..."
     cd "$SCRIPT_DIR"
-    # No SDK libs are needed; jemalloc and optional URMA runtimes are staged in build/lib.
+    # No SDK libs are needed; only jemalloc is staged in build/lib.
     make package BAZEL_SDK_DIR="$SDK_DIR"
     echo ""
     echo "Done: $SCRIPT_DIR/output/"

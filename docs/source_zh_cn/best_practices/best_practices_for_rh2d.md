@@ -85,10 +85,10 @@ git clone https://gitcode.com/openeuler/yuanrong-datasystem.git
 
 ### 编译
 
-RH2D需要异构能力的编译。默认配置下数据系统会启用异构能力的编译，需要编译环境中具备 CANN 依赖。
+RH2D 需要显式编译 NPU 能力，编译环境中需要具备 CANN 和 HIXL 依赖。
 
 ```bash
-bash build.sh
+bash build.sh -X npu
 ```
 
 构建 HiXL 设备传输时，CANN 安装目录中必须包含 `include/hixl/hixl.h`、`include/hixl/hixl_types.h`、`lib64/libcann_hixl.so` 和 `lib64/libmetadef.so`。缺少插件时，配置了 ROCE 设备的 Worker 启动失败，不会降级；未启用设备的普通 Worker 不受影响。
@@ -99,7 +99,7 @@ bash build.sh
 > bash cann-hixl-9.1.0_linux-aarch64.run --upgrade --quiet --pylocal
 > ```
 >
-> 安装后重新执行 `bash build.sh`，让构建过程重新探测新版本 HIXL。若在容器中运行，也需要挂载升级后的 CANN/HIXL 安装目录，避免运行期仍加载旧版本 `libcann_hixl.so`。
+> 安装后重新执行 `bash build.sh -X npu`，让构建过程重新探测新版本 HIXL。若在容器中运行，也需要挂载升级后的 CANN/HIXL 安装目录，避免运行期仍加载旧版本 `libcann_hixl.so`。
 
 编译成功后，会在output目录下产生如下编译产物：
 

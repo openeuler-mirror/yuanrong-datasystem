@@ -171,10 +171,14 @@ python3 -m pip install -r scripts/requirements-wheel.txt
 bash build.sh -j 8
 ```
 
+CMake 和 Bazel 在 `DS_JEMALLOC_LG_PAGE` 未设置或为空时，由 jemalloc 自动探测构建机页大小。
+正式发版时，发布任务须显式设置 `DS_JEMALLOC_LG_PAGE=16`，例如 `DS_JEMALLOC_LG_PAGE=16 bash build.sh -j 8`。
+仅选择 `Release` 构建类型不会指定页大小。试装后用 `dscli --build-info` 核对静态库和动态库均为 64 KiB。
+
 在 x86_64 和 aarch64 Linux 上，CMake 和 Bazel 的 `build.sh` 流程使用构建机的 glibc 和架构确定 manylinux 目标。
 脚本调用 auditwheel 修复主包，检查平台标签、插件哈希和 Python 扩展的运行时库搜索路径。
 通过检查的主包直接写入 `output/`，不会上传到 PyPI。Ascend 版本沿用 `openyuanrong-datasystem` 包名，
-运行时需要兼容的 CANN 和驱动。GPU 版本依赖环境中的 CUDA 和 NCCL。部署包内的 SDK wheel 保持原有打包方式。
+运行时需要兼容的 CANN 和驱动。GPU 版本依赖环境中的 CUDA 和 NCCL。Python 客户端随主包交付，不再单独生成 SDK wheel。
 
 在与 wheel 对应的 Python 环境中，可用以下命令验证可信构建产物。
 验证脚本使用 Twine 检查元数据，离线安装主包，再检查动态库依赖并尝试导入 KVClient。
@@ -185,17 +189,30 @@ python3 -m pip install twine
 python3 scripts/verify_wheel.py output/openyuanrong_datasystem-*.whl
 ```
 
-如果构建环境中没有CANN或者无需使用异构对象的功能，可以通过 `-X` 参数禁用异构对象的编译：
+`-X` 缺省为 `cpu`，始终包含 CPU 基础功能。多个选项用逗号分隔，顺序和重复项不影响结果。
+`cpu:rdma` 增加 UCX；`cpu:ub` 增加 URMA，仅支持 aarch64。x86_64 和 aarch64 均可加 `npu`，
+要求 CANN 和 HIXL 8.5.2+，支持 RoCE、HCCS。缺少依赖时构建失败。尚不支持 `npu:ub`。
+`gpu` 开启 CUDA，`gpu,npu` 同时编入两个设备后端。编入多个后端不代表可以同时启用。
+
 ```bash
-cd yuanrong-datasystem
-bash build.sh -X off
+bash build.sh -X cpu
+bash build.sh -X cpu:rdma,npu
+# aarch64
+bash build.sh -X cpu:ub,cpu:rdma,npu
 ```
+
+不同配置的发布构建应分别使用独立的 `-B` 和 `-o` 目录。`-U on` 仅用于模拟测试，不能和 `cpu:ub` 同用。
+`build.sh` 已移除旧的 UB 下载选项 `-D`。`cpu:ub` 默认使用系统 URMA 头文件，也可同时导出 `URMA_PKG_URL` 和 `URMA_PKG_SHA256`，
+参见 [UB 下载包编译](../../best_practices/best_pracitces_for_ub.md#通过下载包编译可选)。
+wheel 不附带 UMDK 或 CANN 运行库。使用 UB 时由宿主机提供 UMDK，使用 NPU 时由宿主机提供 CANN。
+未指定下载包时，测试模式在找不到 URMA 运行库时可能切换为模拟实现，清单不将其列作 UB。模拟包仅供测试。
+部署 tar 包和 wheel 的文件路径基线检查见仓库 `scripts/package_manifest/README.md`。
 
 StreamCache 默认不编译；需要使用 Stream SDK 时显式开启：
 
 ```bash
-bash build.sh -X off --stream-cache on
-bash build.sh -X off --stream-cache off
+bash build.sh -X cpu --stream-cache on
+bash build.sh -X cpu --stream-cache off
 ```
 
 该开关同时控制 C++、Python、Java、Go 的 Stream 接口。直接使用 CMake 时传入
@@ -220,7 +237,7 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 
 ```bash
 cd yuanrong-datasystem
-bash build.sh -X on
+bash build.sh -X npu
 ```
 
 其中：

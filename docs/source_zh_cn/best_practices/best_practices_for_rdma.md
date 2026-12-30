@@ -29,14 +29,14 @@ git clone https://gitcode.com/openeuler/yuanrong-datasystem.git
 
 ### 编译
 
-默认配置下数据系统会启用异构能力的编译，需要编译环境中具备 CANN 依赖，如无需异构能力支持，可禁用异构能力。
+默认仅编译 CPU 基础功能；如需同时编入 NPU，请准备 CANN 和 HIXL。
 
 ::::{tab-set}
 
-:::{tab-item}  启用 RDMA 支持
+:::{tab-item}  启用 RDMA 和 NPU 支持
 
 ```bash
-bash build.sh -A on
+bash build.sh -X cpu:rdma,npu
 ```
 
 :::
@@ -44,7 +44,7 @@ bash build.sh -A on
 :::{tab-item} 启用 RDMA，禁用异构能力
 
 ```bash
-bash build.sh -A on -X off
+bash build.sh -X cpu:rdma
 ```
 
 :::

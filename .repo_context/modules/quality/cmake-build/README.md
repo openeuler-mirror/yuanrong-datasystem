@@ -9,6 +9,7 @@
   - `scripts/build_thirdparty.sh`
   - `scripts/package_pypi.py`
   - `scripts/verify_wheel.py`
+  - `python/yr/datasystem/_build_info.py`
   - `scripts/verify_package_manifest.py`
   - `scripts/package_manifest/*`
   - `CMakeLists.txt`
@@ -65,13 +66,13 @@ its external library configuration is unchanged.
 
 | Entrypoint | Role | Source-backed notes |
 | --- | --- | --- |
-| `bash build.sh` | primary user-facing build and package command | Defaults to CMake, `Release`, `./build`, `./output`, Python on, Java/Go off, hetero on. |
+| `bash build.sh` | primary user-facing build and package command | Defaults to CMake, `Release`, `./build`, `./output`, Python on, Java/Go off, CPU base only. |
 | `bash build.sh -b cmake` | explicit CMake path | Dispatches to `scripts/build_cmake.sh`. |
 | `bash build.sh -i on` | incremental CMake build | Preserves `BUILD_DIR` and `INSTALL_DIR`; default is destructive clean. |
 | `bash build.sh -n on` | Ninja generator | Otherwise `Unix Makefiles`. |
-| `bash build.sh -X off` | disable hetero build | Sets `BUILD_HETERO=off`, `BUILD_HETERO_NPU=off`, and `BUILD_HETERO_GPU=off`. |
-| `bash build.sh -X gpu/npu/all` | select hetero backend set | `gpu` enables CUDA without Ascend, `npu` enables Ascend only, and `all` enables both backends. |
-| `bash build.sh -X on/npu/all` | enable the transfer_engine Ascend backend for CMake NPU builds | Requires Ascend/NPU support; the repository assumes the CANN environment provides HIXL. |
+| `bash build.sh -X cpu` | explicit CPU base | All `-X` lists include CPU base. |
+| `bash build.sh -X gpu,npu` | select both device backends | `gpu` alone needs no Ascend. An explicit NPU request fails if the toolkit or required HIXL plugin is missing. |
+| `bash build.sh -X cpu:ub,cpu:rdma,npu` | combined package | aarch64 only for real UB. Use isolated build and output directories per release configuration. |
 | `bash build.sh -P on` | default Python packaging | CMake install and the Bazel output copy step pass the main wheel to `scripts/package_pypi.py`. It checks tags, plugin hashes and RPATH after auditwheel repair and installs the result at the output root. Run `scripts/verify_wheel.py` separately to check a trusted wheel. |
 | `bash build.sh -P off` | disable Python SDK/wheel | Default is Python on. |
 | `bash build.sh -J on` | build Java API | Adds JNI and Maven jar packaging. |
@@ -95,7 +96,7 @@ The Python wheel carries only DaemonSet entrypoint files under `yr/datasystem/do
 
 - `build.sh` owns:
   - option parsing and defaults through `scripts/build_common.sh`;
-  - Ascend environment auto-detection for default hetero builds;
+  - Ascend environment validation for explicitly selected NPU builds;
   - build-system dispatch between CMake and Bazel;
   - test mode selection;
   - version override through `-v` or `DS_VERSION`.
@@ -126,13 +127,12 @@ The Python wheel carries only DaemonSet entrypoint files under `yr/datasystem/do
 | `-P on/off/path` | `BUILD_PYTHON_API` | `on` from script | Adds `pybind_api`, pybind11 dependency, and wheel packaging. |
 | `-J on` | `BUILD_JAVA_API` | `off` | Adds JNI source target and Maven jar packaging. |
 | `-G on` | `BUILD_GO_API` | `off` | Adds C API wrapper target and Go SDK install staging. |
-| `-X on/off/gpu/npu/all` | `BUILD_HETERO` | `on` | Adds hetero compile definitions and device/plugin dependencies when on. |
-| `-X off/gpu/npu/all` plus default | `BUILD_HETERO_NPU` | `on` | Enables Ascend/NPU backend; `-X off` and `-X gpu` force it off. |
-| `-X off/gpu/npu/all` plus default | `BUILD_HETERO_GPU` | `off` | Enables CUDA/GPU backend; `-X gpu` and `-X all` force it on, `-X off` and `-X npu` force it off. |
-| CMake `-X on/npu/all` | `TRANSFER_ENGINE_ENABLE_HIXL` | `on`; `build.sh` also sets it from the hetero profile, and transfer_engine may force it back off during configure | Adds the transfer_engine Ascend backend with CANN/HIXL `9.1.0+` as the fully supported baseline. Detected `8.5.2` through `9.0.x` builds retain a warning-backed legacy compatibility path with CS disabled; lower or unknown versions compile without this backend. |
-| `-T on` | `BUILD_PIPLN_H2D` | `off` | Temporarily ignored and forced back to `off`; Pipeline H2D currently remains disabled even when requested. |
-| `-M on` | `BUILD_WITH_URMA` | `off` | Adds URMA dependency and RDMA-related source. |
-| `-A on` | `BUILD_WITH_RDMA` | `off` | Adds UCX and rdma-core checks/source. |
+| `-X npu` | `BUILD_HETERO`, `BUILD_HETERO_NPU`, `TRANSFER_ENGINE_ENABLE_HIXL` | `off` | CMake requests Ascend RoCE and HCCS. HIXL 9.1.0+ is fully supported, 8.5.2 through 9.0.x is legacy CS-off. |
+| `-X gpu` | `BUILD_HETERO`, `BUILD_HETERO_GPU` | `off` | Adds CUDA/GPU without enabling NPU. |
+| `-T on` | `BUILD_PIPLN_H2D` | `off` | `scripts/build_common.sh` enables URMA if neither real nor mock URMA was selected. |
+| `-X cpu:ub` | `BUILD_WITH_URMA` | `off` | Selects URMA over UB. Set `URMA_PKG_URL` and `URMA_PKG_SHA256` together to use an SDK archive. CMake test builds only auto-fallback to mock if neither variable is set and the system runtime is unavailable. |
+| `-U on` | `BUILD_WITH_URMA_MOCK` | `off` | Selects the local URMA mock for development and tests. Mutually exclusive with `cpu:ub`; not releasable. |
+| `-X cpu:rdma` | `BUILD_WITH_RDMA` | `off` | Adds UCX and rdma-core checks/source. |
 | `-s on/off` | `ENABLE_STRIP` | `on` | Controls install/package stripping and symbol sidecars. |
 | `-x on` | `SUPPORT_JEPROF` | `off` | Builds jemalloc with profiling support. |
 
@@ -144,7 +144,6 @@ The Python wheel carries only DaemonSet entrypoint files under `yr/datasystem/do
 - Verified on `2026-06-15` from `build.sh`, top-level `CMakeLists.txt`, `src/datasystem/common/rdma/CMakeLists.txt`,
   `src/datasystem/common/device/CMakeLists.txt`, `tests/st/CMakeLists.txt`, and client/worker Remote H2D call sites:
   - `bash build.sh -X gpu ...` means `BUILD_HETERO=on`, `BUILD_HETERO_NPU=off`, and `BUILD_HETERO_GPU=on`.
-  - If Ascend environment detection fails while GPU is enabled, `build.sh` keeps hetero on and disables only NPU.
   - CUDA/GPU hetero support is intended to compile without Ascend libraries when NPU-specific sources and include paths
     stay behind `BUILD_HETERO_NPU` or `USE_NPU`.
   - GPU-only test builds still compile `common_acl_device` and the `ds_device_llt` ACL mock coverage so the test surface
@@ -163,7 +162,7 @@ The Python wheel carries only DaemonSet entrypoint files under `yr/datasystem/do
     `ds_ut`, `ds_ut_object`, and ST binaries.
   - If CMake selects a Python interpreter without `wheel` or SSL support, Python wheel packaging can fail after C++
     build/link succeeds. In this workspace, passing `-P /usr` made CMake choose `/usr/bin/python3.12`, and
-    `cmake --install build` completed wheel packaging after deleting stale `build/python_api` staging files.
+    `cmake --install build` completed wheel packaging.
 
 ## Install And Package Outputs
 
@@ -194,8 +193,8 @@ Datasystem package. `transfer_engine` retains its independent CANN dependency an
 
 | Baseline | Covered profile | Notes |
 | --- | --- | --- |
-| `scripts/package_manifest/cmake-release-xoff-python-tar.txt` | CMake release tarball with `-X off`, Python on, Java/Go off | Contains the file and directory paths expected inside `yr-datasystem-v*.tar.gz`. |
-| `scripts/package_manifest/cmake-release-xoff-python-wheel.txt` | CMake release wheel with `-X off`, Python on, Java/Go off | Contains file paths expected inside `openyuanrong_datasystem-*.whl`; wheel directory entries are ignored. |
+| `scripts/package_manifest/cmake-release-xoff-python-tar.txt` | CMake release tarball with `-X cpu`, Python on, Java/Go off | Contains the file and directory paths expected inside `yr-datasystem-v*.tar.gz`. |
+| `scripts/package_manifest/cmake-release-xoff-python-wheel.txt` | CMake release wheel with `-X cpu`, Python on, Java/Go off | Contains file paths expected inside `openyuanrong_datasystem-*.whl`; wheel directory entries are ignored. |
 
 Rules for updating baselines:
 
@@ -226,9 +225,8 @@ Rules for updating baselines:
   - changing install paths can break wheel pruning, C++ examples, `find_package(Datasystem)`, Java JNI packaging, or Go
     package validation.
   - `ASCEND_HIXL_FOUND` means basic HIXL headers and libraries were found. HCCS RH2D is gated separately by
-    `ASCEND_HIXL_HCCS_SUPPORTED`, which requires detected HIXL version `8.5.2+`; lower versions skip
-    the HiXL plugin while retaining other hetero builds and the vendored
-    `p2p-transfer` dependency. When enabled, the core targets depend on the generated plugin hash header but not on the
+    `ASCEND_HIXL_HCCS_SUPPORTED`, which requires detected HIXL version `8.5.2+`; lower versions fail a root
+    NPU build. When enabled, the core targets depend on the generated plugin hash header but not on the
     HIXL link libraries; only the plugin target owns those link items. The
     transfer_engine Ascend backend uses CANN/HIXL `9.1.0+` as its fully supported baseline and is disabled during
     configure when HIXL is missing, lower than `8.5.2`, or has an unknown version. Detected `8.5.2` through `9.0.x`

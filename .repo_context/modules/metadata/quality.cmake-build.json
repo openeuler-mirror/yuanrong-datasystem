@@ -23,13 +23,15 @@
     "scripts/build_common.sh",
     "scripts/build_cmake.sh",
     "scripts/build_thirdparty.sh",
+    "scripts/package_pypi.py",
+    "python/yr/datasystem/_build_info.py",
     "scripts/verify_package_manifest.py",
     "scripts/package_manifest",
     "CMakeLists.txt",
     "cmake",
     "src/datasystem"
   ],
-  "key_tests": [],
+  "key_tests": ["tests/scripts/test_packaging.py"],
   "module_boundary": {
     "related_modules": [
       "quality.build-test-debug",

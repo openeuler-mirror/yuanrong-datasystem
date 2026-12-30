@@ -27,6 +27,9 @@ def smoke_test(wheel: Path, dest: Path) -> None:
     subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
                     "--target", dest, wheel], check=True)
     package = dest / "yr/datasystem"
+    subprocess.run([sys.executable, "-I", "-S", "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); sys.argv=['dscli','--build-info']; "
+                    "from yr.datasystem.cli.command import main; main()", dest], check=True)
     env = dict(os.environ, LC_ALL="C")
     env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [str(package / "lib"), env.get("LD_LIBRARY_PATH")]))
     binaries = [package / "datasystem_worker", package / "datasystem_coordinator", package / "dsbench_cpp"]

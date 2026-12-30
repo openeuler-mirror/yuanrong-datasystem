@@ -256,6 +256,7 @@ struct urma_user_ctl_in_t {
 struct urma_user_ctl_out_t {
     uint64_t addr;
     uint32_t len;
+    uint32_t reserved;
 };
 
 #define BONDP_USER_CTL_QUERY_PORT_STATUS 0x44535053U

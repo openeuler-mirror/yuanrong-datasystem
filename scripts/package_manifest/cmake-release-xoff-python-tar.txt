@@ -94,7 +94,6 @@ datasystem/sdk/cpp/lib/libtbb.so.2
 datasystem/sdk/cpp/lib/libzmq.so
 datasystem/sdk/cpp/lib/libzmq.so.5
 datasystem/sdk/cpp/lib/libzmq.so.5.2.5
-datasystem/sdk/openyuanrong_datasystem_sdk-0.10.1-cp311-cp311-manylinux_2_34_aarch64.whl
 datasystem/service/
 datasystem/service/DATASYSTEM_SYM/
 datasystem/service/DATASYSTEM_SYM/datasystem_coordinator.sym

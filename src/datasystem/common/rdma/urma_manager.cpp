@@ -256,12 +256,10 @@ UrmaManager::~UrmaManager()
         urmaResource_->Clear();
     }
     if (urmaResource_ == nullptr || !urmaResource_->IsProviderCleanupDeferred()) {
-        UrmaUninit();
-#ifdef USE_URMA_MOCK
-        // Real URMA links liburma at compile time; Cleanup() is a no-op there.
-        // Mock mode needs Cleanup() to reset the mock dispatch backend.
-        urma_dlopen::Cleanup();
-#endif
+        if (urma_dlopen::IsAvailable()) {
+            UrmaUninit();
+            urma_dlopen::Cleanup();
+        }
     }
     if (memoryBuffer_ != nullptr) {
         UnregisterCudaHostMemory(memoryBuffer_);
@@ -714,7 +712,7 @@ Status UrmaManager::UrmaInit()
 {
     LOG(INFO) << "UrmaManager::UrmaInit()";
     if (!datasystem::urma_dlopen::Init()) {
-        RETURN_STATUS_LOG_ERROR(K_URMA_ERROR, "Failed to initialize URMA dlopen loader");
+        RETURN_STATUS_LOG_ERROR(K_URMA_ERROR, "Failed to initialize URMA. Check host UMDK and SDK compatibility");
     }
     LOG_IF_ERROR(RegisterUrmaLog(), "Failed to register urma log to datasystem, may check log in /var/log/umdk/urma");
     urma_init_attr_t urmaInitAttribute = { 0, 0 };

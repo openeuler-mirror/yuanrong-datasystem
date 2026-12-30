@@ -1,16 +1,16 @@
 """Post-link ELF checks for the optional HIXL plugin boundary."""
 
 def cann_dependency_audit(name, core_srcs, plugin_srcs, visibility = None):
-    commands = ["set -euo pipefail"]
+    commands = ["set -euo pipefail", "export LC_ALL=C"]
     for core in core_srcs:
         commands.append("""
 for core_file in $(locations {core}); do
-  if readelf -d "$$core_file" | grep -Eq 'Shared library: [[]lib(ascendcl|cann_hixl|metadef|llm_datadist)[.]so'; then
-    echo "Core artifact directly depends on a CANN library: $$core_file" >&2
+  if readelf -d "$$core_file" | grep -E 'Shared library: [[]lib(ascendcl|cann_hixl|metadef|llm_datadist|hccl|runtime|ascend_hal|hccl_plf|ra|urma[^.]*|tpsa|ummu)[.]so' >/dev/null; then
+    echo "Core artifact directly depends on a host CANN or UMDK library: $$core_file" >&2
     exit 1
   fi
-  if nm -D -C --undefined-only "$$core_file" | grep -Eq 'hixl::|adxl::|ge::AscendString'; then
-    echo "Core artifact contains an undefined CANN C++ ABI symbol: $$core_file" >&2
+  if nm -D -C --undefined-only "$$core_file" | grep -E 'hixl::|adxl::|ge::AscendString| U (urma_|bondp_)' >/dev/null; then
+    echo "Core artifact contains an undefined CANN or UMDK symbol: $$core_file" >&2
     exit 1
   fi
 done

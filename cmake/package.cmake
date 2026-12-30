@@ -32,6 +32,18 @@ set(DATASYSTEM_SDK_USER_NEW_INCLUDEDIR cpp/include)
 set(DATASYSTEM_SDK_USER_NEW_LIBPATH cpp/lib)
 set(DATASYSTEM_BAZEL_NEW_LIBPATH cpp)
 
+# Incremental installs may still contain UMDK runtimes staged by older SDK builds.
+install(CODE [[
+    foreach(lib_dir datasystem/sdk/cpp/lib cpp/lib)
+        foreach(stem urma urma_common urma_ubagg urma-udma tpsa ummu)
+            file(GLOB stale_libs LIST_DIRECTORIES false "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/${lib_dir}/lib${stem}.so*")
+            if (stale_libs)
+                file(REMOVE ${stale_libs})
+            endif()
+        endforeach()
+    endforeach()
+]])
+
 if (NOT BUILD_STREAM_CACHE)
     install(CODE [[
         foreach(header_root datasystem/sdk/cpp/include/datasystem cpp/include/datasystem)
@@ -169,78 +181,6 @@ install_file_pattern(
         PATH_PATTERN ${SDK_USER_LIB_PATTERNS}
         DEST_DIR ${DATASYSTEM_SDK_USER_NEW_LIBPATH}
 )
-
-############################################################
-# URMA shared libraries (6 so files: libtpsa, libummu, liburma,
-# liburma_common, liburma_ubagg, liburma-udma).
-# liburma is linked at compile time; the others are its transitive
-# DT_NEEDED dependencies. All must be shipped alongside libdatasystem.so.
-############################################################
-if (BUILD_WITH_URMA)
-    set(URMA_LIB_PATTERNS
-            "${URMA_LIB_LOCATION}/libtpsa.so*"
-            "${URMA_LIB_LOCATION}/libummu.so*"
-            "${URMA_LIB_LOCATION}/liburma.so*"
-            "${URMA_LIB_LOCATION}/liburma_common.so*"
-            "${URMA_LIB_LOCATION}/liburma_ubagg.so*"
-            "${URMA_LIB_LOCATION}/liburma-udma.so*")
-    install_file_pattern(
-            PATH_PATTERN ${URMA_LIB_PATTERNS}
-            DEST_DIR ${DATASYSTEM_SDK_USER_LIBPATH})
-    install_file_pattern(
-            PATH_PATTERN ${URMA_LIB_PATTERNS}
-            DEST_DIR ${DATASYSTEM_SDK_USER_NEW_LIBPATH})
-endif()
-
-############################################################
-# Datasystem python share libraries.
-############################################################
-if (BUILD_PYTHON_API)
-    # install target first to change install rpath to $ORIGIN
-    set(DEPEND_TARGETS
-            datasystem
-            ds_client_py
-            rpc_option_protos)
-
-    if (BUILD_HETERO AND BUILD_HETERO_NPU)
-        list(APPEND DEPEND_TARGETS acl_plugin)
-    endif()
-    if (ASCEND_HIXL_HCCS_SUPPORTED)
-        list(APPEND DEPEND_TARGETS ds_hixl_plugin)
-    endif()
-    if (BUILD_HETERO AND BUILD_HETERO_GPU)
-        list(APPEND DEPEND_TARGETS cuda_plugin)
-    endif()
-
-    set(PYTHON_LIBPATH ${CMAKE_BINARY_DIR}/python_lib)
-    # Install third party libraries we need.
-    set(PYTHON_LIB_PATTERNS
-            ${SDK_SPDLOG_LIB}
-            ${SDK_PROTOBUF_LIB}
-            "${SecureC_LIB_PATH}/libsecurec.so"
-            "${TBB_LIB_PATH}/libtbb.so*"
-            "${OpenSSL_LIB_PATH}/libssl.so*"
-            "${OpenSSL_LIB_PATH}/libcrypto.so*"
-            ${RPC_LIB_PATH}
-            ${SDK_BRPC_LIBS}
-    )
-
-    if (BUILD_WITH_URMA)
-        list(APPEND PYTHON_LIB_PATTERNS
-                "${URMA_LIB_LOCATION}/libtpsa.so*"
-                "${URMA_LIB_LOCATION}/libummu.so*"
-                "${URMA_LIB_LOCATION}/liburma.so*"
-                "${URMA_LIB_LOCATION}/liburma_common.so*"
-                "${URMA_LIB_LOCATION}/liburma_ubagg.so*"
-                "${URMA_LIB_LOCATION}/liburma-udma.so*")
-    endif()
-
-    package_python(yr/datasystem
-            PYTHON_SRC_DIR ${CMAKE_SOURCE_DIR}/python
-            CMAKE_INSTALL_PATH ${CMAKE_INSTALL_PREFIX}/datasystem/sdk
-            DEPEND_TARGETS ${DEPEND_TARGETS}
-            THIRDPATRY_LIBS_PATTERN ${PYTHON_LIB_PATTERNS})
-endif ()
 
 ############################################################
 # Datasystem go header files and share libraries.
@@ -402,6 +342,7 @@ if (BUILD_PYTHON_API)
     # install target first to change install rpath to $ORIGIN
     set(DEPEND_TARGETS
         datasystem
+        rpc_option_protos
         ds_client_py)
     set(TRANSFER_ENGINE_WHEEL_TOPLEVEL_TARGETS)
 

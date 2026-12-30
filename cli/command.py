@@ -153,6 +153,11 @@ def main():
     parser.add_argument(
         "--version", action="version", version="%(prog)s {}".format(version_str)
     )
+    parser.add_argument("--build-info", action="store_true", help="verify files and display build information offline")
+    if "--build-info" in sys.argv[1:]:
+        parser.parse_args()
+        from yr.datasystem import _build_info
+        sys.exit(_build_info.show_installed(__version__))
 
     subparsers = parser.add_subparsers(
         dest="cli",

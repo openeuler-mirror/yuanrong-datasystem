@@ -84,7 +84,7 @@ void CudaDeviceManager::Init()
 #else
     waitPost_->SetWithStatus(
         Status(K_RUNTIME_ERROR,
-               "Heterogeneous api is currently unavailable. Ensure that the compilation switch '-X on' is enabled when "
+               "Heterogeneous api is currently unavailable. Ensure that the compilation switch '-X gpu' is enabled when "
                "building datasystem."));
 #endif
 }

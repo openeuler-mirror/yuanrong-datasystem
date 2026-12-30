@@ -30,7 +30,7 @@ Backed by `build.sh` and `CMakeLists.txt`:
 - C++ standard is `C++17`;
 - Python API builds by default;
 - Java API and Go API are optional;
-- hetero build is enabled by default and can be disabled with `-X off`;
+- `-X` defaults to CPU base; CMake accepts `cpu:ub` (aarch64), `cpu:rdma`, `npu` and `gpu` as a comma-separated list;
 - tests are only added when test build options are enabled.
 
 ## Common Commands
@@ -44,7 +44,7 @@ bash build.sh
 Build without hetero features:
 
 ```bash
-bash build.sh -X off
+bash build.sh -X cpu
 ```
 
 Build tests only:
@@ -313,8 +313,8 @@ Backed by `tests/kvtest/BUILD.bazel` and `tests/kvtest/build.sh`:
   `kvtest_numa` setting only after a compiler probe can include `numa.h` and link `-lnuma`; CMake likewise requires
   both the header and library. A direct Bazel build without that setting keeps NUMA calls compiled out, even when a
   host happens to expose `numa.h`, so compile and link decisions cannot diverge;
-- kvtest `build.sh -M on` mirrors the root build entrypoint for Bazel builds by adding `--config=urma`; it defaults
-  to `off`, validates `on|off`, and rejects `-M on` with CMake because that mode consumes an already-built SDK
+- kvtest `build.sh -X cpu:ub` mirrors the root build entrypoint for Bazel builds by adding `--config=urma`; it defaults
+  to `cpu` and rejects `cpu:ub` with CMake because that mode consumes an already-built SDK
   whose compile-time transport capabilities cannot be changed by the kvtest build;
 - the CMake mode further exposes a build-time backend switch via `option(KVTEST_USE_BRPC)` (default ON): when ON,
   `tests/kvtest/CMakeLists.txt` reuses the main repo's `cmake/util.cmake` + `cmake/external_libs/{absl,zlib,openssl,

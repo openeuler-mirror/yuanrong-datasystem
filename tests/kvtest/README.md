@@ -16,8 +16,8 @@ cd tests/kvtest
 # 或指定 SDK 路径
 ./build.sh -s /path/to/sdk
 
-# 用 Bazel 构建并将 URMA 支持编入自包含 kvtest（与根目录 build.sh -M on 对齐）
-./build.sh -b bazel -M on
+# 在 aarch64 用 Bazel 构建并将 URMA 支持编入自包含 kvtest
+./build.sh -b bazel -X cpu:ub
 
 # Debug 构建
 ./build.sh -d                # bazel: --config=debug
@@ -39,8 +39,8 @@ CMake 模式会同时构建独立 Worker 部署验证程序 `worker_test`。传�
 压缩包不包含独立 Worker 库，不能用于构建 `worker_test`。
 
 Bazel 模式不会在运行时加载外部 `libdatasystem.so`。需要 UB/URMA 数据面时，必须在构建 kvtest 本身时传入
-`-M on`；该选项会映射为 Bazel 的 `--config=urma`。默认值为 `off`。CMake 模式的能力由 `-s` 指定的
-预构建 SDK 决定，因此不接受 `-M on`。
+`-X cpu:ub`；该选项会映射为 Bazel 的 `--config=urma`。默认值为 `cpu`。CMake 模式的能力由 `-s` 指定的
+预构建 SDK 决定，因此不接受 `-X cpu:ub`。使用 UB 的测试节点需自行提供与驱动匹配的 UMDK 运行库。
 
 > cmake+brpc 模式下第三方件源码默认从 gitee/github 下载。如需离线/加速，可设
 > `export DS_LOCAL_LIBS_DIR=/path/to/opensource_third_party` 指向主仓
@@ -74,7 +74,7 @@ Bazel 构建的 `kvtest`、`coordinator_test`、`worker_test` 默认链接普通
 
 ```bash
 cd tests/kvtest
-bash build.sh -b bazel -M off -x on
+bash build.sh -b bazel -X cpu -x on
 mkdir -p "$PWD/output/logs/jemalloc"
 MALLOC_CONF="prof:true,lg_prof_sample:19,prof_final:true,prof_prefix:$PWD/output/logs/jemalloc/worker_test" \
   ./output/worker_test --version

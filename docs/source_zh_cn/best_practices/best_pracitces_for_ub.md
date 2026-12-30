@@ -29,7 +29,7 @@ git clone https://gitcode.com/openeuler/yuanrong-datasystem.git
 
 ### 编译
 
-默认配置下数据系统会启用异构能力的编译，需要编译环境中具备CANN依赖，如无需异构能力支持，可禁用异构能力。
+UB 仅支持 aarch64。默认仅编译 CPU 基础功能；如需同时编入 NPU，请准备 CANN 和 HIXL。
 
 编译数据系统时，请确保编译环境中的 URMA 版本与运行环境中的 URMA 版本一致，否则可能导致 UB 能力异常。可通过以下命令查看当前环境中的 URMA 版本：
 
@@ -39,10 +39,10 @@ rpm -qa | grep urma
 
 ::::{tab-set}
 
-:::{tab-item}  启用 UB 支持
+:::{tab-item}  启用 UB 和 NPU 支持
 
 ```bash
-bash build.sh -M on
+bash build.sh -X cpu:ub,npu
 ```
 
 :::
@@ -50,7 +50,7 @@ bash build.sh -M on
 :::{tab-item} 启用 UB，禁用异构能力
 
 ```bash
-bash build.sh -M on -X off
+bash build.sh -X cpu:ub
 ```
 
 :::
@@ -61,49 +61,48 @@ bash build.sh -M on -X off
 
 ```text
 output/
-├── openyuanrong_datasystem-x.x.x-cp311-cp311-manylinux_2_34_x86_64.whl
+├── openyuanrong_datasystem-x.x.x-cp311-cp311-manylinux_2_34_aarch64.whl
 └── yr-datasystem-vx.x.x.tar.gz
 ```
 
 ### 通过下载包编译（可选）
 
-默认情况下，编译时 URMA 的头文件和共享库来自编译环境的系统路径（`/usr/include`、`/usr/lib64`），要求编译机预先安装 URMA SDK。若编译环境不便于安装 URMA SDK，可改用下载包方式：编译时从指定 URL 下载 URMA 头文件与共享库压缩包，自动定位并使用，编译产物（whl 包与 SDK 的 `lib/` 目录）会内置 URMA 相关的 6 个共享库（`libtpsa.so`、`libummu.so`、`liburma.so`、`liburma_common.so`、`liburma_ubagg.so`、`liburma-udma.so`），运行环境无需再单独安装 URMA 库。
+构建 UB 只需要 UMDK 开发头文件。默认使用系统头文件，也可以用校验过的 SDK 压缩包。
+构建脚本递归定位 `urma_api.h`，将同目录的头文件映射到 `ub/umdk/urma/`。
+请保留配套的 `urma_types.h`、`urma_opcode.h`、`urma_perf.h`、`urma_ubagg.h` 及其依赖。
+已有完整 SDK 压缩包可继续使用，其中的共享库不会链接或打包。
 
-下载包的内部布局应为：
-
-```text
-<任意顶层目录>/
-├── include/
-│   ├── urma_api.h
-│   ├── urma_perf.h
-│   └── urma_ubagg.h
-└── lib/
-    ├── libtpsa.so / libtpsa.so.0
-    ├── libummu.so / libummu.so.0
-    ├── liburma.so / liburma.so.0
-    ├── liburma_common.so / liburma_common.so.0
-    ├── liburma_ubagg.so / liburma_ubagg.so.0
-    └── liburma-udma.so / liburma-udma.so.0
-```
-
-> 说明：压缩包内部的中间层目录名（如示例中的 `umdk_lib`）不做硬性要求，编译脚本会递归搜索 `urma_api.h` 与 `liburma.so` 自动定位 `include` 与 `lib` 根，头文件会被重组到 `ub/umdk/urma/` 路径下以匹配源码的 `#include <ub/umdk/urma/*.h>`。只需保证压缩包内同时存在上述头文件与 6 个共享库即可。
+wheel 和 C++ SDK 均不附带 UMDK 运行库。启用 UB 前，在客户端和 Worker 所在的运行环境中
+安装与头文件、驱动匹配的 UMDK（openEuler 上为 `umdk-urma-lib`），确保动态加载器可找到
+`liburma.so.0` 和配套的驱动插件。若编译用的头文件定义了 `BONDP_HAS_DATAPATH_QUERY`，
+初始化 UB 时还会加载 `liburma_ubagg.so.0`，即使选用非 bonding 设备也需要该库。
+容器内也需能访问这些库和设备。仅使用 CPU 基础功能或 NPU 且未启用 UB 时无需安装 UMDK。
 
 ::::{tab-set}
 
 :::{tab-item} CMake 编译
 
-编辑 `cmake/external_libs/urma.cmake`，将 `URMA_PKG_URL` 与 `URMA_PKG_SHA256` 设置为压缩包的下载地址与 SHA256 校验值（文件顶部已有默认的空值声明，取消注释或直接修改即可）：
-
-```cmake
-set(URMA_PKG_URL "https://example.com/urma_package.zip" CACHE STRING "URMA package download URL (empty = use system URMA SDK)")
-set(URMA_PKG_SHA256 "<sha256-of-the-zip>" CACHE STRING "URMA package SHA256 checksum")
-```
-
-留空则回退到系统路径方式（默认行为）。设置后执行：
+在 aarch64 构建机上同时导出压缩包地址和可信来源提供的 64 位十六进制 SHA-256 摘要，无需修改源码或传 `build.sh -D`：
 
 ```bash
-bash build.sh -M on -X off
+export URMA_PKG_URL="https://example.com/urma_package.zip"
+export URMA_PKG_SHA256="<sha256-of-the-zip>"
+bash build.sh -X cpu:ub
 ```
+
+仅设置一项、摘要不匹配或下载失败时构建报错。指定下载包后，测试构建不会因本机缺少 URMA 库而自动切换为模拟实现。
+安装主 wheel 后，`dscli --build-info` 的 `Build deps` 应包含 `URMA downloaded (urma_package.zip)`。
+文件名取自下载地址，不显示目录或 URL 查询参数。
+
+直接使用 CMake 时，显式设置的 `-DURMA_PKG_URL` 和 `-DURMA_PKG_SHA256` 缓存项优先于环境变量，两种来源不混用。
+两个缓存项均为空时，每次配置都会重新读取环境变量。恢复系统 SDK 时执行：
+
+```bash
+unset URMA_PKG_URL URMA_PKG_SHA256
+bash build.sh -X cpu:ub
+```
+
+若曾用 `-DURMA_PKG_*` 配置缓存，请清空这两个缓存项或使用新的构建目录。
 
 :::
 

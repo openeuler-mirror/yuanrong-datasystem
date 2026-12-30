@@ -54,6 +54,10 @@ endif()
 execute_process(
     COMMAND "${Python3_EXECUTABLE}" "@CMAKE_SOURCE_DIR@/scripts/package_pypi.py"
             "${ORIGIN_WHEEL}" "${CMAKE_INSTALL_PATH}"
+            "--features=@DS_BUILD_FEATURES@" "--build-type=@CMAKE_BUILD_TYPE@" "--pipeline=@BUILD_PIPLN_H2D@"
+            "--jemalloc=@JEMALLOC_PIC_LIBRARY@" "--hixl=@ASCEND_HIXL_VERSION@" "--ucx=@UCX_VERSION@"
+            "--jemalloc-version=@jemalloc_VERSION@" "--cann=@DS_CANN_VERSION@"
+            "--urma=@DS_URMA_SOURCE@"
     RESULT_VARIABLE result
 )
 if(NOT result EQUAL 0)
