@@ -260,7 +260,11 @@ inline Status TryExtractStatusFromResponse(const google::protobuf::Message &resp
     // If ErrorInfoPb field names change in master_object.proto / common.proto,
     // update this list (and the "error_code" / "error_msg" sub-field lookups
     // below) to stay in sync.
-    static const std::vector<const char *> candidateFields = {"error", "last_rc", "err"};
+    // Must stay constant-initialized with trivial destruction: this runs on the
+    // exit-path RPC failure branches, and a non-trivially-destroyed function-local
+    // static registers an atexit destructor that can run before process-static
+    // clients finish their DisconnectClient RPCs (issue 1464 use-after-free).
+    static constexpr const char *candidateFields[] = {"error", "last_rc", "err"};
     for (const char *fieldName : candidateFields) {
         const auto *field = desc->FindFieldByName(fieldName);
         if (field == nullptr ||
