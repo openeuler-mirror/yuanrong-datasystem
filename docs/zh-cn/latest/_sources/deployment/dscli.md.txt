@@ -35,6 +35,23 @@
 
 本文档介绍dscli集群管理工具的使用方法、命令行参数以及配置项说明。
 
+## 查看构建信息
+
+`dscli --build-info` 离线读取本地清单并核对随包文件，显示包格式和版本、目标架构和 Python ABI、
+构建类型、编译器、提交、jemalloc 编译页大小、`-X` 参数及实际编入的功能。
+普通构建由 jemalloc 自动探测页大小，正式发版时显式设置 `DS_JEMALLOC_LG_PAGE=16`（64 KiB）。
+例如 `lg_page=12` 表示 4 KiB。静态和动态库不同则分行显示，无法确认时显示 `unknown`。
+
+`Build deps` 显示编译时使用的依赖。启用 UB 时，使用系统头文件会显示 `URMA system`，
+使用 SDK 压缩包会显示下载文件名。启用 NPU 时，分别显示 CANN 和 HIXL 的构建版本，
+无法识别的版本显示 `unknown`。例如使用 SDK 压缩包构建 `cpu:ub,npu` 时可能看到
+
+```text
+Build deps     CANN 9.0.0 / HIXL 9.1.0 / URMA downloaded (urma-1.tar.gz)
+```
+
+清单与安装文件不一致时，命令返回非零并报告具体差异。实际使用的传输通道以跨节点读写记录为准。
+
 ## 环境准备
 
 dscli 系统环境依赖如下：
@@ -1372,7 +1389,7 @@ INFO fallback 仅适用于忽略该初始化错误的 SDK Client，并且只在 
 | urma_wr_token_wait_us | int | `5000` | 一次逻辑传输预约的总等待预算，单位微秒，范围 [0, 60000]；同时受 API 剩余时间限制，0 不等待，启动生效 |
 | urma_wr_token_recovery_timeout_ms | int | `5000` | WR 未结清达到此年龄时触发 Jetty 退役，单位毫秒，范围 [1, 60000]，启动生效；flush 和 provider 删除成功后归还残留额度，失败时隔离并保留占用 |
 | urma_register_whole_arena | bool | `true` | 是否在初始化时将整个arena注册为一个段，如果设置为`false`，将每个对象分别注册为一个段 |
-| enable_rdma | bool | `false` | 是否开启RDMA以实现对象worker之间的数据传输 |
+| enable_rdma | bool | `false` | 是否开启 RDMA 以实现对象 Worker 之间的数据传输。不可与 `enable_urma` 同时开启 |
 | rdma_register_whole_arena | bool | `true` | 是否在RDMA初始化时将整个arena注册为一个段，如果设置为`false`，将每个对象分别注册为一个段 |
 | memory_alignment | int | `64` | jemalloc分配内存使用的字节对齐大小。更大的对齐可能提升性能，但也会因碎片化而增加内存占用。 |
 
