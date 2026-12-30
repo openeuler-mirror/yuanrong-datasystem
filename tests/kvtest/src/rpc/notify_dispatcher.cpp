@@ -489,7 +489,11 @@ void NotifyDispatcher::SendAppendEcho(const std::string &keyB, uint64_t suffixSi
                   << " not found in nodes, key=" << keyB);
         return;
     }
-    mgetPool_.Submit([this, keyB, suffixSize, ok, target = std::move(it->second)]() {
+    // Copy, not move: it->second lives in nodeIdAddrs_ and is reused by every
+    // reader that echoes to this judge in the same round. Moving it would
+    // leave the stored host empty, so the 2nd+ echo to the same judge calls
+    // Notify("", port) → brpc `Invalid address=''` and a permanent backoff loop.
+    mgetPool_.Submit([this, keyB, suffixSize, ok, target = it->second]() {
         NotifyFields extra;
         if (!ok) {
             extra.hasOk = true;
