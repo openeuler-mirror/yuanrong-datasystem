@@ -165,6 +165,7 @@ set(brpc_C_FLAGS ${THIRDPARTY_SAFE_FLAGS})
 
 set(brpc_PATCHES
     ${CMAKE_SOURCE_DIR}/third_party/patches/brpc/fix-boringssl-compat.patch
+    ${CMAKE_SOURCE_DIR}/third_party/patches/brpc/fix-rwlock-timeout.patch
     ${CMAKE_SOURCE_DIR}/third_party/patches/brpc/avoid-glog-flag-conflicts.patch
     ${CMAKE_SOURCE_DIR}/third_party/patches/brpc/link-pthread-runtime.patch
     ${CMAKE_SOURCE_DIR}/third_party/patches/brpc/link-configured-zlib.patch)
@@ -212,9 +213,8 @@ set(BRPC_LIB_DIR ${brpc_ROOT}/lib)
 if (EXISTS ${brpc_ROOT}/lib64)
     set(BRPC_LIB_DIR ${brpc_ROOT}/lib64)
 endif()
-if (DS_BUILD_STATIC_SDK)
-    unset(BRPC_LIBRARY CACHE)
-endif()
+# A patch can change both brpc_ROOT and the bthread ABI. Resolve the library alongside the current headers.
+unset(BRPC_LIBRARY CACHE)
 find_library(BRPC_LIBRARY
     NAMES brpc
     PATHS ${BRPC_LIB_DIR}
