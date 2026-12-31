@@ -144,7 +144,7 @@ TEST(LoadConfig_ClientUrmaSendLaneCountPerPeer) {
 
 TEST(LoadConfig_ClientUrmaWrToken) {
     auto path = WriteTempConfig(R"({
-        "etcd_address":"x:1","listen_port":9000,
+        "coordinator_address":"x:1","listen_port":9000,
         "client_config":{
             "urma_wr_token_capacity":150,
             "urma_wr_token_wait_us":2000,
@@ -172,7 +172,7 @@ TEST(LoadConfig_RejectsInvalidClientUrmaWrToken) {
         auto path = WriteTempConfig("{\"etcd_address\":\"x:1\",\"listen_port\":9000,\"client_config\":"
                                     + std::string(clientConfig) + "}");
         Config cfg;
-        ASSERT_FALSE(LoadConfig(path, cfg)) << clientConfig;
+        ASSERT_FALSE(LoadConfig(path, cfg));
         std::remove(path.c_str());
     }
 }
@@ -385,7 +385,8 @@ TEST(LoadConfig_MaxKeyPoolSize_Auto) {
     auto path = WriteTempConfig(R"({"coordinator_address":"x:1","listen_port":9000,"key_pool_size":100})");
     Config cfg;
     ASSERT_TRUE(LoadConfig(path, cfg));
-    ASSERT_EQ(cfg.maxKeyPoolSize, 2000);
+    // key_pool_size > 0 且未显式配置 max_key_pool_size 时自动取 kMaxPoolSize（5M）
+    ASSERT_EQ(cfg.maxKeyPoolSize, 5000000);
     CleanupDir(cfg.outputDir);
     std::remove(path.c_str());
 }
@@ -1179,6 +1180,48 @@ TEST(LoadConfig_Verify_ZeroSampleBytesRejected) {
     std::remove(path.c_str());
 }
 
+// --- Background CPU load (bg_cpu_load block) ---
+
+TEST(BgCpuLoad_DefaultDisabled) {
+    // No block: the loader stays inert — legacy configs unaffected.
+    auto path = WriteTempConfig(R"({
+        "coordinator_address":"x:1","listen_port":9000
+    })");
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_FALSE(cfg.bgCpuLoad.present);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(BgCpuLoad_ParsesBlock) {
+    auto path = WriteTempConfig(R"({
+        "coordinator_address":"x:1","listen_port":9000,
+        "bg_cpu_load":{"bg_thread_count":4,"bg_cpu_percent":50}
+    })");
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_TRUE(cfg.bgCpuLoad.present);
+    ASSERT_EQ(cfg.bgCpuLoad.threadCount, 4);
+    ASSERT_EQ(cfg.bgCpuLoad.cpuPercent, 50.0);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(BgCpuLoad_RejectsInvalidPercent) {
+    auto path = WriteTempConfig(R"({
+        "coordinator_address":"x:1","listen_port":9000,
+        "bg_cpu_load":{"bg_thread_count":4,"bg_cpu_percent":150}
+    })");
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    // LoadConfig creates the metrics outputDir before validation
+    // rejects the block, so clean it up too; guarded because an
+    // early-reject parse leaves outputDir empty.
+    if (!cfg.outputDir.empty()) CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
 // --- Hybrid homogeneous role mode (docs/append-flow-design.md §2) ---
 // Mirrors gen-config --role-mode hybrid output: every node role=hybrid,
 // notify_pipeline carries append, append_done present.
@@ -1186,7 +1229,20 @@ TEST(LoadConfig_Verify_ZeroSampleBytesRejected) {
 static std::string HybridRoleNodesJson(int count, const std::string &role) {
     std::string nodes;
     for (int i = 0; i < count; i++) {
-        nodes += (i ? "," : "") + "{\"host\":\"10.0.0." + std::to_string(i + 1)
+        nodes += std::string(i ? "," : "") + "{\"host\":\"10.0.0." + std::to_string(i + 1)
+                + "\",\"port\":9000,\"instance_id\":" + std::to_string(i)
+                + ",\"role\":\"" + role + "\"}";
+    }
+    return nodes;
+}
+
+// Partial static split: the first `writerCount` nodes are writers, the rest
+// readers — the mixed shape gen-config --writer-count produces.
+static std::string MixedRoleNodesJson(int count, int writerCount) {
+    std::string nodes;
+    for (int i = 0; i < count; i++) {
+        const std::string role = (i < writerCount) ? "writer" : "reader";
+        nodes += std::string(i ? "," : "") + "{\"host\":\"10.0.0." + std::to_string(i + 1)
                 + "\",\"port\":9000,\"instance_id\":" + std::to_string(i)
                 + ",\"role\":\"" + role + "\"}";
     }
@@ -1200,7 +1256,8 @@ static std::string HybridRoleConfig(int nodeCount, int notifyCount,
                                     const std::string &notifyPipeline = "\"getBuffer\",\"append\"",
                                     const std::string &nodeRole = "hybrid",
                                     const std::string &appendDone =
-                                        "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}")
+                                        "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}",
+                                    const std::string &nodesJson = "")
 {
     std::string json = "{";
     auto add = [&json](const std::string &kv) { json += "\n        " + kv + ","; };
@@ -1214,7 +1271,8 @@ static std::string HybridRoleConfig(int nodeCount, int notifyCount,
     add("\"connect_options\":{\"enable_local_cache\":false}");
     add("\"data_sizes\":[\"1MB\"]");
     add("\"notify_count\":" + std::to_string(notifyCount));
-    add("\"nodes\":[" + HybridRoleNodesJson(nodeCount, nodeRole) + "]");
+    add("\"nodes\":[" + (nodesJson.empty() ? HybridRoleNodesJson(nodeCount, nodeRole)
+                                           : nodesJson) + "]");
     if (!appendDone.empty()) {
         add(appendDone);
     }
@@ -1330,6 +1388,68 @@ TEST(HybridRole_ImplicitPromotion_StillAppliesHybridChecks) {
     std::remove(path.c_str());
 }
 
+TEST(HybridRole_ImplicitPromotion_MixedWriterReaderWithAppendDone) {
+    // Partial static split (2 writers + 9 readers) + append_done: the relay
+    // flow is homogeneous by design, so the whole deployment is promoted to
+    // hybrid instead of silently degrading to the barrier-less shape.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "writer",
+                                                 "\"getBuffer\",\"append\"", "",
+                                                 "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}",
+                                                 MixedRoleNodesJson(11, 2)));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_EQ(cfg.role, std::string("hybrid"));            // promoted
+    ASSERT_EQ(cfg.nodes[0].role, std::string("hybrid"));   // writers normalized
+    ASSERT_EQ(cfg.nodes[3].role, std::string("hybrid"));   // readers normalized
+    ASSERT_TRUE(cfg.appendFlowEnabled);
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_ImplicitPromotion_MixedReaderLocalRoleAlsoPromotes) {
+    // Every instance of the mixed split runs the same promotion — the reader
+    // side must promote itself too, or routing would split.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "reader",
+                                                 "\"getBuffer\",\"append\"", "",
+                                                 "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}",
+                                                 MixedRoleNodesJson(11, 2)));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_EQ(cfg.role, std::string("hybrid"));
+    ASSERT_EQ(cfg.nodes[3].role, std::string("hybrid"));
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_ImplicitPureAppend_MixedWithoutAppendDoneStaysStatic) {
+    // Mixed split without append_done: legacy barrier-less pure-append
+    // shape — roles are left untouched.
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "writer",
+                                                 "\"getBuffer\",\"append\"", "",
+                                                 "", MixedRoleNodesJson(11, 2)));
+    Config cfg;
+    ASSERT_TRUE(LoadConfig(path, cfg));
+    ASSERT_EQ(cfg.role, std::string("writer"));
+    ASSERT_EQ(cfg.nodes[0].role, std::string("writer"));
+    ASSERT_EQ(cfg.nodes[3].role, std::string("reader"));
+    CleanupDir(cfg.outputDir);
+    std::remove(path.c_str());
+}
+
+TEST(HybridRole_RejectsHybridNodeAmongStaticNodes) {
+    // A hybrid node mixed into a writer/reader pool is still an ambiguous
+    // layout: no promotion, rejected by the homogeneous check.
+    std::string nodes = HybridRoleNodesJson(10, "writer");
+    nodes += ",{\"host\":\"10.0.0.11\",\"port\":9000,\"instance_id\":10,\"role\":\"hybrid\"}";
+    auto path = WriteTempConfig(HybridRoleConfig(11, 9, "writer",
+                                                 "\"getBuffer\",\"append\"", "",
+                                                 "\"append_done\":{\"timeout_ms\":5000,\"fanout\":5}",
+                                                 nodes));
+    Config cfg;
+    ASSERT_FALSE(LoadConfig(path, cfg));
+    std::remove(path.c_str());
+}
+
 TEST(HybridRole_FanoutBoundedByReaderPool) {
     // Reader pool = every OTHER instance (10 of 11): fanout 10 passes, 11 fails.
     auto path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid",
@@ -1340,9 +1460,13 @@ TEST(HybridRole_FanoutBoundedByReaderPool) {
     CleanupDir(cfg.outputDir);
     std::remove(path.c_str());
 
+    // Fresh Config: LoadConfig accumulates into the given cfg (nodes /
+    // data_sizes push_back), so reusing cfg would double the node list
+    // (11+11) and inflate the reader pool — fanout 11 would then pass.
     path = WriteTempConfig(HybridRoleConfig(11, 9, "hybrid",
                                             "\"getBuffer\",\"append\"", "hybrid",
                                             "\"append_done\":{\"timeout_ms\":5000,\"fanout\":11}"));
-    ASSERT_FALSE(LoadConfig(path, cfg));
+    Config cfg2;
+    ASSERT_FALSE(LoadConfig(path, cfg2));
     std::remove(path.c_str());
 }

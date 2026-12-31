@@ -48,6 +48,7 @@ set(KVTEST_COMMON_SOURCES
     src/pipeline/cuda_workload.cpp
     src/pipeline/kv_worker.cpp
     src/pipeline/cache_reader.cpp
+    src/pipeline/cpu_load.cpp
     src/pipeline/stop.cpp
     src/rpc/notify_dispatcher.cpp
     src/rpc/peer_client.cpp

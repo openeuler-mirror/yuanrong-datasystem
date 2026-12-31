@@ -45,6 +45,16 @@ public:
     size_t NotifyCoolingPeerCount() const { return peerClient_->CoolingPeers().size(); }
     uint64_t CurrentPoolSize() { return currentPoolSize_.load(); }
 
+    // Pipeline threads Stop() gave up joining (stuck in an in-flight RPC
+    // past the 2s deadline) and therefore detached. They keep touching
+    // this object's members until their RPC returns, so the KVWorker must
+    // outlive them: main() reacts by leaking the worker and exiting via
+    // std::_Exit instead of running its destructor (see Stop()).
+    int StuckPipelineThreads() const
+    {
+        return stuckThreads_.load(std::memory_order_acquire);
+    }
+
     // Adjust pool size based on current hit rate vs target.
     // Called periodically from main loop when targetHitRate > 0.
     void AdjustPoolSize();
@@ -75,6 +85,10 @@ public:
 
 private:
     void PipelineLoop(int threadId);
+    // Mark this pipeline thread's exit flag (threadExited_): called by
+    // PipelineLoop right before returning — both exit paths — so Stop()
+    // only joins threads that have already finished.
+    void MarkThreadExited(int threadId);
     void NotifyPeers(const std::vector<std::string> &keys, uint64_t size, uint64_t version);
     void NotifyWarmupDone(const std::vector<std::string> &warmupKeys);
     // Append relay readiness gate (docs/append-flow-design.md §8): before
@@ -123,6 +137,15 @@ private:
     std::unordered_set<uint64_t> seenKeys_;  // hash dedup so a key enters the pool once
     int currentStageIndex_ = 0;
     std::vector<kvtest::thread> threads_;
+    // Exit flag per pipeline thread (indexed by threadId): set right before
+    // the thread returns so Stop() can join only finished threads and bound
+    // its total wait. Allocated by Start(); null when Start() never ran.
+    std::unique_ptr<std::atomic<bool>[]> threadExited_;
+    // Pipeline threads Stop() detached without joining (wedged mid-RPC
+    // past the deadline). Non-zero means a detached thread may still be
+    // running inside this object, so it must not be destroyed for the
+    // rest of the process lifetime (see Stop() and main()'s guard).
+    std::atomic<int> stuckThreads_{0};
     std::thread warmupThread_;  // warmup Set producer (spread across the TTL window)
     ThreadPool notifyPool_;
     std::vector<std::pair<std::string, OpFunc>> pipelineOps_;

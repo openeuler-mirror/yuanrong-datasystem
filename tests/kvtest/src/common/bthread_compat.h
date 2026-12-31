@@ -58,8 +58,14 @@ namespace kvtest {
 // destruction calls std::terminate() — the loud surface for forgotten
 // shutdown, instead of silently blocking the destructor or letting a
 // captured `this` dangle. Existing callers (KVWorker::Stop, CacheReader::
-// Stop) join every thread before the container is cleared, so the normal
-// path never trips this guard.
+// Stop) join — or, past a bounded deadline, detach — every thread before
+// the container is cleared, so the normal path never trips this guard.
+// Detaching does NOT release the owner's obligations: a detached thread
+// keeps whatever it captured, and pipeline threads capture `this`. After
+// KVWorker::Stop() detaches a wedged thread, the KVWorker must outlive
+// it — main() enforces that by dropping ownership of the worker and
+// std::_Exit()-ing instead of destroying it while the thread may still
+// be running inside it.
 class thread {
 public:
     thread() = default;

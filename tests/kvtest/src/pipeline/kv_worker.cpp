@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <random>
 #include <algorithm>
+#include <cassert>
 #include <numeric>
 
 using namespace datasystem;
@@ -40,7 +41,18 @@ KVWorker::KVWorker(const Config &cfg, std::shared_ptr<KVClient> client,
     }
 }
 
-KVWorker::~KVWorker() { Stop(); }
+KVWorker::~KVWorker() {
+    Stop();
+    // A pipeline thread detached by Stop() (still wedged mid-RPC past the
+    // 2s deadline) keeps touching this object until its RPC returns, so a
+    // non-zero stuckThreads_ at destruction is a use-after-free by
+    // definition. The only sanctioned teardown with stuck threads is
+    // main()'s worker.release() + std::_Exit(0) (see main.cpp), which
+    // never reaches this destructor. Assert the invariant so a future
+    // destruction path (new construction site, early return) fails
+    // loudly in debug builds instead of corrupting memory silently.
+    assert(stuckThreads_.load(std::memory_order_acquire) == 0);
+}
 
 void KVWorker::Start() {
     running_ = true;
@@ -97,6 +109,12 @@ void KVWorker::Start() {
         stageStartTime_ = std::chrono::steady_clock::now();
     }
 
+    // Bounded-Stop exit flags (see Stop): one slot per pipeline thread,
+    // value-initialized false; PipelineLoop marks its slot right before
+    // returning. Allocated together with the threads so indices always
+    // match threads_.
+    threadExited_.reset(
+        new std::atomic<bool>[static_cast<size_t>(cfg_.numThreads)]());
     for (int i = 0; i < cfg_.numThreads; i++) {
         threads_.emplace_back(&KVWorker::PipelineLoop, this, i);
     }
@@ -324,11 +342,73 @@ void KVWorker::WarmupSet(const std::vector<std::string> &keys) {
 void KVWorker::Stop() {
     running_ = false;
     if (warmupThread_.joinable()) warmupThread_.join();
-    for (auto &t : threads_) {
-        if (t.joinable()) t.join();
+    // Bounded join for the pipeline threads: a thread wedged in a hung RPC
+    // would otherwise block Stop() — and ~KVWorker, which calls Stop() —
+    // until the supervisor SIGKILLs the process. Each PipelineLoop instance
+    // sets its threadExited_ slot right before returning, so joining a
+    // flagged thread returns instantly; anything still unflagged at the
+    // deadline is logged and detached so teardown continues. Detaching
+    // does not make the hazard disappear: the thread still references
+    // this object, so it is also counted in stuckThreads_ and main()
+    // keeps the worker alive for the rest of the process (leak +
+    // std::_Exit) instead of destroying it.
+    // Polling instead of a condition_variable: in bazel mode Stop() runs on
+    // the main pthread, and waiting on a bthread-side cv from a raw pthread
+    // is not safe — sleep_for + flag polling works in both build modes.
+    constexpr auto kJoinDeadline = std::chrono::seconds(2);
+    constexpr auto kPollIntervalMs = std::chrono::milliseconds(50);
+    const size_t n = threads_.size();
+    if (n > 0) {
+        std::vector<bool> joined(n, false);
+        size_t joinedCount = 0;
+        const auto deadline = std::chrono::steady_clock::now() + kJoinDeadline;
+        for (;;) {
+            for (size_t i = 0; i < n; i++) {
+                if (joined[i]) continue;
+                if (!threads_[i].joinable()) {  // start failed — nothing to join
+                    joined[i] = true;
+                    joinedCount++;
+                    continue;
+                }
+                if (threadExited_ && threadExited_[i].load()) {
+                    threads_[i].join();  // already exited — returns instantly
+                    joined[i] = true;
+                    joinedCount++;
+                }
+            }
+            if (joinedCount >= n || std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            std::this_thread::sleep_for(kPollIntervalMs);
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (!joined[i] && threads_[i].joinable()) {
+                SLOG_ERROR("Pipeline thread " << i << " did not exit within "
+                           << kJoinDeadline.count()
+                           << "s (stuck in an in-flight RPC?); detaching it so "
+                              "teardown can continue");
+                threads_[i].detach();
+                // The detached thread keeps touching this KVWorker
+                // (cfg_, metrics_, client_, key pool...) until its RPC
+                // returns; destroying the object now would be a
+                // use-after-free. Count it so main() keeps the object
+                // alive to the end of the process — the supervisor's
+                // SIGKILL would have ended the run the same way, just
+                // later and with memory freed out from under the
+                // in-flight RPC.
+                stuckThreads_.fetch_add(1, std::memory_order_release);
+            }
+        }
     }
     threads_.clear();
     notifyPool_.Stop();
+}
+
+void KVWorker::MarkThreadExited(int threadId) {
+    if (threadExited_) {
+        threadExited_[static_cast<size_t>(threadId)].store(true,
+                                                           std::memory_order_release);
+    }
 }
 
 void KVWorker::RequestStop() {
@@ -358,6 +438,7 @@ void KVWorker::PipelineLoop(int threadId) {
     std::mt19937 rng(threadId + cfg_.instanceId * 1000);
     if (cfg_.dataSizes.empty()) {
         SLOG_WARN("Thread " << threadId << ": no data sizes configured, exiting");
+        MarkThreadExited(threadId);
         return;
     }
     auto sizeDist = std::uniform_int_distribution<size_t>(0, cfg_.dataSizes.size() - 1);
@@ -526,6 +607,7 @@ void KVWorker::PipelineLoop(int threadId) {
     }
 
     SLOG_INFO("Thread " << threadId << " stopped");
+    MarkThreadExited(threadId);
 }
 
 void KVWorker::NotifyPeers(const std::vector<std::string> &keys, uint64_t size, uint64_t version) {

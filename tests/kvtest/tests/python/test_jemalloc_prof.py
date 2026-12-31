@@ -197,11 +197,15 @@ class TestProfileDeployment(unittest.TestCase):
             self.assertEqual(raised.exception.code, 2)
             deploy.assert_not_called()
 
-    def test_cli_deploy_failure_does_not_exit(self):
+    def test_cli_deploy_failure_exits_nonzero(self):
         argv = ['deploy_client.py', 'deploy', str(self.root / 'deploy.json'),
                 str(self.root / 'config.json'), '--jemalloc_prof_conf', 'prof:true']
+        # 部署失败必须以退出码 1 结束：编排层（run_all_case / webui
+        # schedule_test）靠退出码判定部署失败。
         with patch.object(sys, 'argv', argv), patch.object(Deployer, 'do_deploy', return_value=False):
-            main()
+            with self.assertRaises(SystemExit) as raised:
+                main()
+            self.assertEqual(raised.exception.code, 1)
 
     def test_start_cli_passes_profile_conf(self):
         argv = ['deploy_client.py', 'start', str(self.root / 'deploy.json'),

@@ -159,6 +159,15 @@ struct Config {
         uint32_t timeoutMs = 2000;
         bool present = false;
     } appendDone;
+    // Background CPU load (uneven-load testing): a DynamicCpuLoader burns
+    // cpuPercent of the pod's CPU capacity with threadCount worker threads
+    // for the whole run. present=false (block absent) keeps the loader
+    // inert — legacy configs are unaffected.
+    struct BgCpuLoadCfg {
+        int threadCount = 0;
+        double cpuPercent = 0.0;
+        bool present = false;
+    } bgCpuLoad;
     // notify_pipeline contains the "append" op → the relay flow is engaged.
     bool appendFlowEnabled = false;
     std::string cpuAffinity;  // optional, e.g. "0-7" or "0,2,4,6", empty = auto-detect

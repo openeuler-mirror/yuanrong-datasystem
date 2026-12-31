@@ -9,6 +9,8 @@
 #include "pipeline/kv_worker.h"
 #include "pipeline/cache_reader.h"
 #include "pipeline/stop.h"
+#include "pipeline/cpu_load.h"
+using kvtest::DynamicCpuLoader;
 #include "benchmark/benchmark_runner.h"
 #include "benchmark/interface_benchmark.h"
 #include "benchmark/kv_client_adapter.h"
@@ -44,6 +46,7 @@ using ControlServer = HttpServer;
 #include <atomic>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <thread>
@@ -528,6 +531,15 @@ static int RunServerMode(const Config &cfg)
 
     ControlServer server(cfg, client, metrics, gRunning);
 
+    // Background CPU load (uneven-load testing): burns a controlled fraction
+    // of the pod's CPU capacity for the whole run — runs in every mode; the
+    // loader is inert without the bg_cpu_load config block.
+    std::unique_ptr<DynamicCpuLoader> cpuLoader;
+    if (cfg.bgCpuLoad.present) {
+        cpuLoader = std::make_unique<DynamicCpuLoader>(cfg.bgCpuLoad.threadCount,
+                                                       cfg.bgCpuLoad.cpuPercent);
+    }
+
     // Cache mode: create CacheReader before the server starts accepting connections
     std::unique_ptr<CacheReader> cacheReader;
     if (cfg.keyPoolSize > 0 && cfg.role == "reader") {
@@ -536,6 +548,10 @@ static int RunServerMode(const Config &cfg)
     }
 
     server.Start();
+
+    if (cpuLoader) {
+        cpuLoader->Start();
+    }
 
     if (cacheReader) {
         cacheReader->Start();
@@ -670,15 +686,31 @@ static int RunServerMode(const Config &cfg)
     }
 
     // The /stop handler already flipped every stop flag and dropped queued
-    // tasks, so no new Set/Get is issued. Two-phase drain:
+    // tasks, so no new Set/Get is issued. Teardown order:
+    //   0) metrics first, before the pre-drain wait: MetricsCollector::Stop()
+    //      joins the flush thread, which can be mid-sleep for up to one
+    //      interval (3s), and run_summary.txt / the last CSV segment must be
+    //      on disk before the supervisor's SIGKILL (--stop-timeout default
+    //      5s) — joined here they land at worst ~3.2s after TERM. Trade-off:
+    //      in-flight RPCs that only complete during the drain below no
+    //      longer count into the summary / last CSV segment (near-zero at
+    //      the default request_timeout_ms=20ms; large-timeout configs lose
+    //      those few seconds of tail) — the trade for the summary always
+    //      landing.
     //   1) pre-join wait: let in-flight RPCs finish naturally (each returns
     //      within request_timeout_ms) so Stop() joins an already-exited set
     //      of threads instead of blocking on mid-flight RPCs;
-    //   2) post-join wait: after client/metrics teardown, give the worker
-    //      side / SDK connections a grace window to observe the close before
-    //      the process exits.
+    //   2) post-join wait: after client teardown, give the worker side /
+    //      SDK connections a grace window to observe the close before the
+    //      process exits.
     constexpr int kPreStopDelaySeconds = 3;
     constexpr int kPostStopDelaySeconds = 2;
+    metrics.Stop();
+    if (cpuLoader) {
+        // Stop the background load before the pre-drain wait so in-flight
+        // RPCs finish (and the final flush window runs) on a quiet CPU.
+        cpuLoader->Stop();
+    }
     SLOG_INFO("Waiting " << kPreStopDelaySeconds
               << "s for in-flight operations to complete before join...");
     std::this_thread::sleep_for(std::chrono::seconds(kPreStopDelaySeconds));
@@ -687,8 +719,29 @@ static int RunServerMode(const Config &cfg)
         cacheReader->Stop();
     if (worker)
         worker->Stop();
+    if (worker && worker->StuckPipelineThreads() > 0) {
+        // A pipeline thread is wedged mid-RPC and was detached by Stop():
+        // it still touches the worker's members (cfg_/client_/key pool) —
+        // and metrics_, which is a reference into main()'s stack frame.
+        // Destroying the KVWorker now would be a use-after-free, and
+        // leaking the worker alone is not enough: the detached thread also
+        // reaches the stack-allocated MetricsCollector. Drop ownership on
+        // purpose and terminate with _Exit, which skips every further
+        // destructor — worker heap AND the stack below — the same outcome
+        // the supervisor's SIGKILL would produce, only immediately and
+        // without freeing memory the in-flight RPC still uses. Flush
+        // logs first: _Exit skips stream/static-destructor flushing and
+        // the cout/cerr buffers may still hold partial lines.
+        SLOG_WARN(worker->StuckPipelineThreads()
+                  << " pipeline thread(s) stuck in an in-flight RPC; "
+                     "leaking the worker and exiting without teardown");
+        (void)worker.release();
+        std::cout.flush();
+        std::cerr.flush();
+        std::fflush(nullptr);
+        std::_Exit(0);
+    }
     server.Stop();
-    metrics.Stop();
 
     SLOG_INFO("Waiting " << kPostStopDelaySeconds
               << "s after teardown for connection cleanup...");

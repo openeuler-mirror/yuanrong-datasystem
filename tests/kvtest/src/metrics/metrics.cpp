@@ -38,6 +38,12 @@ OpMetrics& MetricsCollector::GetOrCreateOp(const std::string &op) {
 }
 
 void MetricsCollector::Record(const std::string &op, double latencyMs, uint32_t code, uint64_t bytes) {
+    // After Stop() the flush thread is joined and the summary/CSV are
+    // final; a late Record would only append to state nothing will ever
+    // read again. Dropping those samples is exactly the documented
+    // teardown trade-off (main.cpp stops metrics before the pre-drain
+    // wait).
+    if (stopped_.load(std::memory_order_acquire)) return;
     auto &m = GetOrCreateOp(op);
     m.totalCount++;
     if (code == static_cast<uint32_t>(datasystem::StatusCode::K_OK)) {
@@ -104,6 +110,7 @@ void MetricsCollector::Start() {
 
 void MetricsCollector::Stop() {
     running_ = false;
+    stopped_.store(true, std::memory_order_release);
     if (flushThread_.joinable()) flushThread_.join();
     FlushWindow();
     WriteSummary();

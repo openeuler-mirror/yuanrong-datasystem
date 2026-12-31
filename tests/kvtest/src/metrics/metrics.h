@@ -103,6 +103,11 @@ private:
     std::atomic<bool> running_{false};
     std::thread flushThread_;
     std::atomic<bool> started_{false};
+    // Set by Stop(): Record() drops samples afterwards, so a pipeline
+    // thread finishing a late RPC cannot append window/digest state that
+    // no flush will ever read (the flush thread is joined and the summary
+    // is already on disk — see the teardown-order note in main.cpp).
+    std::atomic<bool> stopped_{false};
 };
 
 // Per-phase benchmark metrics (simple CSV output)

@@ -481,6 +481,37 @@ class TestGenConfig(unittest.TestCase):
                     config = json.load(f)
             return deploy, config
 
+    def test_role_mode_deprecated_note(self):
+        """Explicit --role-mode prints a deprecation note; omitted does not."""
+        import argparse
+        import deploy_client as dc
+
+        def run_with(extra):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                parser = argparse.ArgumentParser()
+                dc._add_gen_config_args(parser)
+                args = parser.parse_args([
+                    '-o', tmpdir, '-m', 'pipeline',
+                    '--coordinator-address', '127.0.0.1:31511',
+                    '--nodes', '127.0.0.1:9000',
+                ] + extra)
+                # log_info goes through a logging handler bound to the real
+                # stdout at import time, so redirect_stdout cannot see it;
+                # patch it in the deploy_client namespace instead.
+                notes = []
+                with patch.object(dc, 'get_pods', return_value=[
+                    {'name': 'pod-0', 'ip': '10.0.0.1', 'node': 'node1',
+                     'host_ip': '10.0.0.1'},
+                ]), patch.object(dc, 'log_info', side_effect=notes.append):
+                    dc.cmd_gen_config(args)
+                return ' '.join(notes)
+
+        # 'static' is the only pass-through value testable without the full
+        # hybrid validation chain (hybrid needs append options + >=4 nodes);
+        # the deprecation note prints at cmd_gen_config entry either way.
+        self.assertIn('--role-mode is deprecated', run_with(['--role-mode', 'static']))
+        self.assertNotIn('--role-mode is deprecated', run_with([]))
+
     # --- Benchmark mode ---
 
     def test_default_thread_counts_are_emitted(self):
@@ -649,6 +680,53 @@ class TestGenConfig(unittest.TestCase):
         self.assertIsNotNone(deploy)
         self.assertEqual(deploy['nodes'][0]['role'], 'writer')
         self.assertEqual(deploy['nodes'][1]['role'], 'reader')
+
+    def test_writer_count_with_append_promotes_hybrid(self):
+        """Partial static split + append options promotes to homogeneous hybrid."""
+        deploy, config = self._run_gen_config([
+            '-m', 'pipeline',
+            '--nodes', '1.2.3.4:9000,5.6.7.8:9001,6.7.8.9:9002,7.8.9.10:9003',
+            '-w', '2',
+            '--notify-count', '2',
+            '--notify-pipeline', 'getBuffer,append',
+            '--append-fanout', '2',
+        ])
+        self.assertIsNotNone(deploy)
+        for node in deploy['nodes']:
+            self.assertEqual(node['role'], 'hybrid')
+        self.assertIsNotNone(config)
+        self.assertEqual(config['role'], 'hybrid')
+        self.assertIn('append_done', config)
+
+    # --- Background CPU load (bg_cpu_load block) ---
+
+    def test_bg_load_first_n_nodes_carry_block(self):
+        """--bg-load-node-count 2: only the first 2 nodes get bg_cpu_load."""
+        deploy, config = self._run_gen_config([
+            '-m', 'pipeline',
+            '--nodes', '1.2.3.4:9000,5.6.7.8:9001,6.7.8.9:9002,7.8.9.10:9003',
+            '--bg-load-node-count', '2',
+            '--bg-load-thread-count', '4',
+            '--bg-load-cpu-percent', '50',
+        ])
+        self.assertIsNotNone(deploy)
+        self.assertIn('bg_cpu_load', deploy['nodes'][0])
+        self.assertIn('bg_cpu_load', deploy['nodes'][1])
+        self.assertNotIn('bg_cpu_load', deploy['nodes'][2])
+        self.assertNotIn('bg_cpu_load', deploy['nodes'][3])
+        # The block is node-scoped only: the shared config template stays clean.
+        self.assertIsNotNone(config)
+        self.assertNotIn('bg_cpu_load', config)
+
+    def test_bg_load_disabled_by_default(self):
+        """No --bg-load-* flags: no node carries the block (legacy output)."""
+        deploy, config = self._run_gen_config([
+            '-m', 'pipeline',
+            '--nodes', '1.2.3.4:9000,5.6.7.8:9001',
+        ])
+        self.assertIsNotNone(deploy)
+        for node in deploy['nodes']:
+            self.assertNotIn('bg_cpu_load', node)
 
     # --- Data verification (verify block) ---
 
