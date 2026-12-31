@@ -421,7 +421,8 @@ class Deployer:
         # notify_pipeline（如 getBuffer+append 接力流）会被旧 deploy.json
         # node 的固定值覆盖丢失。pipeline/role 保留：gen-config 为
         # writer/reader 生成 per-node 差异值，覆盖是特性。
-        override_keys = ('role', 'pipeline', 'listen_port', 'cuda', 'numa_node')
+        override_keys = ('role', 'pipeline', 'listen_port', 'cuda', 'numa_node',
+                         'bg_cpu_load')
         return {k: v for k, v in node.items() if k in override_keys}
 
     def generate_config(self, node):
@@ -1711,6 +1712,18 @@ def _build_config(mode, args):
 
 def cmd_gen_config(args):
     mode = args.mode
+    # --role-mode is deprecated: relay mode is decided by the config content
+    # (append in --notify-pipeline => every instance is promoted to hybrid at
+    # load time), so the flag is redundant. Omitted (None) behaves as
+    # 'static'; an explicit value keeps working for one more release but
+    # prints a note so callers can migrate before the flag is removed.
+    if args.role_mode is None:
+        args.role_mode = 'static'
+    else:
+        log_info('  note: --role-mode is deprecated and will be removed in '
+                 'the next release; relay mode no longer needs it — with '
+                 'append in --notify-pipeline every instance is promoted to '
+                 'hybrid automatically (docs §2.2).')
     if not (args.jf or args.coordinator_address):
         log_error('ERROR: --coordinator-address or --jf is required')
         sys.exit(1)
@@ -1736,6 +1749,32 @@ def cmd_gen_config(args):
                       or args.role_mode == 'hybrid')
     if append_engaged and mode != 'pipeline':
         log_error('ERROR: append relay flow options require -m pipeline')
+        sys.exit(1)
+    # Partial static split (explicit --writer-count: some writers, some
+    # readers) + append relay options: hybrid is the only role model for the
+    # relay flow (docs/append-flow-design.md §2), and a mixed layout would
+    # silently degrade to the barrier-less pure-append shape (readers
+    # get+append, echoes with no target, no judge, no aggregate read).
+    # Promote the whole deployment to homogeneous hybrid — every instance
+    # becomes writer + reader + rotating judge, so --writer-count no longer
+    # applies. Mirrors the binary's mixed-deployment promotion at load time.
+    if (mode == 'pipeline' and args.role_mode == 'static'
+            and args.writer_count is not None and append_engaged):
+        log_info('  note: --writer-count with append relay options: promoted to '
+                 'homogeneous hybrid (writer + reader + rotating judge on every '
+                 'instance); --writer-count ignored')
+        args.writer_count = None
+        args.role_mode = 'hybrid'
+    # Background CPU load: an enabled pair needs its node scope, and the
+    # scope without the pair is inert — both are config errors at gen time.
+    if args.bg_load_node_count > 0:
+        if args.bg_load_thread_count <= 0 or not 0 < args.bg_load_cpu_percent <= 100:
+            log_error('ERROR: --bg-load-node-count requires --bg-load-thread-count > 0 and '
+                      '0 < --bg-load-cpu-percent <= 100')
+            sys.exit(1)
+    elif args.bg_load_thread_count > 0 or args.bg_load_cpu_percent > 0:
+        log_error('ERROR: --bg-load-thread-count / --bg-load-cpu-percent require '
+                  '--bg-load-node-count > 0')
         sys.exit(1)
     # Hybrid mode (docs/append-flow-design.md §2): every instance is
     # writer + reader + rotating judge, so a partial --writer-count
@@ -1844,6 +1883,24 @@ def cmd_gen_config(args):
                     # the writer pipeline from the branch above).
                     node['role'] = 'hybrid'
 
+    # Background CPU load (--bg-load-*): the first N nodes (instance_id
+    # 0..N-1) carry the bg_cpu_load block; build_node_overrides merges it
+    # into those nodes' configs only — the rest of the deployment stays
+    # clean, which is the point of an uneven-load test.
+    if args.bg_load_node_count > 0:
+        if args.bg_load_node_count > len(nodes):
+            log_error(f'ERROR: --bg-load-node-count ({args.bg_load_node_count}) '
+                      f'must be <= the node count ({len(nodes)})')
+            sys.exit(1)
+        for i in range(args.bg_load_node_count):
+            nodes[i]['bg_cpu_load'] = {
+                'bg_thread_count': args.bg_load_thread_count,
+                'bg_cpu_percent': args.bg_load_cpu_percent,
+            }
+        log_info(f'  note: background CPU load on the first {args.bg_load_node_count} '
+                 f'node(s): {args.bg_load_thread_count} thread(s) @ '
+                 f'{args.bg_load_cpu_percent}% of the available CPU')
+
     # --- Append relay flow cross-field validation ---
     # Needs the resolved node list and writer_count (both set above for
     # pipeline mode); mirrors the binary's startup checks (docs §5.2) so a
@@ -1885,8 +1942,7 @@ def cmd_gen_config(args):
             if implicit_hybrid:
                 log_info('  note: all-writer deployment + append options = implicit '
                          'hybrid; the binary promotes role=writer to hybrid at load '
-                         'time (docs §2.2). Use --role-mode hybrid for explicit '
-                         'semantics.')
+                         'time (docs §2.2).')
         elif (mode == 'pipeline' and writer_count == len(nodes)):
             # All-writer + append relay WITHOUT barrier options: the pure
             # append load test (readers run get+append, echoes have no
@@ -2155,14 +2211,30 @@ def _add_gen_config_args(p):
                    help='Verify failure fails the op (counts as Fail). '
                         'Default: only verify_fail counter + warn log')
     # Append relay flow (pipeline mode; docs/append-flow-design.md §5.4)
-    p.add_argument('--role-mode', choices=['static', 'hybrid'], default='static',
-                   help='Role layout. static (default): writer/reader split by '
-                        '--writer-count; an all-writer deployment with append '
-                        'options is promoted to hybrid at load time (implicit '
-                        'hybrid, docs §2.2). hybrid: every instance gets '
+    # Deprecated: relay (hybrid) mode is automatic now — any deployment
+    # with append in --notify-pipeline is promoted to homogeneous hybrid at
+    # load time, so the flag is redundant. Kept for one release so existing
+    # scripts keep working; an explicit value still takes effect this
+    # release, it only prints a deprecation note (see cmd_gen_config).
+    # Will be removed in the next release.
+    p.add_argument('--role-mode', choices=['static', 'hybrid'], default=None,
+                   help='(Deprecated, will be removed in the next release) '
+                        'Relay mode no longer needs this flag: append in '
+                        '--notify-pipeline promotes the whole deployment to '
+                        'homogeneous hybrid automatically (docs §2.2). '
+                        'Omit it: an explicit value still takes effect this '
+                        'release, but only prints a deprecation note. '
+                        'static (default): writer/reader split by '
+                        '--writer-count. hybrid: every instance gets '
                         'role=hybrid (writer + reader + rotating judge); the '
-                        'round\'s writer names the judge in the set-notify. '
-                        'hybrid requires --notify-pipeline containing append')
+                        'round\'s writer names the judge in the set-notify.')
+    p.add_argument('--bg-load-node-count', type=int, default=0,
+                   help='Number of nodes that run background load (default: 0 = disabled)')
+    p.add_argument('--bg-load-thread-count', type=int, default=0,
+                   help='Number of background load threads to start (default: 0 = disabled)')
+    p.add_argument('--bg-load-cpu-percent', type=int, default=0,
+                   help='Background load CPU utilization target, 0-100 '
+                        '(default: 0 = disabled)')
     p.add_argument('--append-suffix-size', default='',
                    help='Per-reader append segment size S, written to '
                         'append_param.suffix_size, e.g. "64KB" (default: empty = '

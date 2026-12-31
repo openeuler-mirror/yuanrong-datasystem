@@ -17,6 +17,7 @@ set(PHASE1_SOURCES
     test_data_pattern.cpp
     test_cpu_affinity.cpp
     test_thread_pool.cpp
+    test_cgroup_cpu.cpp
 )
 
 # Phase 2+: tests that need production sources (added incrementally)

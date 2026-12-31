@@ -43,7 +43,9 @@ class TestWorkerCollectLogDir(unittest.TestCase):
                         self.assertEqual(deploy_worker.cmd_collect(args, pods), 0)
                     self.assertEqual(config.call_count, 2)
                     self.assertEqual(filtered_read.call_count, 2 if filtered and override is None else 0)
-                    self.assertEqual(full_read.call_count, 1 if not filtered and override is None else 0)
+                    # cmd_collect_impl 对每个 pod 各读一次自己的 remote config
+                    # （per-pod log_dir 解析），2 pods -> 2 次调用。
+                    self.assertEqual(full_read.call_count, 2 if not filtered and override is None else 0)
                     expected = override or '/config/logs'
                     if filtered:
                         self.assertEqual(receive.call_count, 2)

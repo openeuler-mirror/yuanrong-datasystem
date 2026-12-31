@@ -30,17 +30,50 @@ TEST(MultipleSubmits) {
     ASSERT_EQ(counter.load(), 100);
 }
 
-TEST(StopDrainsTasks) {
+TEST(StopWaitsForInFlightTask) {
     std::atomic<bool> executed{false};
+    std::promise<void> pickedUp;
+    auto inFlight = pickedUp.get_future();
     {
         ThreadPool pool(1);
         pool.Submit([&]() {
+            // 任务被 worker 取到、即将长跑：从 set_value 起它就是 in-flight
+            pickedUp.set_value();
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             executed = true;
         });
+        // Stop 的契约（见 thread_pool.h 头注释）：join 等待 in-flight 任务完成，
+        // 丢弃队列中未启动的任务。用 promise 等任务真正被 worker 取走
+        //（in-flight）再 Stop，替代原来的 10ms sleep——慢机上 sleep 期间
+        // 任务可能还没被取走，Stop 反而先置 stopped_ 把它丢弃（原竞态）。
+        ASSERT_TRUE(inFlight.wait_for(std::chrono::seconds(2))
+                    == std::future_status::ready);
         pool.Stop();
     }
     ASSERT_TRUE(executed.load());
+}
+
+TEST(StopDiscardsQueuedNotStartedTasks) {
+    std::atomic<int> executed{0};
+    std::promise<void> pickedUp;
+    auto task1InFlight = pickedUp.get_future();
+    {
+        ThreadPool pool(1);
+        // 任务1：长跑占住唯一的 worker（in-flight）
+        pool.Submit([&]() {
+            pickedUp.set_value();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        });
+        // 任务2：排队等待（未启动）
+        pool.Submit([&]() { executed.fetch_add(1); });
+        // 等任务1真正被 worker 取走，任务2此时必然还在队列里（未启动）
+        ASSERT_TRUE(task1InFlight.wait_for(std::chrono::seconds(2))
+                    == std::future_status::ready);
+        // Stop 先置 stopped_ 再 join：worker 完成任务1后看到 stopped_，
+        // 丢弃任务2并退出
+        pool.Stop();
+    }
+    ASSERT_EQ(executed.load(), 0);
 }
 
 TEST(SubmitAfterStop) {

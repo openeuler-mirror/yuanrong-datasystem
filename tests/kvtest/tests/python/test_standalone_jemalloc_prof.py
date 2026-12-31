@@ -20,6 +20,11 @@ class TestStandaloneProfile(unittest.TestCase):
         process_check = patch.object(common, 'check_process', return_value=(None, 'dead', None))
         process_check.start()
         self.addCleanup(process_check.stop)
+        # start_service_standalone 启动后用 kubectl_exec_raw 做 pgrep 存活校验；
+        # 不 mock 会打到真实 kubectl（开发容器里没有）并误判进程已死亡。
+        verify = patch.object(common, 'kubectl_exec_raw', return_value='123\n')
+        verify.start()
+        self.addCleanup(verify.stop)
 
     def start(self, binary='worker_test', conf='prof_final:true', config=None):
         return common.start_service_standalone(
@@ -44,7 +49,9 @@ class TestStandaloneProfile(unittest.TestCase):
                     self.assertTrue(self.start(binary, config=config))
                     expected = (f"MALLOC_CONF=prof_final:true,prof:true,"
                                 f"prof_prefix:/logs with ' quote/jemalloc/{binary}_31501")
-                    launch = run.call_args[0][0]
+                    # 第一次 subprocess.run 是启动命令；最后一次是启动后的
+                    # pgrep 存活校验（kubectl_exec_raw 也走 subprocess.run）。
+                    launch = run.call_args_list[0][0][0]
                     if launcher:
                         self.assertIn(expected, launch)
                         self.assertIn('env', launch)

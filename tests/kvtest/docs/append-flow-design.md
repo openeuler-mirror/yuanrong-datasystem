@@ -61,7 +61,7 @@ Status KVClient::Append(const std::string &key, const StringView &suffix, const 
 - 消息量恒定 **2N+1 条/轮**（1 set-notify 发 N+1 目标 + N 回音），不会随实例数平方膨胀（这是不做「全员都是聚合裁判」的原因：全员回音是 N×(实例数−1) 条/轮）。
 - 裁判轮换是均匀随机的（洗牌剩余池的首个可解析实例），长期统计上每个实例承担裁判职责的次数趋同。
 - 部署必须**全 hybrid**：`nodes` 里混入 `hybrid` 而本地 role 非 hybrid（或反之）→ 启动拒绝（路由语义二义）。hybrid 要求 `notify_pipeline` 含 `append`、节点数 ≥ 4（1 写 + ≥2 读 + 1 裁判）、`notify_count ≤ 节点数−2`（给裁判留位）。
-- **隐式提升（implicit hybrid）**：全 writer 同质部署（`nodes` 全部 `role=writer`，webui / 手写配置的常见形态）启用 append 接力时不再被「无 reader」校验拒绝，按 `append_done` 块有无分流：
+- **隐式提升（implicit hybrid）**：writer/reader 同质部署——全 writer（`nodes` 全部 `role=writer`，webui / 手写配置的常见形态）或部分 writer/reader 混合（手写 static 拆分形态）——启用 append 接力时不再被「无 reader」/混合部署校验拒绝，按 `append_done` 块有无分流：
   - **带 `append_done` 块** → 加载时整体提升为 hybrid（本地 role 与全部 nodes 一并改写为 `hybrid`），走完整接力流含裁判聚合读；日志提示 promoted，显式标 `role=hybrid` 可跳过提升。
   - **无 `append_done` 块** → 纯 append 压测：全员照常收通知跑 get+append，回音无目标自然丢弃，无屏障无聚合读。
 - `aggregator_instance_id` 仅在 hybrid writer 的通知里出现（指派成功才序列化，旧对端零感知）。
@@ -318,6 +318,10 @@ python3 deploy_client.py gen-config \
 ```
 
 hybrid 限制：不写 `--writer-count`（全员即 writer）；`--notify-count` ≤ 节点数−2（给裁判留位）；节点数 ≥ 4。生成的 `deploy.json` 每条 node 都是 `"role": "hybrid"` + `"pipeline": ["setStringView"]`（全员可写），`config.json` 模板 `role` 为 `hybrid`、`append_done` 必定生成（规则 7）。
+
+**static 拆分 + append 选项 → 提升为同质 hybrid**：显式 `--writer-count`（部分 writer + 部分 reader）搭配任一 `--append-*` 选项或 `--role-mode hybrid` 时，gen-config 直接归一化为全 hybrid（每实例 writer + reader + 轮转裁判，全员携带 writer pipeline），`--writer-count` 被忽略并提示 note。混合布局若不提升会静默退化为无屏障纯 append 形态（reader 照常 get+append，回音无目标、无裁判、无聚合读），该退化只保留给「无 `append_done`/无屏障参数」的用法。二进制侧对称：手写 mixed 配置（writer/reader 混合 + `append_done` 块）在加载时同样整体提升 hybrid。
+
+**`--role-mode` 已弃用（下版本删除）**：接力模式不再需要手动指定——只要 `--notify-pipeline` 含 `append`（或使用任一 `--append-*` 选项），部署即整体提升为同质 hybrid；显式传该参数仅打印弃用提示，行为本版本保持不变。
 
 **生成的 `config/append-hybrid/deploy.json`（节选，共 11 条 node）：**
 

@@ -126,8 +126,8 @@ TEST(CacheKeySize_Modulo) {
     ASSERT_EQ(CacheKeySize(1, sizes), 200u);
     ASSERT_EQ(CacheKeySize(2, sizes), 300u);
     ASSERT_EQ(CacheKeySize(3, sizes), 100u);
-    ASSERT_EQ(CacheKeySize(7, sizes), 100u);
-    ASSERT_EQ(CacheKeySize(8, sizes), 200u);
+    ASSERT_EQ(CacheKeySize(7, sizes), 200u);
+    ASSERT_EQ(CacheKeySize(8, sizes), 300u);
     // Single entry degenerates to fixed size
     std::vector<uint64_t> single = {42};
     ASSERT_EQ(CacheKeySize(0, single), 42u);

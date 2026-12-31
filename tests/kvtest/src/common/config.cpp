@@ -520,6 +520,16 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
                 cfg.appendDone.timeoutMs = ad["timeout_ms"];
             }
         }
+        if (j.contains("bg_cpu_load") && j["bg_cpu_load"].is_object()) {
+            const auto &bl = j["bg_cpu_load"];
+            cfg.bgCpuLoad.present = true;
+            if (bl.contains("bg_thread_count")) {
+                cfg.bgCpuLoad.threadCount = bl["bg_thread_count"];
+            }
+            if (bl.contains("bg_cpu_percent")) {
+                cfg.bgCpuLoad.cpuPercent = bl["bg_cpu_percent"];
+            }
+        }
         if (j.contains("verify") && j["verify"].is_object()) {
             const auto &v = j["verify"];
             if (v.contains("level")) {
@@ -774,37 +784,36 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
             return false;
         }
     }
-    // Implicit hybrid promotion (docs/append-flow-design.md §2.2): an
-    // all-writer homogeneous deployment (the classic webui / hand-written
-    // shape) that enables the append relay wants every instance to run all
+    // Implicit hybrid promotion (docs/append-flow-design.md §2.2): a
+    // homogeneous writer/reader deployment — all-writer (the classic webui
+    // / hand-written shape) or a partial writer/reader split — that enables
+    // the append relay wants every instance to run all
     // three roles. With an append_done block the barrier is wanted too —
     // normalize the whole deployment to hybrid (local role + every node) so
     // the dispatcher / worker / main assembly take the hybrid paths
     // unchanged. Without append_done it is the pure append load-test shape:
     // readers still run get+append, but echoes have no target and no
-    // aggregate read happens — the reader-pool check below is waived.
-    bool pureAppendAllWriter = false;
-    if (cfg.appendFlowEnabled && cfg.role == "writer" && !cfg.nodes.empty()
-        && cfg.runMode == RunMode::PIPELINE) {
-        bool allWriterNodes = true;
+    // aggregate read happens.
+    if (cfg.appendFlowEnabled && (cfg.role == "writer" || cfg.role == "reader")
+        && !cfg.nodes.empty() && cfg.runMode == RunMode::PIPELINE) {
+        bool writerReaderNodes = true;
         for (const auto &n : cfg.nodes) {
-            if (n.role != "writer") {
-                allWriterNodes = false;
+            if (n.role != "writer" && n.role != "reader") {
+                writerReaderNodes = false;
                 break;
             }
         }
-        if (allWriterNodes) {
+        if (writerReaderNodes) {
             if (cfg.appendDone.present) {
                 cfg.role = "hybrid";
                 for (auto &n : cfg.nodes) {
                     n.role = "hybrid";
                 }
-                SLOG_INFO("All-writer deployment with append_done: promoted to hybrid "
+                SLOG_INFO("Writer/reader deployment with append_done: promoted to hybrid "
                           "(writer + reader + rotating judge, docs §2.2); set role=hybrid "
                           "explicitly to skip this promotion");
             } else {
-                pureAppendAllWriter = true;
-                SLOG_INFO("All-writer deployment without append_done: pure append load "
+                SLOG_INFO("Writer/reader deployment without append_done: pure append load "
                           "test (no barrier, no aggregate read)");
             }
         }
@@ -952,6 +961,15 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
             // fanout unset = participants (strict barrier), which needs >= 2 readers.
             SLOG_ERROR("append_done.fanout unset (strict barrier = participants) requires at least 2 "
                        "worker-readers, got " << readerPoolCount);
+            return false;
+        }
+    }
+    if (cfg.bgCpuLoad.present) {
+        if (cfg.bgCpuLoad.threadCount <= 0 || cfg.bgCpuLoad.cpuPercent <= 0.0
+            || cfg.bgCpuLoad.cpuPercent > 100.0) {
+            SLOG_ERROR("bg_cpu_load requires bg_thread_count > 0 and 0 < bg_cpu_percent <= 100, "
+                       "got threads=" << cfg.bgCpuLoad.threadCount
+                       << " percent=" << cfg.bgCpuLoad.cpuPercent);
             return false;
         }
     }
@@ -1111,6 +1129,10 @@ bool LoadConfig(const std::string &path, Config &cfg, const std::string &outputD
                                             ? std::to_string(cfg.appendDone.fanout)
                                             : "participants")
                 << ", append_timeout_ms=" << cfg.appendDone.timeoutMs;
+        }
+        if (cfg.bgCpuLoad.present) {
+            log << ", bg_cpu_load=on(threads=" << cfg.bgCpuLoad.threadCount
+                << ", percent=" << cfg.bgCpuLoad.cpuPercent << ")";
         }
     }
     if (cfg.urmaSendLaneCountPerPeer.has_value()) {
