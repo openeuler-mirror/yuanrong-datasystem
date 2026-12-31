@@ -28,8 +28,12 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
+
+#include <bthread/condition_variable.h>
+#include <bthread/mutex.h>
 
 #include "datasystem/utils/status.h"
 #include "datasystem/worker/object_cache/spill/spill_io_uring.h"
@@ -43,6 +47,19 @@ Status AllocateAlignedSpillMemory(size_t alignment, size_t size, void *&data);
 
 enum class SpillReadAdmission { WAIT, TRY };
 
+// A single notification can unblock multiple capacity waiters. Waiting must yield the brpc worker.
+class SpillReadEvent final {
+public:
+    void Notify(Status result = Status::OK());
+    Status Wait();
+    bool WaitUntil(std::chrono::steady_clock::time_point deadline);
+
+private:
+    bthread::Mutex mutex_;
+    bthread::ConditionVariable changed_;
+    std::optional<Status> result_;
+};
+
 class SpillReadBufferPool {
 public:
     Status Allocate(uint64_t size, size_t alignment, uint64_t limit, std::shared_ptr<uint8_t> &buffer,
@@ -53,7 +70,7 @@ public:
 private:
     struct State {
         std::mutex mutex;
-        std::condition_variable cv;
+        std::shared_ptr<SpillReadEvent> capacityChanged;
         uint64_t bytes = 0;
         bool stopped = false;
     };
@@ -220,6 +237,7 @@ private:
 
     mutable std::mutex queueMutex_;
     std::condition_variable queueCv_;
+    std::shared_ptr<SpillReadEvent> capacityChanged_;
     std::deque<std::shared_ptr<Request>> readQueue_;
     std::deque<std::shared_ptr<Request>> writeQueue_;
     // Only the event thread owns these slots. Their addresses remain stable through cancellation and all chunks.

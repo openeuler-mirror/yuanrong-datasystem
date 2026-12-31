@@ -143,9 +143,9 @@ private:
 
 class SpillCompletion {
 public:
-    explicit SpillCompletion(std::future<Status> &future) : promise_(std::in_place)
+    explicit SpillCompletion(const std::shared_ptr<SpillReadEvent> &ready)
+        : onReady_([ready](Status rc) { ready->Notify(std::move(rc)); })
     {
-        future = promise_->get_future();
     }
     explicit SpillCompletion(std::function<void(Status)> onReady) : onReady_(std::move(onReady))
     {
@@ -165,16 +165,11 @@ public:
             return false;
         }
         auto status = rc ? std::move(*rc) : std::move(abandoned_);
-        if (promise_) {
-            promise_->set_value(std::move(status));
-        } else {
-            onReady_(std::move(status));
-        }
+        onReady_(std::move(status));
         return true;
     }
 
 private:
-    std::optional<std::promise<Status>> promise_;
     std::function<void(Status)> onReady_;
     Status abandoned_{ K_RUNTIME_ERROR, "Spill read completion interrupted" };
     std::atomic<bool> completed_{ false };

@@ -447,6 +447,8 @@ ds_cc_test(
         "//src/datasystem/common/util:thread_pool",
         "//src/datasystem/worker:add_miss_libs_fixme",
         "//src/datasystem/worker/object_cache:object_kv",
+        "//src/datasystem/common/util:request_context",
+        "//tests/ut:bthread_test_helper",
         "//tests/ut:ut_common",
     ],
 )

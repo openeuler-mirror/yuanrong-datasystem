@@ -40,6 +40,64 @@ namespace object_cache {
 namespace {
 constexpr int COMPLETION_POLL_TIMEOUT_MS = 10;
 constexpr auto SHUTDOWN_DRAIN_GRACE = std::chrono::milliseconds(100);
+
+// Only saturated reads need a bthread wait. Register under the capacity lock so a release
+// cannot race past the waiter, then drop the lock before yielding the handler pthread.
+template <typename Predicate>
+bool WaitForReadCapacity(std::shared_ptr<SpillReadEvent> &changed, std::unique_lock<std::mutex> &lock, Predicate ready)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto budget = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
+    const auto deadline = Clock::now() + std::chrono::microseconds(budget);
+    while (!ready()) {
+        if (Clock::now() >= deadline) {
+            return false;
+        }
+        if (!changed) {
+            changed = std::make_shared<SpillReadEvent>();
+        }
+        auto event = changed;
+        lock.unlock();
+        (void)event->WaitUntil(deadline);
+        lock.lock();
+    }
+    return true;
+}
+}
+
+void SpillReadEvent::Notify(Status result)
+{
+    std::lock_guard<bthread::Mutex> lock(mutex_);
+    if (result_) {
+        return;
+    }
+    result_.emplace(std::move(result));
+    changed_.notify_all();
+}
+
+Status SpillReadEvent::Wait()
+{
+    std::unique_lock<bthread::Mutex> lock(mutex_);
+    while (!result_) {
+        changed_.wait(lock);
+    }
+    return *result_;
+}
+
+bool SpillReadEvent::WaitUntil(std::chrono::steady_clock::time_point deadline)
+{
+    // brpc converts relative waits to wall time. Recheck the original steady deadline after each slice.
+    constexpr std::chrono::microseconds maxSlice = std::chrono::milliseconds(100);
+    std::unique_lock<bthread::Mutex> lock(mutex_);
+    while (!result_) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            return false;
+        }
+        const auto remaining = std::chrono::ceil<std::chrono::microseconds>(deadline - now);
+        changed_.wait_for(lock, std::min(remaining, maxSlice).count());
+    }
+    return true;
 }
 
 SpillIoEngine::SpillIoEngine(uint32_t id, SpillIoEngineOptions options, std::unique_ptr<SpillIoBackend> backend)
@@ -139,11 +197,10 @@ Status SpillIoEngine::Read(int fd, void *buffer, uint64_t size, uint64_t offset,
         CHECK_FAIL_RETURN_STATUS(fd >= 0, K_IO_ERROR, "Failed to retain spill read descriptor");
         file = std::shared_ptr<void>(nullptr, [fd](void *) { (void)close(fd); });
     }
-    auto completion = std::make_shared<std::promise<Status>>();
-    auto future = completion->get_future();
+    auto completion = std::make_shared<SpillReadEvent>();
     RETURN_IF_NOT_OK(EnqueueRead(fd, { owned, std::move(file), std::move(record) }, size, offset,
-                                 [completion](const Status &rc) { completion->set_value(rc); }));
-    RETURN_IF_NOT_OK(future.get());
+                                 [completion](Status rc) { completion->Notify(std::move(rc)); }));
+    RETURN_IF_NOT_OK(completion->Wait());
     if (buffer != owned.get()) {
         std::memcpy(buffer, owned.get(), size);
     }
@@ -192,8 +249,7 @@ Status SpillReadBufferPool::Allocate(uint64_t size, size_t alignment, uint64_t l
         auto ready = [&] { return state->stopped || size <= limit - state->bytes; };
         if (!ready()) {
             CHECK_FAIL_RETURN_STATUS(admission == SpillReadAdmission::WAIT, K_TRY_AGAIN, "Spill read buffer pool full");
-            const auto remaining = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
-            CHECK_FAIL_RETURN_STATUS(state->cv.wait_for(lock, std::chrono::microseconds(remaining), ready),
+            CHECK_FAIL_RETURN_STATUS(WaitForReadCapacity(state->capacityChanged, lock, ready),
                                      K_RPC_DEADLINE_EXCEEDED, "Timed out waiting for a spill read buffer");
         }
         CHECK_FAIL_RETURN_STATUS(!state->stopped, K_INTERRUPTED, "Spill read buffer pool stopped");
@@ -201,11 +257,15 @@ Status SpillReadBufferPool::Allocate(uint64_t size, size_t alignment, uint64_t l
     }
     auto release = [state, size](uint8_t *data) {
         free(data);
+        std::shared_ptr<SpillReadEvent> wake;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->bytes -= size;
+            wake = std::move(state->capacityChanged);
         }
-        state->cv.notify_all();
+        if (wake) {
+            wake->Notify();
+        }
     };
     void *raw = nullptr;
     Status rc = AllocateAlignedSpillMemory(alignment, size, raw);
@@ -219,9 +279,15 @@ Status SpillReadBufferPool::Allocate(uint64_t size, size_t alignment, uint64_t l
 
 void SpillReadBufferPool::Stop()
 {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->stopped = true;
-    state_->cv.notify_all();
+    std::shared_ptr<SpillReadEvent> wake;
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->stopped = true;
+        wake = std::move(state_->capacityChanged);
+    }
+    if (wake) {
+        wake->Notify();
+    }
 }
 
 uint64_t SpillReadBufferPool::Used() const
@@ -286,12 +352,7 @@ Status SpillIoEngine::WaitForAdmission(std::unique_lock<std::mutex> &lock, const
                    && (outstandingRequests_ == 0
                        || request.size <= options_.queueBytes - std::min(options_.queueBytes, outstandingBytes_)));
     };
-    bool ready = true;
-    if (!hasCapacity()) {
-        const auto remainingUs = GetRequestContext()->reqTimeoutDuration.CalcRealRemainingTimeUs();
-        ready = queueCv_.wait_for(lock, std::chrono::microseconds(remainingUs), hasCapacity);
-    }
-    if (!ready) {
+    if (!hasCapacity() && !WaitForReadCapacity(capacityChanged_, lock, hasCapacity)) {
         RETURN_STATUS(K_RPC_DEADLINE_EXCEEDED, "Spill read timed out waiting for engine capacity");
     }
     return Status::OK();
@@ -587,12 +648,17 @@ void SpillIoEngine::CompletionLoop()
                 --completionProcessing_;
                 completionProcessingBytes_ -= size;
             }
+            std::shared_ptr<SpillReadEvent> wake;
             {
                 std::lock_guard<std::mutex> lock(queueMutex_);
                 --outstandingRequests_;
                 outstandingBytes_ -= size;
+                wake = std::move(capacityChanged_);
             }
             queueCv_.notify_all();
+            if (wake) {
+                wake->Notify();
+            }
         });
         try {
             request->callback(std::move(request->result));
@@ -695,12 +761,17 @@ void SpillIoEngine::FailAllRequests(const Status &rc)
 {
     quarantined_->store(true, std::memory_order_release);
     healthy_.store(false, std::memory_order_release);
+    std::shared_ptr<SpillReadEvent> wake;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         accepting_ = false;
         stopping_ = true;
+        wake = std::move(capacityChanged_);
     }
     queueCv_.notify_all();
+    if (wake) {
+        wake->Notify();
+    }
     auto fail = [this, &rc](std::shared_ptr<Request> request) {
         (request->type == RequestType::READ ? readErrors_ : writeErrors_).fetch_add(1, std::memory_order_relaxed);
         CompleteRequest(std::move(request), rc);
@@ -747,6 +818,7 @@ void SpillIoEngine::ShutdownAndDrain()
     shutdownRequested_.store(true, std::memory_order_release);
     readBuffers_.Stop();
     healthy_.store(false, std::memory_order_release);
+    std::shared_ptr<SpillReadEvent> wake;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         if (!accepting_ && !eventThread_.joinable()) {
@@ -754,12 +826,16 @@ void SpillIoEngine::ShutdownAndDrain()
         }
         accepting_ = false;
         stopping_ = true;
+        wake = std::move(capacityChanged_);
         shutdownDeadline_ = std::chrono::steady_clock::now() + SHUTDOWN_DRAIN_GRACE;
         if (pendingWakeFd_ >= 0) {
             NotifyPendingRequestLocked();
         }
     }
     queueCv_.notify_all();
+    if (wake) {
+        wake->Notify();
+    }
     if (eventThread_.joinable()) {
         eventThread_.join();
     }

@@ -5560,6 +5560,373 @@ TEST_F(WorkerOcServiceImplTest, BatchSpillPoolPressureReleasesCompletedKeyBefore
     EXPECT_EQ(pool.Used(), 0u);
 }
 
+class SpillBatchAdmissionTest : public WorkerOcServiceImplWithAllocatorTest {
+protected:
+    void SetUp() override
+    {
+        WorkerOcServiceImplWithAllocatorTest::SetUp();
+        DS_ASSERT_OK(evictionManager_->Init(globalRefTable_));
+        BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+        BINEXPECT_CALL(&WorkerOcSpill::GetAsyncRequestCapacity, ()).WillRepeatedly(Return(capacity));
+        BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).WillRepeatedly(Return(Status::OK()));
+    }
+
+    void AddColdKey(const std::string &key)
+    {
+        AddReadableObject(key);
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->stateInfo.SetIncompleted(true);
+        (*entry)->stateInfo.SetSpillState(true);
+    }
+
+    std::shared_ptr<GetRequest> Request(const std::string &first, const std::string &second)
+    {
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        request->GetObjects().try_emplace(first);
+        request->GetObjects().try_emplace(second);
+        return request;
+    }
+
+    void MockColdMiss()
+    {
+        BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillOnce(Invoke(
+            [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+                read.needsRead = true;
+                return Status::OK();
+            }));
+        BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).WillOnce(Invoke(
+            [](const std::string &, void *, size_t, size_t, std::function<void(Status)> ready) {
+                ready(Status(K_IO_ERROR, "controlled cold miss"));
+            }));
+    }
+
+    std::future<Status> RunGet(std::shared_ptr<GetRequest> request, int64_t timeoutMs = 3000)
+    {
+        return std::async(std::launch::async, [this, timeoutMs, request = std::move(request)]() mutable {
+            ScopedRequestContext context;
+            GetRequestContext()->reqTimeoutDuration.Init(timeoutMs);
+            std::set<ReadKey> remote;
+            return impl_->getProc_->TryGetObjectFromLocal(request, remote);
+        });
+    }
+
+    bool WaitForQueue()
+    {
+        auto &get = *impl_->getProc_;
+        return WaitForCondition([&] {
+            std::lock_guard<bthread::Mutex> lock(get.spillBatchMutex_);
+            return !get.spillBatchWaiters_.empty();
+        }, std::chrono::seconds(1));
+    }
+
+    void ReleaseCapacity()
+    {
+        auto &get = *impl_->getProc_;
+        std::lock_guard<bthread::Mutex> lock(get.spillBatchMutex_);
+        get.activeSpillSlots_ -= capacity;
+        get.WakeNextSpillBatchLocked();
+    }
+
+    static constexpr size_t capacity = 2;
+};
+
+TEST_F(SpillBatchAdmissionTest, SlowPrimaryFallbackDoesNotBlockIndependentRefill)
+{
+    AddColdKey("cold");
+    AddColdKey("independent");
+    AddReadableObject("expired");
+    std::shared_ptr<SafeObjType> expired;
+    DS_ASSERT_OK(objectTable_->Get("expired", expired));
+    (*expired)->stateInfo.SetCacheInvalid(true);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto gate = release.get_future();
+    std::promise<void> submitted;
+    BINEXPECT_CALL(&WorkerOcServiceGetImpl::TryGetObjectsFromPrimaryWorker, (_, _, _, _)).WillOnce(Invoke(
+        [&](const std::string &, uint64_t, ReadObjectKV &object, std::set<ReadKey> &remote) {
+            entered.set_value();
+            gate.wait();
+            remote.emplace(object.ConstructReadKey());
+            return Status(K_RUNTIME_ERROR, "controlled primary failure");
+        }));
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).Times(2).WillRepeatedly(Invoke(
+        [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+            read.needsRead = true;
+            return Status::OK();
+        }));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).Times(2).WillRepeatedly(Invoke(
+        [&](const std::string &key, void *, size_t, size_t, std::function<void(Status)> ready) {
+            if (key == "independent") {
+                submitted.set_value();
+            }
+            ready(Status::OK());
+        }));
+
+    auto first = RunGet(Request("cold", "expired"));
+    EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    auto other = RunGet(Request("independent", "missing"));
+    EXPECT_EQ(submitted.get_future().wait_for(std::chrono::seconds(1)), std::future_status::ready);
+    release.set_value();
+    DS_EXPECT_OK(first.get());
+    DS_EXPECT_OK(other.get());
+    EXPECT_EQ(impl_->getProc_->activeSpillSlots_, 0u);
+}
+
+TEST_F(SpillBatchAdmissionTest, ContendedColdKeyMustAcquireSlotBeforeSynchronousRead)
+{
+    AddColdKey("cold");
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get("cold", entry));
+    constexpr char beforeLock[] = "worker.PreProcessGetObject.afterTableGetBeforeWLock";
+    DS_ASSERT_OK(inject::Set(beforeLock, "call()"));
+    Raii clear([&] { (void)inject::Clear(beforeLock); });
+    auto &get = *impl_->getProc_;
+    get.activeSpillSlots_ = capacity;
+    std::atomic<int> attempts{ 0 };
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillOnce(Invoke(
+        [&](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &, bool retry) {
+            ++attempts;
+            EXPECT_FALSE(retry);
+            std::lock_guard<bthread::Mutex> lock(get.spillBatchMutex_);
+            EXPECT_EQ(get.activeSpillSlots_, 1u);
+            return Status(K_IO_ERROR, "controlled synchronous failure");
+        }));
+    DS_ASSERT_OK(entry->RLock());
+    auto pending = RunGet(Request("cold", "missing"));
+    EXPECT_TRUE(WaitForInjectPointExecuteCount(beforeLock, 1, std::chrono::seconds(1)));
+    entry->RUnlock();
+    EXPECT_TRUE(WaitForQueue());
+    EXPECT_EQ(attempts.load(), 0);
+    if (entry->TryWLock().IsOk()) {
+        entry->WUnlock();
+    } else {
+        ADD_FAILURE() << "Waiting for admission held the object lock";
+    }
+    ReleaseCapacity();
+    DS_EXPECT_OK(pending.get());
+    EXPECT_EQ(attempts.load(), 1);
+    EXPECT_EQ(get.activeSpillSlots_, 0u);
+}
+
+TEST_F(SpillBatchAdmissionTest, QueuedBatchReleasesAndRechecksMemoryHits)
+{
+    auto request = Request("first", "second");
+    auto it = request->GetObjects().begin();
+    const auto hotKey = (it++)->first;
+    const std::string value = "replacement";
+    AddTransferableObject(hotKey, value.size());
+    auto replacement = std::make_shared<ShmUnit>();
+    DS_ASSERT_OK(replacement->AllocateMemory("", value.size(), false));
+    std::copy(value.begin(), value.end(), static_cast<char *>(replacement->GetPointer()));
+    AddColdKey(it->first);
+    std::shared_ptr<SafeObjType> hot;
+    DS_ASSERT_OK(objectTable_->Get(hotKey, hot));
+    std::weak_ptr<ShmUnit> old = (*hot)->GetShmUnit();
+    const auto before = CacheHitInfo::Instance().GetHitInfo();
+    auto &get = *impl_->getProc_;
+    get.activeSpillSlots_ = capacity;
+    MockColdMiss();
+
+    auto pending = RunGet(request);
+    ASSERT_TRUE(WaitForQueue());
+    DS_ASSERT_OK(hot->WLock());
+    EXPECT_EQ(CacheHitInfo::Instance().GetHitInfo(), before);
+    DS_EXPECT_OK((*hot)->FreeResources());
+    EXPECT_TRUE(old.expired());
+    (*hot)->SetShmUnit(replacement);
+    (*hot)->SetCreateTime(2);
+    hot->WUnlock();
+    ReleaseCapacity();
+    DS_ASSERT_OK(pending.get());
+    const auto &params = request->GetObjects().at(hotKey).params;
+    ASSERT_NE(params, nullptr);
+    EXPECT_EQ(params->version, 2u);
+    ASSERT_EQ(params->shmUnit, replacement);
+    ASSERT_EQ(params->dataSize, value.size());
+    EXPECT_EQ(std::string(static_cast<char *>(params->shmUnit->GetPointer()), params->dataSize), value);
+    EXPECT_EQ(CacheHitInfo::Instance().GetHitInfo(), ExpectedHitInfoWithMemDelta(before, 1));
+    EXPECT_EQ(get.activeSpillSlots_, 0u);
+}
+
+TEST_F(SpillBatchAdmissionTest, QueuedMemoryHitRecheckHonorsReadLockDeadline)
+{
+    auto request = Request("first", "second");
+    auto it = request->GetObjects().begin();
+    const auto &hotKey = (it++)->first;
+    AddTransferableObject(hotKey, 128);
+    AddColdKey(it->first);
+    MockColdMiss();
+    constexpr char recheck[] = "worker.PreProcessGetObject.begin";
+    DS_ASSERT_OK(inject::Set(recheck, "call()"));
+    Raii clear([&] { (void)inject::Clear(recheck); });
+    std::shared_ptr<SafeObjType> hot;
+    DS_ASSERT_OK(objectTable_->Get(hotKey, hot));
+    const auto before = CacheHitInfo::Instance().GetHitInfo();
+    auto &get = *impl_->getProc_;
+    get.activeSpillSlots_ = capacity;
+    auto pending = RunGet(request, 400);
+    ASSERT_TRUE(WaitForQueue());
+    DS_ASSERT_OK(hot->WLock());
+    ReleaseCapacity();
+    EXPECT_TRUE(WaitForInjectPointExecuteCount(recheck, 1, std::chrono::seconds(1)));
+    const auto state = pending.wait_for(std::chrono::seconds(1));
+    hot->WUnlock();
+    EXPECT_EQ(state, std::future_status::ready);
+    DS_ASSERT_OK(pending.get());
+    EXPECT_EQ(request->GetObjects().at(hotKey).rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(request->GetObjects().at(hotKey).params, nullptr);
+    EXPECT_EQ(CacheHitInfo::Instance().GetHitInfo(), before);
+    EXPECT_TRUE(get.spillBatchWaiters_.empty());
+    EXPECT_EQ(get.activeSpillSlots_, 0u);
+    DS_ASSERT_OK(hot->TryWLock());
+    hot->WUnlock();
+}
+
+TEST_F(SpillBatchAdmissionTest, DeferredColdReadHonorsWriteLockDeadline)
+{
+    auto request = Request("cold", "missing");
+    AddColdKey("cold");
+    std::shared_ptr<SafeObjType> cold;
+    DS_ASSERT_OK(objectTable_->Get("cold", cold));
+    constexpr char beforeLock[] = "worker.PreProcessGetObject.afterTableGetBeforeWLock";
+    DS_ASSERT_OK(inject::Set(beforeLock, "call()"));
+    Raii clear([&] { (void)inject::Clear(beforeLock); });
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).Times(0);
+    const auto before = CacheHitInfo::Instance().GetHitInfo();
+    DS_ASSERT_OK(cold->RLock());
+    auto pending = RunGet(request, 400);
+    EXPECT_TRUE(WaitForInjectPointExecuteCount(beforeLock, 1, std::chrono::seconds(1)));
+    const auto state = pending.wait_for(std::chrono::seconds(1));
+    cold->RUnlock();
+    EXPECT_EQ(state, std::future_status::ready);
+    DS_ASSERT_OK(pending.get());
+    EXPECT_EQ(request->GetObjects().at("cold").rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(request->GetObjects().at("cold").params, nullptr);
+    EXPECT_EQ(CacheHitInfo::Instance().GetHitInfo(), before);
+    EXPECT_EQ(impl_->getProc_->activeSpillSlots_, 0u);
+    DS_ASSERT_OK(cold->TryWLock());
+    cold->WUnlock();
+}
+
+TEST_F(SpillBatchAdmissionTest, ContentionAfterAdmissionReleasesSlotBeforeLockTimeout)
+{
+    auto request = Request("cold", "missing");
+    AddColdKey("cold");
+    std::shared_ptr<SafeObjType> cold;
+    DS_ASSERT_OK(objectTable_->Get("cold", cold));
+    constexpr char beforeLock[] = "worker.PreProcessGetObject.afterTableGetBeforeWLock";
+    DS_ASSERT_OK(inject::Set(beforeLock, "call()"));
+    Raii clear([&] { (void)inject::Clear(beforeLock); });
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).Times(0);
+    auto &get = *impl_->getProc_;
+    get.activeSpillSlots_ = capacity;
+    DS_ASSERT_OK(cold->RLock());
+    auto pending = RunGet(request, 400);
+    EXPECT_TRUE(WaitForInjectPointExecuteCount(beforeLock, 1, std::chrono::seconds(1)));
+    cold->RUnlock();
+    ASSERT_TRUE(WaitForQueue());
+    DS_ASSERT_OK(cold->RLock());
+    ReleaseCapacity();
+    EXPECT_TRUE(WaitForCondition([&] {
+        std::lock_guard<bthread::Mutex> lock(get.spillBatchMutex_);
+        return get.spillBatchWaiters_.empty() && get.activeSpillSlots_ == 0;
+    }, std::chrono::seconds(1)));
+    EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(10)), std::future_status::timeout);
+    const auto state = pending.wait_for(std::chrono::seconds(1));
+    cold->RUnlock();
+    EXPECT_EQ(state, std::future_status::ready);
+    DS_ASSERT_OK(pending.get());
+    EXPECT_EQ(request->GetObjects().at("cold").rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(request->GetObjects().at("cold").params, nullptr);
+    DS_ASSERT_OK(cold->TryWLock());
+    cold->WUnlock();
+}
+
+TEST_F(WorkerOcServiceImplTest, SpillBatchAdmissionHonorsDeadlineWithoutHoldingObjectLock)
+{
+    ScopedRequestContext context;
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    constexpr size_t capacity = 2;
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsyncRequestCapacity, ()).WillRepeatedly(Return(capacity));
+    BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).WillOnce(Return(Status::OK()));
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).Times(0);
+    getImpl.activeSpillSlots_ = capacity;
+    const std::string key = "waiting-spill";
+    AddReadableObject(key);
+    std::shared_ptr<SafeObjType> entry;
+    DS_ASSERT_OK(objectTable_->Get(key, entry));
+    (*entry)->stateInfo.SetIncompleted(true);
+    (*entry)->stateInfo.SetSpillState(true);
+    auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+    request->GetObjects().try_emplace(key);
+    request->GetObjects().try_emplace("missing");
+    GetRequestContext()->reqTimeoutDuration.Init(50);
+    std::set<ReadKey> remote;
+    DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_TRUE(remote.empty());
+    EXPECT_EQ(request->GetObjects().at(key).rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(getImpl.activeSpillSlots_, capacity);
+    DS_ASSERT_OK(entry->TryWLock());
+    entry->WUnlock();
+}
+
+TEST_F(WorkerOcServiceImplTest, TimedOutSpillBatchWakesSmallerSuccessor)
+{
+    auto param = MakeCrudParam();
+    WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
+    constexpr size_t capacity = 3;
+    getImpl.activeSpillSlots_ = 1;
+    BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsyncRequestCapacity, ()).WillRepeatedly(Return(capacity));
+    BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).WillOnce(Return(Status::OK()));
+    BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).Times(1).WillOnce(Invoke(
+        [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
+            read.needsRead = true;
+            return Status::OK();
+        }));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsync, (_, _, _, _, _)).Times(1).WillOnce(Invoke(
+        [](const std::string &key, void *, size_t, size_t, std::function<void(Status)> ready) {
+            EXPECT_EQ(key, "second");
+            ready(Status(K_IO_ERROR, "controlled completion"));
+        }));
+    for (const std::string key : { "first", "second" }) {
+        AddReadableObject(key);
+        std::shared_ptr<SafeObjType> entry;
+        DS_ASSERT_OK(objectTable_->Get(key, entry));
+        (*entry)->stateInfo.SetIncompleted(true);
+        (*entry)->stateInfo.SetSpillState(true);
+    }
+    auto get = [&](const std::string &key, int timeoutMs, size_t count) {
+        ScopedRequestContext context;
+        GetRequestContext()->reqTimeoutDuration.Init(timeoutMs);
+        auto request = std::make_shared<GetRequest>(AccessRecorderKey::DS_POSIX_GET);
+        request->GetObjects().try_emplace(key);
+        for (size_t i = 1; i < count; ++i) {
+            request->GetObjects().try_emplace("missing" + std::to_string(i));
+        }
+        std::set<ReadKey> remote;
+        DS_EXPECT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+        return request->GetObjects().at(key).rc.GetCode();
+    };
+    auto first = std::async(std::launch::async, get, "first", 500, capacity);
+    ASSERT_TRUE(WaitForCondition([&] {
+        std::lock_guard<bthread::Mutex> lock(getImpl.spillBatchMutex_);
+        return !getImpl.spillBatchWaiters_.empty();
+    }, std::chrono::seconds(2)));
+    auto second = std::async(std::launch::async, get, "second", 2000, capacity - 1);
+    ASSERT_TRUE(WaitForCondition([&] {
+        std::lock_guard<bthread::Mutex> lock(getImpl.spillBatchMutex_);
+        return getImpl.spillBatchWaiters_.head() != getImpl.spillBatchWaiters_.tail();
+    }, std::chrono::seconds(1)));
+    EXPECT_EQ(first.get(), K_RPC_DEADLINE_EXCEEDED);
+    EXPECT_EQ(second.get(), K_OK);
+    EXPECT_TRUE(getImpl.spillBatchWaiters_.empty());
+    EXPECT_EQ(getImpl.activeSpillSlots_, 1u);
+}
+
 TEST_F(WorkerOcServiceImplTest, BatchSpillCapacityRetryStopsAtDeadline)
 {
     ScopedRequestContext context;
@@ -5574,6 +5941,7 @@ TEST_F(WorkerOcServiceImplTest, BatchSpillCapacityRetryStopsAtDeadline)
     request->GetObjects().try_emplace(key);
     request->GetObjects().try_emplace("missing");
     BINEXPECT_CALL(&WorkerOcSpill::HasAsyncReadBackend, ()).WillRepeatedly(Return(true));
+    BINEXPECT_CALL(&WorkerOcSpill::GetAsyncRequestCapacity, ()).WillRepeatedly(Return(2u));
     BINEXPECT_CALL(&GetRequest::ReturnToClient, (_)).WillOnce(Return(Status::OK()));
     BINEXPECT_CALL(&PrepareSpilledObjectRead, (_, _, _, _)).WillRepeatedly(Invoke(
         [](ReadObjectKV &, std::shared_ptr<WorkerOcEvictionManager>, PreparedSpillRead &read, bool) {
@@ -5588,6 +5956,7 @@ TEST_F(WorkerOcServiceImplTest, BatchSpillCapacityRetryStopsAtDeadline)
     WorkerOcServiceGetImpl getImpl(param, nullptr, nullptr, nullptr, localAddress_, nullptr);
     std::set<ReadKey> remote;
     DS_ASSERT_OK(getImpl.TryGetObjectFromLocal(request, remote));
+    EXPECT_EQ(getImpl.activeSpillSlots_, 0u);
     EXPECT_TRUE(remote.empty());
     EXPECT_EQ(request->GetObjects().at(key).rc.GetCode(), K_RPC_DEADLINE_EXCEEDED);
     DS_ASSERT_OK(entry->TryWLock());
